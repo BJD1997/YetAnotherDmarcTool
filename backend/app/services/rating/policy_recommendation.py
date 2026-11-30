@@ -1,6 +1,6 @@
 """Pure, DB-free policy-recommendation engine for the DMARC policy-builder
-UI — takes already-computed rating/readiness/blocker data (from
-domain_rating.py and action_queue/rules.py) and turns it into one concrete
+UI — takes already-computed rating/readiness data (from
+domain_rating.py) and turns it into one concrete
 next-policy recommendation with human-readable reasoning. No queries here;
 this is business logic, same category as score.py's compute_rating."""
 
@@ -10,8 +10,6 @@ from app.services.dns_checks.dmarc_record import InheritedPolicy
 from app.services.rating.domain_rating import READY_TO_ENFORCE_MIN_PASS_PCT, PolicyReadiness
 from app.services.rating.score import DomainRating
 
-POLICY_STABILITY_MIN_DAYS = 14
-
 
 def build_policy_recommendation(
     *,
@@ -19,8 +17,6 @@ def build_policy_recommendation(
     rating: DomainRating,
     total: int,
     readiness: PolicyReadiness,
-    stability_days: int,
-    blockers: list[dict],
     inherited: InheritedPolicy | None = None,
 ) -> dict:
     """DMARCbis-compliant (RFC 9989 Appendix A.6 removes pct= entirely, so
@@ -37,9 +33,7 @@ def build_policy_recommendation(
     distinct from sp= which covers subdomains that exist but lack their
     own DMARC record) — see _recommend_np below for why this is decided
     independently of whether the main policy move itself is blocked."""
-    recommendation = _build_base_recommendation(
-        domain=domain, rating=rating, total=total, readiness=readiness, stability_days=stability_days, blockers=blockers
-    )
+    recommendation = _build_base_recommendation(domain=domain, rating=rating, total=total, readiness=readiness)
     recommendation["np"] = _recommend_np(recommendation["policy"])
     _note_inherited(recommendation, inherited)
     return recommendation
@@ -74,131 +68,103 @@ def _recommend_np(recommended_policy: str) -> str | None:
     return "reject" if recommended_policy in ("quarantine", "reject") else None
 
 
-def _build_base_recommendation(
-    *,
-    domain: Domain,
-    rating: DomainRating,
-    total: int,
-    readiness: PolicyReadiness,
-    stability_days: int,
-    blockers: list[dict],
-) -> dict:
+def _stay(current_policy: str | None) -> str:
+    return f"Stay at {f'p={current_policy}' if current_policy else 'monitor-only'} for now."
+
+
+def _build_base_recommendation(*, domain: Domain, rating: DomainRating, total: int, readiness: PolicyReadiness) -> dict:
     current_policy = readiness.latest_policy
 
-    # A domain with no legitimate outbound mail has nothing to wait for —
-    # rating.insufficient_data would otherwise always be true here (no
-    # senders means no report volume, permanently) and recommend staying at
-    # monitor-only forever. Checked first, ahead of that branch.
+    def result(policy: str, reasoning: str, blocking_reason: str | None = None) -> dict:
+        return {"policy": policy, "reasoning": reasoning, "blocked": blocking_reason is not None, "blocking_reason": blocking_reason}
+
+    # Nothing to wait for on a domain without outbound mail: reports will never come.
     if domain.mail_profile != DomainMailProfile.sends_mail:
         label = "receive-only" if domain.mail_profile == DomainMailProfile.receive_only else "not used for mail"
-        return {
-            "policy": "reject",
-            "reasoning": (
-                f"This domain is marked {label} — there's no legitimate outbound mail to protect, so lock down to "
-                "p=reject now rather than waiting on report data that won't arrive."
-            ),
-            "blocked": False,
-            "blocking_reason": None,
-        }
+        return result(
+            "reject",
+            f"This domain is marked {label} — there's no legitimate outbound mail to protect, so lock down to "
+            "p=reject now rather than waiting on report data that won't arrive.",
+        )
 
     if rating.insufficient_data:
-        return {
-            "policy": "none",
-            "reasoning": "No reports yet — start at monitor-only until data arrives.",
-            "blocked": False,
-            "blocking_reason": None,
-        }
+        return result("none", "No reports yet — start at monitor-only until data arrives.")
 
-    if blockers:
-        blockers_sorted = sorted(blockers, key=lambda s: -s["volume"])
-        top = blockers_sorted[0]
-        extra = f" and {len(blockers_sorted) - 1} other unreviewed sender(s)" if len(blockers_sorted) > 1 else ""
-        blocking_reason = (
+    if current_policy == "reject":
+        pass_rate_factor = next((f for f in rating.factors if f.factor == "dmarc_pass_rate"), None)
+        pass_rate_pct = pass_rate_factor.score_pct if pass_rate_factor is not None else None
+        if pass_rate_pct is not None and pass_rate_pct < READY_TO_ENFORCE_MIN_PASS_PCT:
+            return result("reject", _failing_reasoning("reject", total, pass_rate_pct), _pass_rate_reason(pass_rate_pct))
+        return result("reject", "Already at the strongest policy (p=reject) — nothing further to recommend.")
+
+    if not readiness.eligible:
+        return result(current_policy or "none", _stay(current_policy))
+
+    kind = readiness.blocker_kind
+    if kind == "unreviewed_sender":
+        top = readiness.unreviewed[0]
+        extra = f" and {len(readiness.unreviewed) - 1} other unreviewed sender(s)" if len(readiness.unreviewed) > 1 else ""
+        return result(
+            current_policy or "none",
+            _stay(current_policy),
             f'{top["volume"]} messages from an unreviewed sender ("{top["service_label"]}"){extra} — '
-            "review or approve them in Sender Inventory before tightening enforcement."
+            "review or approve them in Sender Inventory before tightening enforcement.",
         )
-        return {
-            "policy": current_policy or "none",
-            "reasoning": f"Stay at {f'p={current_policy}' if current_policy else 'monitor-only'} for now.",
-            "blocked": True,
-            "blocking_reason": blocking_reason,
-        }
+    if kind == "too_little_data":
+        return result(current_policy or "none", f"{_stay(current_policy)} {readiness.blocker}.")
+    if kind == "pass_rate":
+        pct = readiness.pass_rate_pct or 0
+        return result(current_policy or "none", _failing_reasoning(current_policy, total, pct), _pass_rate_reason(pct))
+    if kind == "sender_without_pass":
+        return result(
+            current_policy or "none",
+            _stay(current_policy),
+            f"{readiness.blocker}. Fix its SPF/DKIM, or block it in Sender Inventory if it isn't yours.",
+        )
+    if kind == "stability":
+        return result(
+            "quarantine",
+            f"Pass rate looks good ({readiness.pass_rate_pct}%), but p=quarantine has only been stable for "
+            f"{readiness.stability_days} day(s) so far — give it a bit longer before moving to p=reject.",
+        )
+    if not readiness.ready:
+        return result(current_policy or "none", _stay(current_policy))
 
-    # Same minimum as domain_policy_readiness, so the Fixes list and the builder agree.
-    if total < readiness.min_volume and current_policy != "reject":
-        return {
-            "policy": current_policy or "none",
-            "reasoning": (
-                f"Stay at {f'p={current_policy}' if current_policy else 'monitor-only'} for now. "
-                f"{total} of {readiness.min_volume} messages needed so far."
-            ),
-            "blocked": False,
-            "blocking_reason": None,
-        }
+    if readiness.next_rung == "reject":
+        return result(
+            "reject",
+            f"Stable at p=quarantine for {readiness.stability_days} days with a {readiness.pass_rate_pct}% pass rate — "
+            "ready to move to p=reject.",
+        )
+    if readiness.basis == "steady":
+        return result(
+            "quarantine",
+            f"This domain looks ready for p=quarantine. Quiet but steady: {total} messages on {readiness.report_days} "
+            f"days from {readiness.reporters} receivers, every sender passes DMARC "
+            f"({readiness.pass_rate_pct}% pass rate).",
+        )
+    return result(
+        "quarantine",
+        f"This domain looks ready for p=quarantine. DMARC pass rate is {readiness.pass_rate_pct}%, no unreviewed "
+        "high-volume senders were seen, and reports are arriving normally.",
+    )
 
-    pass_rate_factor = next((f for f in rating.factors if f.factor == "dmarc_pass_rate"), None)
-    pass_rate_pct = pass_rate_factor.score_pct if pass_rate_factor is not None else None
 
-    if pass_rate_pct is None or pass_rate_pct < READY_TO_ENFORCE_MIN_PASS_PCT:
-        failed = round(total * (1 - (pass_rate_pct or 0) / 100))
-        fail_pct = round(100 - (pass_rate_pct or 0), 1)
-        if current_policy in ("quarantine", "reject"):
-            # Already enforcing at this level — "before enforcing" doesn't
-            # make sense here (you're already enforcing). Also makes explicit
-            # that approving a sender marks it reviewed, it does not fix why
-            # its messages are failing DMARC.
-            reasoning = (
-                f"Stay at p={current_policy}. {failed} of {total} messages are failing DMARC ({fail_pct}% fail "
-                "rate) — review and fix these senders' authentication. Approving a sender marks it as expected, "
-                "it does not fix its SPF/DKIM failures."
-            )
-        else:
-            reasoning = (
-                f"Stay at monitor-only for now. {failed} of {total} messages are failing DMARC ({fail_pct}% fail "
-                "rate) — fix or approve the senders responsible before enforcing."
-            )
-        return {
-            "policy": current_policy or "none",
-            "reasoning": reasoning,
-            "blocked": True,
-            "blocking_reason": f"DMARC pass rate is {pass_rate_pct or 0}%, below the {READY_TO_ENFORCE_MIN_PASS_PCT}% bar.",
-        }
+def _pass_rate_reason(pass_rate_pct: float) -> str:
+    return f"DMARC pass rate is {pass_rate_pct}%, below the {READY_TO_ENFORCE_MIN_PASS_PCT}% bar."
 
-    if current_policy is None or current_policy == "none":
-        return {
-            "policy": "quarantine",
-            "reasoning": (
-                f"This domain looks ready for p=quarantine. DMARC pass rate is {pass_rate_pct}%, no unreviewed "
-                "high-volume senders were seen, and reports are arriving normally."
-            ),
-            "blocked": False,
-            "blocking_reason": None,
-        }
 
-    if current_policy == "quarantine":
-        if stability_days >= POLICY_STABILITY_MIN_DAYS:
-            return {
-                "policy": "reject",
-                "reasoning": (
-                    f"Stable at p=quarantine for {stability_days} days with a {pass_rate_pct}% pass rate — "
-                    "ready to move to p=reject."
-                ),
-                "blocked": False,
-                "blocking_reason": None,
-            }
-        return {
-            "policy": "quarantine",
-            "reasoning": (
-                f"Pass rate looks good ({pass_rate_pct}%), but p=quarantine has only been stable for "
-                f"{stability_days} day(s) so far — give it a bit longer before moving to p=reject."
-            ),
-            "blocked": False,
-            "blocking_reason": None,
-        }
-
-    return {
-        "policy": "reject",
-        "reasoning": "Already at the strongest policy (p=reject) — nothing further to recommend.",
-        "blocked": False,
-        "blocking_reason": None,
-    }
+def _failing_reasoning(current_policy: str | None, total: int, pass_rate_pct: float) -> str:
+    failed = round(total * (1 - pass_rate_pct / 100))
+    fail_pct = round(100 - pass_rate_pct, 1)
+    if current_policy in ("quarantine", "reject"):
+        # Approving a sender marks it as expected; it doesn't fix its authentication.
+        return (
+            f"Stay at p={current_policy}. {failed} of {total} messages are failing DMARC ({fail_pct}% fail "
+            "rate) — review and fix these senders' authentication. Approving a sender marks it as expected, "
+            "it does not fix its SPF/DKIM failures."
+        )
+    return (
+        f"Stay at monitor-only for now. {failed} of {total} messages are failing DMARC ({fail_pct}% fail "
+        "rate) — fix or approve the senders responsible before enforcing."
+    )

@@ -20,7 +20,6 @@ from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
 from app.repositories.trends import get_trend
 from app.schemas.dmarc_reports import SenderReviewUpdateRequest
-from app.services.action_queue.rules import reviewed_service_labels, unreviewed_high_volume_senders
 from app.services.dmarc_analytics import service_breakdown, service_breakdown_multi
 from app.services.ingestion.sender_auth import SenderAuth, can_be_trusted, decide, left_out_reason
 from app.services.dmarc_narrative import dkim_narratives, spf_narratives
@@ -39,6 +38,7 @@ from app.services.rating.domain_rating import (
     domain_policy_readiness,
     organization_min_messages,
     policy_stability_days,
+    rating_window_days,
 )
 from app.services.rating.policy_recommendation import build_policy_recommendation
 from app.services.report_destination import report_destination
@@ -734,22 +734,15 @@ async def dmarc_policy_builder(
         rua_destination = {"status": "no_mailbox", "current_targets": []}
 
     rating, total, _failed = await compute_domain_rating(db, domain)
-    readiness = await domain_policy_readiness(db, domain, rating=rating, total_volume=total)
+    since = datetime.now(timezone.utc) - timedelta(days=await rating_window_days(db, domain.organization_id))
+    services = await service_breakdown(db, domain.id, since=since)
+    readiness = await domain_policy_readiness(db, domain, rating=rating, total_volume=total, services=services)
     stability_days = await policy_stability_days(db, domain.id)
-
-    services = await service_breakdown(db, domain.id)
-    reviewed_labels = await reviewed_service_labels(db, domain.id)
-    blockers = unreviewed_high_volume_senders(services, reviewed_labels)
+    organization_default = await organization_min_messages(db, domain.organization_id)
     await db.commit()  # persists identify_many's cache upsert from service_breakdown, see its own docstring
 
     recommendation = build_policy_recommendation(
-        domain=domain,
-        rating=rating,
-        total=total,
-        readiness=readiness,
-        stability_days=stability_days,
-        blockers=blockers,
-        inherited=inherited,
+        domain=domain, rating=rating, total=total, readiness=readiness, inherited=inherited
     )
 
     return {
@@ -765,7 +758,7 @@ async def dmarc_policy_builder(
             "value": readiness.min_volume,
             "total": total,
             "domain_override": domain.min_messages_to_enforce,
-            "organization_default": await organization_min_messages(db, domain.organization_id),
+            "organization_default": organization_default,
         },
         "inherited_policy": (
             {"from_domain": inherited.from_domain, "policy": inherited.policy, "tag": inherited.tag, "rua": inherited.rua}

@@ -96,8 +96,9 @@ export default function GeneralTab() {
           <hr className="divider" />
           <h3 className="section-title">Messages before a stricter policy</h3>
           <p className="section-hint">
-            How many messages a domain needs in the rating period before a stricter DMARC policy is recommended. Lower
-            it for domains that send little mail. A domain can override it in its DMARC policy builder.
+            How many messages a domain needs in the rating period before a stricter DMARC policy is recommended. A
+            quiet domain also qualifies with at least 10 messages, reported on 7 days by 2 receivers, when every
+            sender passes DMARC. A domain can override the number in its DMARC policy builder.
           </p>
           <MinMessagesSection org={org} />
 

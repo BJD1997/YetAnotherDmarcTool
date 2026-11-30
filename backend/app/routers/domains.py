@@ -1,6 +1,6 @@
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -20,7 +20,13 @@ from app.services.cloudflare.dns_provisioner import ensure_authorization_record,
 from app.services.dns_checks.dmarc_record import check_rua_destination
 from app.services.dns_checks.domain_verification import apply_domain_verification, verification_record_name
 from app.services.domain_setup import add_detected_domain, add_domain, attribute_reports
-from app.services.rating.domain_rating import compute_domain_rating, domain_policy_readiness, latest_findings_by_type
+from app.services.dmarc_analytics import service_breakdown_multi
+from app.services.rating.domain_rating import (
+    compute_domain_rating,
+    domain_policy_readiness,
+    latest_findings_by_type,
+    rating_window_days,
+)
 from app.services.rating.score import tally_worst_status
 from app.services.report_destination import report_destination
 
@@ -130,6 +136,9 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
     # Fetched once, not per-domain — only actually used below for domains
     # that turn out to have no report data yet (see the no-data signals).
     connection = await get_org_mailbox_connection(db, user.organization_id)
+    since = datetime.now(timezone.utc) - timedelta(days=await rating_window_days(db, user.organization_id))
+    verified_ids = [d.id for d in domains if d.verification_status == DomainVerificationStatus.verified]
+    services_by_domain = await service_breakdown_multi(db, verified_ids, since=since) if verified_ids else {}
 
     items = []
     for domain in domains:
@@ -164,7 +173,9 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
             delivery_grade = rating.delivery.grade if rating.delivery else None
             insufficient_data = rating.insufficient_data
 
-            readiness = await domain_policy_readiness(db, domain, rating=rating, total_volume=message_volume)
+            readiness = await domain_policy_readiness(
+                db, domain, rating=rating, total_volume=message_volume, services=services_by_domain.get(domain.id, [])
+            )
             current_policy = readiness.latest_policy
             ready_to_enforce = readiness.ready
 

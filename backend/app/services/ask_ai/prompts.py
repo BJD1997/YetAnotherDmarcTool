@@ -323,13 +323,18 @@ async def _compliance(db: AsyncSession, domain: Domain, _subject: str | None, pe
             "Senders I blocked or that look spoofed should keep failing: only suggest fixes for legitimate senders."
         )
     readiness = await domain_policy_readiness(db, domain)
-    if readiness.eligible and not readiness.ready and readiness.pass_rate_pct is None:
+    if readiness.blocker_kind == "too_little_data":
         # Too few messages to judge: the issue is waiting, not something
         # to fix, and an AI left to guess tends to suggest changes anyway.
         nothing_failing = "Nothing is failing. " if total and passed == total else ""
         lines.append(
-            f"{nothing_failing}Too little data yet: {readiness.total_volume:,} of the {readiness.min_volume} "
-            f"messages the app waits for before it recommends p={readiness.next_rung}."
+            f"{nothing_failing}Too little data yet before the app recommends p={readiness.next_rung}: "
+            f"{readiness.blocker}."
+        )
+    elif readiness.ready and readiness.basis == "steady":
+        lines.append(
+            f"The app considers this domain ready for p={readiness.next_rung}: few messages, but reports on "
+            f"{readiness.report_days} days from {readiness.reporters} receivers and every sender passes DMARC."
         )
     lines.append(await _record_line("SPF", "spf", domain.name))
     lines.append(await _record_line("DMARC", "dmarc", domain.name))

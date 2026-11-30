@@ -361,6 +361,31 @@ async def windowed_auth_counts_excluding_blocked(db: AsyncSession, domain_id: UU
     return AuthCounts(int(total_count), int(pass_count), int(spf_count), int(dkim_count))
 
 
+async def report_spread_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
+    """(days with reports, reporting organizations) since `since`, blocked senders left out."""
+    blocked_source_ips = (
+        select(SourceIpIdentity.source_ip)
+        .join(SenderReview, SenderReview.service_label == SourceIpIdentity.service_label)
+        .where(SenderReview.domain_id == domain_id, SenderReview.status == SenderReviewStatus.blocked)
+    )
+    days, reporters = (
+        await db.execute(
+            select(
+                func.count(func.distinct(func.date(DmarcAggregateReport.date_range_begin))),
+                func.count(func.distinct(func.lower(DmarcAggregateReport.org_name))),
+            )
+            .select_from(DmarcAggregateRecord)
+            .join(DmarcAggregateReport, DmarcAggregateReport.id == DmarcAggregateRecord.report_id)
+            .where(
+                DmarcAggregateRecord.domain_id == domain_id,
+                DmarcAggregateReport.date_range_begin >= since,
+                DmarcAggregateRecord.source_ip.not_in(blocked_source_ips),
+            )
+        )
+    ).one()
+    return int(days), int(reporters)
+
+
 async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
     """(total_count, dmarc_pass_count): see windowed_auth_counts_excluding_blocked."""
     counts = await windowed_auth_counts_excluding_blocked(db, domain_id, since)

@@ -76,7 +76,7 @@ async def action_queue(
             items += sender_alignment_issue(domain, services)
             items += await high_volume_failure(db, domain, services)
             items += await trending_down(db, domain)
-        items += await domain_ready_for_stricter_policy(db, domain)
+        items += await domain_ready_for_stricter_policy(db, domain, services_by_domain.get(domain.id, []))
         items += await low_compliance_domain(db, domain)
         items += await spf_lookup_limit_risk(db, domain)
         items += await rua_destination_broken(db, domain, report_destination(domain, connection))

@@ -11,7 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.domain import Domain
 from app.models.enums import DomainVerificationStatus
 from app.repositories import dmarc_reports as dmarc_reports_repo
-from app.services.rating.domain_rating import compute_domain_rating, domain_policy_readiness
+from app.services.dmarc_analytics import service_breakdown_multi
+from app.services.rating.domain_rating import compute_domain_rating, domain_policy_readiness, rating_window_days
+
+
+async def _services_by_domain(db: AsyncSession, domains: list[Domain]) -> dict[uuid.UUID, list[dict]]:
+    """Senders of every verified domain over the rating window, in one batch."""
+    verified = [d.id for d in domains if d.verification_status == DomainVerificationStatus.verified]
+    if not verified:
+        return {}
+    days = await rating_window_days(db, domains[0].organization_id)
+    return await service_breakdown_multi(db, verified, since=datetime.now(timezone.utc) - timedelta(days=days))
 
 
 async def _policies_and_readiness(
@@ -22,11 +32,14 @@ async def _policies_and_readiness(
     single_policy: str | None = None
     distribution: dict[str, int] = {}
     ready = 0
+    services_by_domain = await _services_by_domain(db, domains)
     for domain in domains:
         rating, total = None, 0
         if domain.verification_status == DomainVerificationStatus.verified:
             rating, total, _failed = await compute_domain_rating(db, domain)
-        readiness = await domain_policy_readiness(db, domain, rating=rating, total_volume=total)
+        readiness = await domain_policy_readiness(
+            db, domain, rating=rating, total_volume=total, services=services_by_domain.get(domain.id, [])
+        )
         if single_domain:
             single_policy = readiness.latest_policy
         elif readiness.latest_policy is not None:

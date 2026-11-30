@@ -32,12 +32,11 @@ from app.repositories.dmarc_reports import last_report_received_at_for_org, list
 from app.repositories.dns_checks import latest_dns_check_results_of_type_for_domain
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.trends import get_trend
+from app.services.dmarc_analytics import UNKNOWN_SENDER_VOLUME_THRESHOLD, unreviewed_high_volume_senders
 from app.services.dns_checks.dmarc_record import check_rua_destination, fetch_current_dmarc_record
 from app.services.dns_checks.resolver import DnsLookupError
 from app.services.rating.domain_rating import (
-    READY_TO_ENFORCE_MIN_PASS_PCT,
     _windowed_totals,
-    rating_window_days,
     compute_domain_rating,
     domain_policy_readiness,
     latest_findings_by_type,
@@ -45,7 +44,6 @@ from app.services.rating.domain_rating import (
 from app.services.rating.score import worst_status
 from app.services.report_destination import ReportDestination
 
-UNKNOWN_SENDER_VOLUME_THRESHOLD = 50
 STALE_MAILBOX_DAYS = 10
 LOW_COMPLIANCE_SERIOUS_BELOW = 70.0
 LOW_COMPLIANCE_CRITICAL_BELOW = 50.0
@@ -150,18 +148,6 @@ async def reviewed_service_labels(db: AsyncSession, domain_id: uuid.UUID) -> set
     return await list_reviewed_service_labels_for_domain(db, domain_id)
 
 
-def unreviewed_high_volume_senders(services: list[dict], reviewed_labels: set[str]) -> list[dict]:
-    """Services at/above UNKNOWN_SENDER_VOLUME_THRESHOLD volume with no
-    reviewed_labels entry — shared by unknown_sender_above_threshold below
-    and the policy builder's stricter-policy blocking check. Pure function,
-    no I/O of its own."""
-    return [
-        s
-        for s in services
-        if s["service_label"] not in reviewed_labels and s["volume"] >= UNKNOWN_SENDER_VOLUME_THRESHOLD
-    ]
-
-
 def unknown_sender_above_threshold(domain: Domain, services: list[dict], reviewed_labels: set[str]) -> list[ActionItem]:
     """Takes an already-computed `services` breakdown (the caller computes
     it once per domain and shares it with sender_alignment_issue too)
@@ -256,37 +242,43 @@ async def mailbox_stopped_receiving_reports(db: AsyncSession, organization_id: u
     ]
 
 
-async def domain_ready_for_stricter_policy(db: AsyncSession, domain: Domain) -> list[ActionItem]:
+async def domain_ready_for_stricter_policy(
+    db: AsyncSession, domain: Domain, services: list[dict] | None = None
+) -> list[ActionItem]:
     """Ready for the next policy step — or, when there is a next step but
     the domain isn't ready, what's in the way. Both open the domain's
-    Policy Builder."""
-    r = await domain_policy_readiness(db, domain)
+    Policy Builder. Domains without outbound mail are covered by
+    parked_domain_not_locked_down."""
+    if domain.mail_profile != DomainMailProfile.sends_mail:
+        return []
+    r = await domain_policy_readiness(db, domain, services=services)
     if not r.eligible:
         return []
     link_path = f"/domains/{domain.id}/dns?open=policy-builder"
     if r.ready:
+        if r.basis == "steady":
+            evidence = f"{r.total_volume:,} msgs on {r.report_days} days from {r.reporters} receivers"
+        elif r.next_rung == "reject":
+            evidence = f"{r.total_volume:,} msgs, p=quarantine for {r.stability_days} days"
+        else:
+            evidence = f"{r.total_volume:,} msgs"
         return [
             ActionItem(
                 severity="good",
                 category=CATEGORY_POLICY_READY,
                 title=f"{domain.name}: ready for p={r.next_rung}",
-                action_hint=f"{r.pass_rate_pct}% pass rate over {r.total_volume:,} msgs — open Policy Builder",
+                action_hint=f"{r.pass_rate_pct}% pass rate over {evidence} — open Policy Builder",
                 domain_id=str(domain.id),
                 link_path=link_path,
                 ask_ai={"kind": "compliance", "subject": None},
             )
         ]
-    if r.pass_rate_pct is None:
-        days = await rating_window_days(db, domain.organization_id)
-        blocker = f"{r.total_volume:,} of {r.min_volume} messages needed in the last {days} days"
-    else:
-        blocker = f"{r.pass_rate_pct}% pass rate, needs {READY_TO_ENFORCE_MIN_PASS_PCT:g}%"
     return [
         ActionItem(
             severity="neutral",
             category=CATEGORY_POLICY_READY,
             title=f"{domain.name}: not ready for p={r.next_rung} yet",
-            action_hint=f"{blocker} — open Policy Builder",
+            action_hint=f"{r.blocker} — open Policy Builder",
             domain_id=str(domain.id),
             link_path=link_path,
             ask_ai={"kind": "compliance", "subject": None},

@@ -48,6 +48,8 @@ async def _add_sender(
     dkim_result: AuthResult = AuthResult.pass_,
     spf_result: AuthResult = AuthResult.pass_,
     days_ago: int = 1,
+    org_name: str = "google.com",
+    policy_p: str = "quarantine",
 ) -> None:
     """Seeds one DMARC report + record from `source_ip`, enough for
     service_breakdown/service_breakdown_multi to surface it as a sender —
@@ -59,11 +61,11 @@ async def _add_sender(
             organization_id=org.id,
             domain_id=domain.id,
             report_id=str(uuid.uuid4()),
-            org_name="google.com",
+            org_name=org_name,
             date_range_begin=now - timedelta(days=days_ago),
             date_range_end=now - timedelta(days=days_ago - 1),
             policy_published_domain=domain.name,
-            policy_p="quarantine",
+            policy_p=policy_p,
             received_at=now,
         )
         db.add(report)
@@ -308,7 +310,7 @@ async def test_action_queue_not_ready_to_tighten_names_the_domain_and_blocker(ap
     org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
     await login_as(client, owner_factory, user)
     domain = await _add_domain(owner_factory, org, verification_status=DomainVerificationStatus.verified)
-    await _add_sender(owner_factory, org, domain, source_ip="203.0.113.60", count=60)
+    await _add_sender(owner_factory, org, domain, source_ip="203.0.113.60", count=49)
     await _add_sender(
         owner_factory, org, domain, source_ip="203.0.113.61", count=40,
         dkim_result=AuthResult.fail, spf_result=AuthResult.fail,
@@ -318,7 +320,7 @@ async def test_action_queue_not_ready_to_tighten_names_the_domain_and_blocker(ap
 
     item = next(i for i in items if "not ready" in i["title"])
     assert item["title"] == "example.com: not ready for p=reject yet"
-    assert "60" in item["action_hint"] and "98" in item["action_hint"]
+    assert item["action_hint"].startswith("55.1% pass rate, needs 98%")
     assert item["link_path"] == f"/domains/{domain.id}/dns?open=policy-builder"
     assert not any("could tighten" in i["title"] for i in items)
 
@@ -472,23 +474,133 @@ async def test_messages_needed_follows_the_org_setting_and_the_domain_override(a
     org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
     await login_as(client, owner_factory, user)
     domain = await _add_domain(owner_factory, org, verification_status=DomainVerificationStatus.verified)
-    await _add_sender(owner_factory, org, domain, source_ip="203.0.113.95", count=20)
+    await _add_sender(owner_factory, org, domain, source_ip="203.0.113.95", count=20, policy_p="none")
 
     async def policy_titles():
         items = (await client.get("/api/action-queue", params={"domain_id": str(domain.id)})).json()
-        return [(i["title"], i["action_hint"]) for i in items if "p=reject" in i["title"]]
+        return [(i["title"], i["action_hint"]) for i in items if "p=quarantine" in i["title"]]
 
-    assert (await policy_titles())[0][1].startswith("20 of 50 messages needed")
+    assert (await policy_titles())[0][1].startswith("20 of 50 messages in the last 90 days")
 
     assert (await client.patch("/api/organizations/current", json={"name": "Org", "min_messages_to_enforce": 10})).status_code == 200
-    assert (await policy_titles())[0][0] == "example.com: ready for p=reject"
+    assert (await policy_titles())[0][0] == "example.com: ready for p=quarantine"
 
     response = await client.patch(f"/api/domains/{domain.id}", json={"min_messages_to_enforce": 25})
     assert response.json()["min_messages_to_enforce"] == 25
-    assert (await policy_titles())[0][1].startswith("20 of 25 messages needed")
+    assert (await policy_titles())[0][1].startswith("20 of 25 messages in the last 90 days")
     builder = (await client.get(f"/api/domains/{domain.id}/dmarc/policy-builder")).json()
     assert builder["min_messages"] == {"value": 25, "total": 20, "domain_override": 25, "organization_default": 10}
 
     await client.patch(f"/api/domains/{domain.id}", json={"min_messages_to_enforce": None})
-    assert (await policy_titles())[0][0] == "example.com: ready for p=reject"
+    assert (await policy_titles())[0][0] == "example.com: ready for p=quarantine"
     assert (await client.patch(f"/api/domains/{domain.id}", json={"min_messages_to_enforce": 30})).status_code == 422
+
+
+async def _fixes_and_builder(client, domain) -> tuple[dict, dict]:
+    items = (await client.get("/api/action-queue", params={"domain_id": str(domain.id)})).json()
+    fix = next(i for i in items if "ready for p=" in i["title"])
+    builder = (await client.get(f"/api/domains/{domain.id}/dmarc/policy-builder")).json()
+    return fix, builder["recommendation"]
+
+
+async def test_quiet_domain_with_steady_reports_is_ready_in_fixes_and_builder(api):
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
+    await login_as(client, owner_factory, user)
+    domain = await _add_domain(owner_factory, org, verification_status=DomainVerificationStatus.verified)
+    for day in range(1, 7):
+        await _add_sender(owner_factory, org, domain, source_ip="203.0.113.150", count=2, days_ago=day, policy_p="none")
+
+    fix, rec = await _fixes_and_builder(client, domain)
+    assert fix["title"] == "example.com: not ready for p=quarantine yet"
+    assert fix["action_hint"].startswith(
+        "12 of 50 messages in the last 90 days, or for a quiet domain: reports on 6 of 7 days, 1 of 2 receivers"
+    )
+    assert rec["policy"] == "none"
+    assert "reports on 6 of 7 days, 1 of 2 receivers" in rec["reasoning"]
+
+    await _add_sender(
+        owner_factory, org, domain, source_ip="203.0.113.150", count=1, days_ago=7,
+        org_name="Outlook.com", policy_p="none",
+    )
+
+    fix, rec = await _fixes_and_builder(client, domain)
+    assert fix["title"] == "example.com: ready for p=quarantine"
+    assert fix["action_hint"].startswith("100.0% pass rate over 13 msgs on 7 days from 2 receivers")
+    assert rec["policy"] == "quarantine"
+    assert "Quiet but steady: 13 messages on 7 days from 2 receivers" in rec["reasoning"]
+
+
+async def test_quiet_domain_waits_while_a_sender_never_passes(api):
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
+    await login_as(client, owner_factory, user)
+    domain = await _add_domain(
+        owner_factory, org, verification_status=DomainVerificationStatus.verified, min_messages_to_enforce=100
+    )
+    for day in range(1, 8):
+        await _add_sender(
+            owner_factory, org, domain, source_ip=f"203.0.113.{160 + day}", count=8, days_ago=day,
+            org_name="google.com" if day % 2 else "outlook.com", policy_p="none",
+        )
+    await _add_sender(
+        owner_factory, org, domain, source_ip="203.0.113.170", count=1, policy_p="none",
+        dkim_result=AuthResult.fail, spf_result=AuthResult.fail,
+    )
+
+    fix, rec = await _fixes_and_builder(client, domain)
+    assert fix["title"] == "example.com: not ready for p=quarantine yet"
+    assert fix["action_hint"].startswith('Sender "203.0.113.170" has no messages passing DMARC')
+    assert rec["policy"] == "none"
+    assert rec["blocked"] is True
+    assert "203.0.113.170" in rec["blocking_reason"]
+
+
+async def test_fixes_waits_for_quarantine_to_settle_like_the_builder(api):
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
+    await login_as(client, owner_factory, user)
+    domain = await _add_domain(owner_factory, org, verification_status=DomainVerificationStatus.verified)
+    for day in range(1, 4):
+        await _add_sender(owner_factory, org, domain, source_ip=f"203.0.113.{180 + day}", count=20, days_ago=day)
+
+    fix, rec = await _fixes_and_builder(client, domain)
+    assert fix["title"] == "example.com: not ready for p=reject yet"
+    assert fix["action_hint"].startswith("p=quarantine for 3 of 14 days")
+    assert rec["policy"] == "quarantine"
+    assert "only been stable for 3 day(s)" in rec["reasoning"]
+
+
+async def test_unreviewed_sender_holds_back_fixes_like_the_builder(api):
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
+    await login_as(client, owner_factory, user)
+    domain = await _add_domain(owner_factory, org, verification_status=DomainVerificationStatus.verified)
+    await _add_sender(owner_factory, org, domain, source_ip="203.0.113.190", count=80, policy_p="none")
+
+    fix, rec = await _fixes_and_builder(client, domain)
+    assert fix["title"] == "example.com: not ready for p=quarantine yet"
+    assert fix["action_hint"].startswith('80 messages from unreviewed sender "203.0.113.190"')
+    assert rec["blocked"] is True
+    assert "203.0.113.190" in rec["blocking_reason"]
+
+
+async def test_domain_without_mail_only_gets_the_lock_down_item(api, monkeypatch):
+    from app.models.enums import DomainMailProfile
+    from app.services.action_queue import rules
+
+    async def _no_record(name):
+        return None
+
+    monkeypatch.setattr(rules, "fetch_current_dmarc_record", _no_record)
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
+    await login_as(client, owner_factory, user)
+    domain = await _add_domain(
+        owner_factory, org, verification_status=DomainVerificationStatus.verified, mail_profile=DomainMailProfile.parked
+    )
+    await _add_sender(owner_factory, org, domain, source_ip="203.0.113.195", count=3, policy_p="none")
+
+    titles = [i["title"] for i in (await client.get("/api/action-queue", params={"domain_id": str(domain.id)})).json()]
+    assert "example.com: marked not used for mail but not locked to p=reject" in titles
+    assert not any("ready for p=" in t for t in titles)

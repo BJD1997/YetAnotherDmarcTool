@@ -30,6 +30,7 @@ def _is_ipv6(ip: str) -> bool:
 # p=none receivers deliver spoofed mail as told, so a window reaching back
 # before enforcement would otherwise hide the signal.
 SPOOFED_BLOCKED_MIN_PCT = 90.0
+UNKNOWN_SENDER_VOLUME_THRESHOLD = 50
 SPOOFED_ALIGNED_MAX_PCT = 5.0
 
 
@@ -243,3 +244,12 @@ async def service_breakdown_multi(
     identities = await identify_many(db, all_ips)
 
     return {domain_id: _build_services(per_ip, identities) for domain_id, per_ip in per_ip_by_domain.items()}
+
+
+def unreviewed_high_volume_senders(services: list[dict], reviewed_labels: set[str]) -> list[dict]:
+    """Services with at least UNKNOWN_SENDER_VOLUME_THRESHOLD messages and no review yet."""
+    return [
+        s
+        for s in services
+        if s["service_label"] not in reviewed_labels and s["volume"] >= UNKNOWN_SENDER_VOLUME_THRESHOLD
+    ]

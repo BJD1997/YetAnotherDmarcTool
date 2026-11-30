@@ -138,14 +138,20 @@ async def test_compliance_prompt_says_when_the_app_is_only_waiting_for_data(api,
     from app.services.rating.domain_rating import PolicyReadiness
 
     async def _waiting(db, domain):
-        return PolicyReadiness(True, False, "none", "quarantine", None, 1)
+        return PolicyReadiness(
+            True, False, "none", "quarantine", 100.0, 1, blocker_kind="too_little_data",
+            blocker="1 of 50 messages in the last 90 days, or for a quiet domain: 1 of 10 messages",
+        )
 
     monkeypatch.setattr(prompts, "domain_policy_readiness", _waiting)
     _client, owner_factory = api
     org, domain = await _seed(owner_factory)
     text = await _build(owner_factory, org, domain, "compliance", None)
 
-    assert "Too little data yet: 1 of the 50 messages the app waits for before it recommends p=quarantine." in text
+    assert (
+        "Too little data yet before the app recommends p=quarantine: "
+        "1 of 50 messages in the last 90 days, or for a quiet domain: 1 of 10 messages." in text
+    )
     # 40 of the seeded 100 messages fail, so it doesn't claim nothing fails.
     assert "Nothing is failing" not in text
 
