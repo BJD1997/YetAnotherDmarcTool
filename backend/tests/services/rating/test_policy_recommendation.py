@@ -159,3 +159,14 @@ def test_no_note_when_the_recommendation_is_as_strong_as_the_parent():
         blockers=[], inherited=inherited,
     )
     assert "covered by" not in rec["reasoning"]
+
+
+def test_too_few_messages_keeps_the_current_policy_like_the_fixes_list():
+    result = build_policy_recommendation(
+        domain=_domain(), rating=_rating(pass_rate_pct=100.0), total=1, readiness=_readiness(latest_policy="none"),
+        stability_days=0, blockers=[],
+    )
+
+    assert result["policy"] == "none"
+    assert result["np"] is None
+    assert result["reasoning"] == "Stay at p=none for now. 1 of 50 messages needed so far."

@@ -7,7 +7,7 @@ this is business logic, same category as score.py's compute_rating."""
 from app.models.domain import Domain
 from app.models.enums import DomainMailProfile
 from app.services.dns_checks.dmarc_record import InheritedPolicy
-from app.services.rating.domain_rating import READY_TO_ENFORCE_MIN_PASS_PCT, PolicyReadiness
+from app.services.rating.domain_rating import READY_TO_ENFORCE_MIN_PASS_PCT, READY_TO_ENFORCE_MIN_VOLUME, PolicyReadiness
 from app.services.rating.score import DomainRating
 
 POLICY_STABILITY_MIN_DAYS = 14
@@ -122,6 +122,18 @@ def _build_base_recommendation(
             "reasoning": f"Stay at {f'p={current_policy}' if current_policy else 'monitor-only'} for now.",
             "blocked": True,
             "blocking_reason": blocking_reason,
+        }
+
+    # Same minimum as domain_policy_readiness, so the Fixes list and the builder agree.
+    if total < READY_TO_ENFORCE_MIN_VOLUME and current_policy != "reject":
+        return {
+            "policy": current_policy or "none",
+            "reasoning": (
+                f"Stay at {f'p={current_policy}' if current_policy else 'monitor-only'} for now. "
+                f"{total} of {READY_TO_ENFORCE_MIN_VOLUME} messages needed so far."
+            ),
+            "blocked": False,
+            "blocking_reason": None,
         }
 
     pass_rate_factor = next((f for f in rating.factors if f.factor == "dmarc_pass_rate"), None)
