@@ -89,6 +89,9 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
     ask_ai_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
 
     rating_window_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90, server_default="90")
+    # Messages a domain needs in the rating window before a stricter policy
+    # is recommended (Settings → General). A domain can override it.
+    min_messages_to_enforce: Mapped[int] = mapped_column(Integer, nullable=False, default=50, server_default="50")
 
     # The person who becomes org admin on their first sign-in with Microsoft
     # (and later Google or another provider); everyone else becomes a

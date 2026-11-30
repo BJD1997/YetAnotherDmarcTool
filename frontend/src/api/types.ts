@@ -19,6 +19,8 @@ export type SpfAllQualifierMode = "strict" | "conditional";
 export type ReportSenderCheck = "standard" | "strict" | "off";
 
 export type RatingWindowDays = 30 | 60 | 90 | 180;
+export type MinMessagesToEnforce = 10 | 25 | 50 | 100;
+export const MIN_MESSAGES_CHOICES: MinMessagesToEnforce[] = [10, 25, 50, 100];
 
 export interface Organization {
   id: string;
@@ -30,6 +32,7 @@ export interface Organization {
   spf_all_qualifier_mode: SpfAllQualifierMode;
   report_sender_check: ReportSenderCheck;
   rating_window_days: RatingWindowDays;
+  min_messages_to_enforce: MinMessagesToEnforce;
   // null = not answered yet (org admins get asked once).
   ask_ai_enabled: boolean | null;
   is_demo_read_only: boolean;
@@ -56,6 +59,7 @@ export interface Domain {
   verification_token: string;
   verification_record_name: string;
   mail_profile: DomainMailProfile;
+  min_messages_to_enforce: MinMessagesToEnforce | null;
   hosted_report_address: string | null;
 }
 

@@ -9,8 +9,11 @@ import { makeTestQueryClient } from "../../test/render";
 import PolicyBuilder from "./PolicyBuilder";
 
 vi.mock("../../api/client", () => ({
-  api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), delete: vi.fn(), patch: vi.fn() },
+  ApiError: class ApiError extends Error {},
 }));
+const auth = vi.hoisted(() => ({ role: "org_admin" }));
+vi.mock("../../auth/AuthContext", () => ({ useAuth: () => ({ user: { role: auth.role } }) }));
 
 const getMock = vi.mocked(api.get);
 
@@ -25,6 +28,7 @@ const ORG: Organization = {
   is_demo_read_only: false,
   report_sender_check: "standard",
   rating_window_days: 90,
+  min_messages_to_enforce: 50,
   ask_ai_enabled: false,
   entra_consent_urls: null,
   microsoft_mailbox_available: false,
@@ -36,6 +40,7 @@ function builderData(overrides: Partial<PolicyBuilderData> = {}): PolicyBuilderD
     current_record: null,
     current_record_lookup_error: false,
     rua_destination: { status: "correct", current_targets: [] },
+    min_messages: { value: 50, total: 0, domain_override: null, organization_default: 50 },
     org_mailbox_address: "reports@example.com",
     hosted_report_address: null,
     has_own_mailbox: true,
@@ -68,6 +73,7 @@ async function renderBuilder(data: PolicyBuilderData, hostedMailboxReady = true)
 
 beforeEach(() => {
   getMock.mockReset();
+  auth.role = "org_admin";
 });
 
 describe("PolicyBuilder seeding", () => {
@@ -282,5 +288,28 @@ describe("PolicyBuilder for a subdomain covered by its parent", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     await waitFor(() => expect(screen.queryByText("This weakens your current policy")).not.toBeInTheDocument());
+  });
+});
+
+describe("PolicyBuilder messages needed", () => {
+  it("lets an org admin set or clear this domain's override", async () => {
+    const patchMock = vi.mocked(api.patch).mockResolvedValue({});
+    await renderBuilder(builderData({ min_messages: { value: 25, total: 3, domain_override: null, organization_default: 25 } }));
+
+    const select = screen.getByLabelText("Messages needed") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(select.options[0].textContent).toBe("Organization default (25)");
+
+    fireEvent.change(select, { target: { value: "10" } });
+    await waitFor(() => expect(patchMock).toHaveBeenCalledWith("/domains/domain-1", { min_messages_to_enforce: 10 }));
+    fireEvent.change(select, { target: { value: "" } });
+    await waitFor(() => expect(patchMock).toHaveBeenCalledWith("/domains/domain-1", { min_messages_to_enforce: null }));
+  });
+
+  it("isn't shown to members", async () => {
+    auth.role = "member";
+    await renderBuilder(builderData());
+
+    expect(screen.queryByLabelText("Messages needed")).not.toBeInTheDocument();
   });
 });

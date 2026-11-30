@@ -44,6 +44,20 @@ async def rating_window_days(db: AsyncSession, organization_id: uuid.UUID) -> in
     return days or RATING_WINDOW_DAYS
 
 
+async def organization_min_messages(db: AsyncSession, organization_id: uuid.UUID) -> int:
+    value = (
+        await db.execute(select(Organization.min_messages_to_enforce).where(Organization.id == organization_id))
+    ).scalar_one_or_none()
+    return value or READY_TO_ENFORCE_MIN_VOLUME
+
+
+async def min_messages_to_enforce(db: AsyncSession, domain: Domain) -> int:
+    """The domain's override, else the organization's setting."""
+    if domain.min_messages_to_enforce is not None:
+        return domain.min_messages_to_enforce
+    return await organization_min_messages(db, domain.organization_id)
+
+
 async def _windowed_counts(db: AsyncSession, domain: Domain) -> AuthCounts:
     """Message counts over the organization's rating window, excluding
     traffic from senders explicitly marked blocked (SenderReview) —
@@ -107,6 +121,7 @@ class PolicyReadiness:
     next_rung: str | None
     pass_rate_pct: float | None
     total_volume: int
+    min_volume: int = READY_TO_ENFORCE_MIN_VOLUME
 
 
 async def domain_policy_readiness(
@@ -118,24 +133,25 @@ async def domain_policy_readiness(
     """`rating`/`total_volume` can be passed in by a caller that already
     called compute_domain_rating for this domain, to avoid running that
     query twice."""
+    min_volume = await min_messages_to_enforce(db, domain)
     if domain.verification_status != DomainVerificationStatus.verified:
-        return PolicyReadiness(False, False, None, None, None, 0)
+        return PolicyReadiness(False, False, None, None, None, 0, min_volume)
 
     latest_policy = await latest_published_policy_for_domain(db, domain.id)
     next_rung = _NEXT_POLICY_RUNG.get((latest_policy or "").lower())
     if next_rung is None:
-        return PolicyReadiness(False, False, latest_policy, None, None, 0)
+        return PolicyReadiness(False, False, latest_policy, None, None, 0, min_volume)
 
     if rating is None or total_volume is None:
         rating, total_volume, _failed = await compute_domain_rating(db, domain)
 
-    if rating.insufficient_data or total_volume < READY_TO_ENFORCE_MIN_VOLUME:
-        return PolicyReadiness(True, False, latest_policy, next_rung, None, total_volume)
+    if rating.insufficient_data or total_volume < min_volume:
+        return PolicyReadiness(True, False, latest_policy, next_rung, None, total_volume, min_volume)
 
     pass_rate_factor = next((f for f in rating.factors if f.factor == "dmarc_pass_rate"), None)
     pass_rate_pct = pass_rate_factor.score_pct if pass_rate_factor is not None else None
     ready = pass_rate_pct is not None and pass_rate_pct >= READY_TO_ENFORCE_MIN_PASS_PCT
-    return PolicyReadiness(True, ready, latest_policy, next_rung, pass_rate_pct, total_volume)
+    return PolicyReadiness(True, ready, latest_policy, next_rung, pass_rate_pct, total_volume, min_volume)
 
 
 async def policy_stability_days(db: AsyncSession, domain_id: uuid.UUID, max_days: int = 60) -> int:

@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useOutletContext } from "react-router-dom";
 import { ApiError } from "../../api/client";
-import type { Organization, RatingWindowDays, ReportSenderCheck, SpfAllQualifierMode } from "../../api/types";
+import { MIN_MESSAGES_CHOICES } from "../../api/types";
+import type { MinMessagesToEnforce, Organization, RatingWindowDays, ReportSenderCheck, SpfAllQualifierMode } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import { ASK_AI_EXPLANATION, AskAiToggle } from "../../components/settings/AskAiToggle";
 import MailboxConnectionSection from "../../components/settings/MailboxConnectionSection";
@@ -93,6 +94,14 @@ export default function GeneralTab() {
           <RatingWindowSection org={org} />
 
           <hr className="divider" />
+          <h3 className="section-title">Messages before a stricter policy</h3>
+          <p className="section-hint">
+            How many messages a domain needs in the rating period before a stricter DMARC policy is recommended. Lower
+            it for domains that send little mail. A domain can override it in its DMARC policy builder.
+          </p>
+          <MinMessagesSection org={org} />
+
+          <hr className="divider" />
           <h3 className="section-title">Ask AI</h3>
           <p className="section-hint">{ASK_AI_EXPLANATION}</p>
           <AskAiToggle org={org} />
@@ -143,6 +152,37 @@ function RatingWindowSection({ org }: { org: Organization }) {
         {RATING_WINDOWS.map((d) => (
           <option key={d} value={d}>
             Last {d} days{d === 90 ? " (default)" : ""}
+          </option>
+        ))}
+      </select>
+      {error && <div className="alert alert--critical" style={{ margin: 0 }}>{error}</div>}
+    </div>
+  );
+}
+
+function MinMessagesSection({ org }: { org: Organization }) {
+  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const save = useUpdateOrganization(
+    () => {
+      setError(null);
+      void queryClient.invalidateQueries();
+    },
+    (err) => setError(err instanceof ApiError ? err.message : "failed to save"),
+  );
+
+  return (
+    <div style={{ display: "grid", gap: "0.5rem", maxWidth: 260 }}>
+      <select
+        aria-label="Messages before a stricter policy"
+        className="input"
+        value={org.min_messages_to_enforce}
+        disabled={save.isPending}
+        onChange={(e) => save.mutate({ name: org.name, min_messages_to_enforce: Number(e.target.value) as MinMessagesToEnforce })}
+      >
+        {MIN_MESSAGES_CHOICES.map((n) => (
+          <option key={n} value={n}>
+            {n} messages{n === 50 ? " (default)" : ""}
           </option>
         ))}
       </select>

@@ -30,6 +30,7 @@ def _org_out(org: Organization, mailbox_tenant_id=None) -> dict:
         "spf_all_qualifier_mode": org.spf_all_qualifier_mode.value,
         "report_sender_check": org.report_sender_check.value,
         "rating_window_days": org.rating_window_days,
+        "min_messages_to_enforce": org.min_messages_to_enforce,
         "ask_ai_enabled": org.ask_ai_enabled,
         "is_demo_read_only": org.is_demo_read_only,
         # Self-service reference: e.g. if the SSO consent link is needed
@@ -80,6 +81,8 @@ async def update_current_organization(
         org.ask_ai_enabled = body.ask_ai_enabled
     if body.rating_window_days is not None:
         org.rating_window_days = body.rating_window_days
+    if body.min_messages_to_enforce is not None:
+        org.min_messages_to_enforce = body.min_messages_to_enforce
     if body.report_sender_check is not None and body.report_sender_check != org.report_sender_check:
         org.report_sender_check = body.report_sender_check
         # Applies to reports already received, not just new ones.

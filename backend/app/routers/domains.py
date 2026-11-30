@@ -43,6 +43,7 @@ def _domain_out(domain: Domain) -> dict:
         "verification_record_name": verification_record_name(domain.name),
         "mail_profile": domain.mail_profile.value,
         "hosted_report_address": domain.hosted_report_address,
+        "min_messages_to_enforce": domain.min_messages_to_enforce,
     }
 
 
@@ -262,6 +263,8 @@ async def update_domain(
         domain.is_active = body.is_active
     if body.mail_profile is not None:
         domain.mail_profile = body.mail_profile
+    if "min_messages_to_enforce" in body.model_fields_set:
+        domain.min_messages_to_enforce = body.min_messages_to_enforce
     await db.flush()
     await db.refresh(domain)
     await db.commit()

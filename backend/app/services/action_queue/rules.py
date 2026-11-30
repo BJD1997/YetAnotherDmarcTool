@@ -36,7 +36,6 @@ from app.services.dns_checks.dmarc_record import check_rua_destination, fetch_cu
 from app.services.dns_checks.resolver import DnsLookupError
 from app.services.rating.domain_rating import (
     READY_TO_ENFORCE_MIN_PASS_PCT,
-    READY_TO_ENFORCE_MIN_VOLUME,
     _windowed_totals,
     rating_window_days,
     compute_domain_rating,
@@ -279,7 +278,7 @@ async def domain_ready_for_stricter_policy(db: AsyncSession, domain: Domain) -> 
         ]
     if r.pass_rate_pct is None:
         days = await rating_window_days(db, domain.organization_id)
-        blocker = f"{r.total_volume:,} of {READY_TO_ENFORCE_MIN_VOLUME} messages needed in the last {days} days"
+        blocker = f"{r.total_volume:,} of {r.min_volume} messages needed in the last {days} days"
     else:
         blocker = f"{r.pass_rate_pct}% pass rate, needs {READY_TO_ENFORCE_MIN_PASS_PCT:g}%"
     return [

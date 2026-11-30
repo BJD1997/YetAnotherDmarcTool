@@ -465,3 +465,30 @@ async def test_unverified_domain_shows_no_senders_yet(api):
     items = (await client.get("/api/action-queue")).json()
     assert not any("203.0.113.95" in (i["title"] + (i["link_path"] or "")) for i in items)
     assert not any("failing messages" in i["title"] for i in items)
+
+
+async def test_messages_needed_follows_the_org_setting_and_the_domain_override(api):
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
+    await login_as(client, owner_factory, user)
+    domain = await _add_domain(owner_factory, org, verification_status=DomainVerificationStatus.verified)
+    await _add_sender(owner_factory, org, domain, source_ip="203.0.113.95", count=20)
+
+    async def policy_titles():
+        items = (await client.get("/api/action-queue", params={"domain_id": str(domain.id)})).json()
+        return [(i["title"], i["action_hint"]) for i in items if "p=reject" in i["title"]]
+
+    assert (await policy_titles())[0][1].startswith("20 of 50 messages needed")
+
+    assert (await client.patch("/api/organizations/current", json={"name": "Org", "min_messages_to_enforce": 10})).status_code == 200
+    assert (await policy_titles())[0][0] == "example.com: ready for p=reject"
+
+    response = await client.patch(f"/api/domains/{domain.id}", json={"min_messages_to_enforce": 25})
+    assert response.json()["min_messages_to_enforce"] == 25
+    assert (await policy_titles())[0][1].startswith("20 of 25 messages needed")
+    builder = (await client.get(f"/api/domains/{domain.id}/dmarc/policy-builder")).json()
+    assert builder["min_messages"] == {"value": 25, "total": 20, "domain_override": 25, "organization_default": 10}
+
+    await client.patch(f"/api/domains/{domain.id}", json={"min_messages_to_enforce": None})
+    assert (await policy_titles())[0][0] == "example.com: ready for p=reject"
+    assert (await client.patch(f"/api/domains/{domain.id}", json={"min_messages_to_enforce": 30})).status_code == 422

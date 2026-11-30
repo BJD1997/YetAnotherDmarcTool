@@ -21,6 +21,7 @@ const ORG = {
   spf_all_qualifier_mode: "strict",
   report_sender_check: "standard",
   rating_window_days: 90,
+  min_messages_to_enforce: 50,
   ask_ai_enabled: false,
   is_demo_read_only: false,
   entra_consent_urls: null,
@@ -50,6 +51,22 @@ describe("GeneralTab rating period", () => {
     fireEvent.change(select, { target: { value: "30" } });
     await waitFor(() =>
       expect(patchMock).toHaveBeenCalledWith("/organizations/current", { name: "Org", rating_window_days: 30 }),
+    );
+  });
+});
+
+describe("GeneralTab messages before a stricter policy", () => {
+  it("offers 10, 25, 50 and 100 and saves the choice", async () => {
+    patchMock.mockResolvedValue({ ...ORG, min_messages_to_enforce: 10 });
+    renderWithAppProviders(<GeneralTab />);
+
+    const select = screen.getByLabelText("Messages before a stricter policy") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["10", "25", "50", "100"]);
+    expect(select.value).toBe("50");
+
+    fireEvent.change(select, { target: { value: "10" } });
+    await waitFor(() =>
+      expect(patchMock).toHaveBeenCalledWith("/organizations/current", { name: "Org", min_messages_to_enforce: 10 }),
     );
   });
 });

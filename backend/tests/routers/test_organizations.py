@@ -54,6 +54,10 @@ async def test_rating_window_is_a_per_org_setting(api):
     assert response.status_code == 200
     assert (await client.get("/api/organizations/current")).json()["rating_window_days"] == 30
     assert (await client.patch("/api/organizations/current", json={"name": "Org", "rating_window_days": 45})).status_code == 422
+    assert (await client.get("/api/organizations/current")).json()["min_messages_to_enforce"] == 50
+    assert (await client.patch("/api/organizations/current", json={"name": "Org", "min_messages_to_enforce": 25})).status_code == 200
+    assert (await client.get("/api/organizations/current")).json()["min_messages_to_enforce"] == 25
+    assert (await client.patch("/api/organizations/current", json={"name": "Org", "min_messages_to_enforce": 5})).status_code == 422
 
 
 async def test_ask_ai_is_unanswered_until_chosen(api):

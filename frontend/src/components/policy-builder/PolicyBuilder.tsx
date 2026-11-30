@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { X, Copy, RefreshCw, Check } from "lucide-react";
 import type { DmarcPolicy } from "../../api/policyBuilder";
+import { useAuth } from "../../auth/AuthContext";
 import { useOnboardingStatus } from "../../hooks/useOnboarding";
 import { useClipboardFeedback } from "../../hooks/useClipboardFeedback";
 import { useDmarcPolicyBuilder } from "../../hooks/usePolicyBuilders";
 import { asPolicy, findRelaxations, isRelaxation } from "./dmarcInheritance";
 import HostedAddressRow from "./HostedAddressRow";
+import MinMessagesOverride from "./MinMessagesOverride";
 import { sameAddress } from "./sameAddress";
 import { useHostedAddress } from "./useHostedAddress";
 
@@ -54,6 +56,7 @@ function buildRecord(opts: {
 
 export default function PolicyBuilder({ domainId, domainName, onClose }: { domainId: string; domainName: string; onClose: () => void }) {
   const { data, isLoading, refetch, isFetching } = useDmarcPolicyBuilder(domainId);
+  const { user } = useAuth();
   const { data: onboarding } = useOnboardingStatus();
   // Every org may use a hosted address, as long as this server can host one.
   const hostedMailboxAvailable = !!onboarding?.hosted_mailbox_ready;
@@ -267,6 +270,7 @@ export default function PolicyBuilder({ domainId, domainName, onClose }: { domai
               <button className="btn btn--secondary btn--sm" style={{ marginTop: "0.6rem" }} onClick={useRecommendation}>
                 Use recommendation
               </button>
+              {user?.role === "org_admin" && <MinMessagesOverride domainId={domainId} minMessages={data.min_messages} />}
             </div>
 
             <div style={{ marginTop: "1.1rem" }}>

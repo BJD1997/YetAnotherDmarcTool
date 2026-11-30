@@ -26,7 +26,6 @@ from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve
 from app.services.dns_checks.spf_providers import KNOWN_MAIL_SERVICES, service_for_host
 from app.services.dns_checks.tls_rpt_check import fetch_current_tls_rpt_record
 from app.services.rating.domain_rating import (
-    READY_TO_ENFORCE_MIN_VOLUME,
     domain_policy_readiness,
     latest_findings_by_type,
     rating_window_days,
@@ -329,7 +328,7 @@ async def _compliance(db: AsyncSession, domain: Domain, _subject: str | None, pe
         # to fix, and an AI left to guess tends to suggest changes anyway.
         nothing_failing = "Nothing is failing. " if total and passed == total else ""
         lines.append(
-            f"{nothing_failing}Too little data yet: {readiness.total_volume:,} of the {READY_TO_ENFORCE_MIN_VOLUME} "
+            f"{nothing_failing}Too little data yet: {readiness.total_volume:,} of the {readiness.min_volume} "
             f"messages the app waits for before it recommends p={readiness.next_rung}."
         )
     lines.append(await _record_line("SPF", "spf", domain.name))

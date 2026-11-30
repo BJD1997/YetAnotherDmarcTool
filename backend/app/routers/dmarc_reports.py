@@ -34,7 +34,12 @@ from app.services.dns_checks.dmarc_record import (
 from app.services.dns_checks.resolver import DnsLookupError
 from app.services.notifications.sources import detected_domain_items
 from app.services.overview.posture import compute_posture
-from app.services.rating.domain_rating import compute_domain_rating, domain_policy_readiness, policy_stability_days
+from app.services.rating.domain_rating import (
+    compute_domain_rating,
+    domain_policy_readiness,
+    organization_min_messages,
+    policy_stability_days,
+)
 from app.services.rating.policy_recommendation import build_policy_recommendation
 from app.services.report_destination import report_destination
 from app.services.source_identification.service_identifier import identify_many
@@ -756,6 +761,12 @@ async def dmarc_policy_builder(
         "has_own_mailbox": connection is not None,
         "policy_stability_days": stability_days,
         "recommendation": recommendation,
+        "min_messages": {
+            "value": readiness.min_volume,
+            "total": total,
+            "domain_override": domain.min_messages_to_enforce,
+            "organization_default": await organization_min_messages(db, domain.organization_id),
+        },
         "inherited_policy": (
             {"from_domain": inherited.from_domain, "policy": inherited.policy, "tag": inherited.tag, "rua": inherited.rua}
             if inherited is not None

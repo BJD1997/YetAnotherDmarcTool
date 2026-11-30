@@ -1,3 +1,4 @@
+import type { MinMessagesToEnforce } from "./types";
 export interface DmarcCurrentRecord {
   raw: string;
   tags: Record<string, string>;
@@ -50,4 +51,13 @@ export interface PolicyBuilderData {
   policy_stability_days: number;
   recommendation: PolicyRecommendation;
   inherited_policy: InheritedPolicy | null;
+  min_messages: MinMessages;
+}
+
+export interface MinMessages {
+  /** What applies to this domain: its override, else the organization's. */
+  value: number;
+  total: number;
+  domain_override: MinMessagesToEnforce | null;
+  organization_default: number;
 }
