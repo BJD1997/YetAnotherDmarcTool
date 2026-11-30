@@ -1,5 +1,6 @@
 import re
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, field_validator
 
@@ -29,6 +30,8 @@ class DomainUpdateRequest(BaseModel):
     notes: str | None = None
     is_active: bool | None = None
     mail_profile: DomainMailProfile | None = None
+    # null clears the override (back to the organization's setting).
+    min_messages_to_enforce: Literal[10, 25, 50, 100] | None = None
 
 
 class DetectedDomainAddRequest(BaseModel):

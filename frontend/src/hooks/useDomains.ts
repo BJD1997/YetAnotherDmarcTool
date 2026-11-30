@@ -63,7 +63,7 @@ export function useUpdateDomain(
 ) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: Partial<Pick<Domain, "is_active" | "mail_profile">>) => api.patch<Domain>(`/domains/${domainId}`, body),
+    mutationFn: (body: Partial<Pick<Domain, "is_active" | "mail_profile" | "min_messages_to_enforce">>) => api.patch<Domain>(`/domains/${domainId}`, body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.domains.detail(domainId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.domains.all });

@@ -3,7 +3,9 @@ export interface CurrentUser {
   email: string;
   display_name: string | null;
   role: "org_admin" | "member";
-  auth_method: "entra" | "local";
+  auth_method: "entra" | "local" | "google" | "oidc";
+  // The organization's one break-glass account (local, org admin).
+  is_break_glass: boolean;
   organization_id: string;
 }
 
@@ -17,21 +19,30 @@ export type SpfAllQualifierMode = "strict" | "conditional";
 export type ReportSenderCheck = "standard" | "strict" | "off";
 
 export type RatingWindowDays = 30 | 60 | 90 | 180;
+export type MinMessagesToEnforce = 10 | 25 | 50 | 100;
+export const MIN_MESSAGES_CHOICES: MinMessagesToEnforce[] = [10, 25, 50, 100];
 
 export interface Organization {
   id: string;
   name: string;
   status: "active" | "suspended";
   entra_tenant_id: string | null;
+  sign_in_provider: "none" | "microsoft" | "google" | "oidc";
   is_operator: boolean;
   spf_all_qualifier_mode: SpfAllQualifierMode;
-  hosted_mailbox_opt_in: boolean;
   report_sender_check: ReportSenderCheck;
   rating_window_days: RatingWindowDays;
+  min_messages_to_enforce: MinMessagesToEnforce;
   // null = not answered yet (org admins get asked once).
   ask_ai_enabled: boolean | null;
   is_demo_read_only: boolean;
   entra_consent_urls: EntraConsentUrls | null;
+  // A Microsoft 365 report mailbox can be connected (with a test sign-in
+  // when the organization doesn't sign in with Microsoft).
+  microsoft_mailbox_available: boolean;
+  // A Google Workspace mailbox can be connected: the service account's
+  // client ID and scope for the Workspace admin's domain-wide delegation.
+  google_mailbox: { client_id: string; scope: string } | null;
 }
 
 export type DomainMailProfile = "sends_mail" | "receive_only" | "parked";
@@ -48,6 +59,7 @@ export interface Domain {
   verification_token: string;
   verification_record_name: string;
   mail_profile: DomainMailProfile;
+  min_messages_to_enforce: MinMessagesToEnforce | null;
   hosted_report_address: string | null;
 }
 
@@ -85,7 +97,11 @@ export interface TeamMember {
   display_name: string | null;
   role: "org_admin" | "member";
   status: "active" | "disabled";
-  auth_method: "entra" | "local";
+  auth_method: "entra" | "local" | "google" | "oidc";
+  is_break_glass: boolean;
   mfa_enrolled: boolean;
   last_login_at: string | null;
+  // Nobody can sign in with it any more (an account of a provider the
+  // organization no longer uses, or a disabled local account).
+  removable: boolean;
 }

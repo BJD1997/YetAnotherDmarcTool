@@ -29,6 +29,7 @@ function domain(overrides: Partial<Domain> = {}): Domain {
     verification_record_name: "_dmarc-verify.example.com",
     mail_profile: "sends_mail",
     hosted_report_address: null,
+    min_messages_to_enforce: null,
     ...overrides,
   };
 }
