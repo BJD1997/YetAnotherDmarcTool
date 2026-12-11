@@ -9,11 +9,8 @@ could point mta-sts.<their-domain> at 169.254.169.254 (cloud metadata),
 SSRF probe from inside the API container. This resolves the host up front and
 refuses if any resolved address is private/loopback/link-local/reserved.
 
-The STARTTLS probe connects to the exact address checked here
-(resolve_public_address), so it can't be rebound. The MTA-STS fetch lets httpx
-resolve again; a DNS rebind in between is still possible there, but that fetch
-also requires a valid TLS certificate for mta-sts.<domain>, which an internal
-service won't present.
+Both callers connect to the exact address checked here
+(resolve_public_address), so a DNS rebind in between can't redirect them.
 """
 
 import asyncio
@@ -55,14 +52,14 @@ async def _resolve_public(host: str, port: int) -> list[str]:
     try:
         infos = await loop.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
-        raise BlockedAddressError(f"could not resolve {host}: {exc}") from exc
+        raise BlockedAddressError(f"could not resolve {host}") from exc
 
     addresses = list(dict.fromkeys(info[4][0] for info in infos))
     if not addresses:
         raise BlockedAddressError(f"no addresses resolved for {host}")
     for ip in addresses:
         if not _is_public(ip):
-            raise BlockedAddressError(f"{host} resolves to a non-public address ({ip}) — refusing to connect")
+            raise BlockedAddressError(f"{host} resolves to a non-public address — refusing to connect")
     return addresses
 
 

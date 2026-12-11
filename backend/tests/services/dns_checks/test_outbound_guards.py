@@ -50,12 +50,17 @@ async def test_starttls_probe_connects_to_the_checked_address(monkeypatch):
     assert seen == [("8.8.8.8", 25)]
 
 
-def _serve(monkeypatch, body: bytes, status: int = 200):
-    async def allow(_host):
-        return None
+def _serve(monkeypatch, body: bytes, status: int = 200, seen: list | None = None):
+    async def allow(_host, _port):
+        return "203.0.113.7"
 
-    monkeypatch.setattr(mta_sts, "assert_public_host", allow)
-    transport = httpx.MockTransport(lambda request: httpx.Response(status, content=body))
+    def handler(request):
+        if seen is not None:
+            seen.append((request.url.host, request.headers["host"], request.extensions.get("sni_hostname")))
+        return httpx.Response(status, content=body)
+
+    monkeypatch.setattr(mta_sts, "resolve_public_address", allow)
+    transport = httpx.MockTransport(handler)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(mta_sts.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw))
 
@@ -85,3 +90,48 @@ async def test_policy_fetch_reports_http_errors(monkeypatch):
 
     assert result.error == "MTA-STS policy fetch returned HTTP 404"
 
+
+
+async def test_policy_fetch_connects_to_the_checked_address(monkeypatch):
+    seen = []
+    _serve(monkeypatch, b"version: STSv1\n", seen=seen)
+
+    await mta_sts.fetch_policy_file("example.com")
+
+    assert seen == [("203.0.113.7", "mta-sts.example.com", "mta-sts.example.com")]
+
+
+async def test_a_refused_address_is_not_shown(monkeypatch):
+    _resolves_to(monkeypatch, "172.28.0.3")
+
+    result = await mta_sts.fetch_policy_file("example.com")
+
+    assert "non-public" in result.error and "172.28" not in result.error
+
+
+async def test_an_endless_smtp_reply_is_cut_off():
+    reader = asyncio.StreamReader()
+    for _ in range(starttls.MAX_REPLY_LINES + 5):
+        reader.feed_data(b"220-filler\r\n")
+
+    with pytest.raises(ConnectionError, match="too long"):
+        await starttls._read_smtp_response(reader)
+
+
+async def test_only_the_first_mx_hosts_are_probed(monkeypatch):
+    async def many_mx(domain):
+        return [(i, f"mx{i}.example.com") for i in range(30)] + [(0, "mx0.example.com")]
+
+    probed = []
+
+    async def fake_probe(host):
+        probed.append(host)
+        return starttls.Finding(status="pass", summary="ok", subject=host)
+
+    monkeypatch.setattr(starttls, "resolve_mx", many_mx)
+    monkeypatch.setattr(starttls, "_probe_host", fake_probe)
+
+    findings = await starttls.check("example.com")
+
+    assert len(findings) == starttls.MAX_MX_HOSTS
+    assert probed[0] == "mx0.example.com" and len(set(probed)) == len(probed)

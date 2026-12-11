@@ -23,9 +23,8 @@ SPF_PREFIX_RE = re.compile(r"(?i)^v=spf1(\s|$)")
 _ALL_RE = re.compile(r"(?i)^[+\-~?]?all$")
 
 
-# The builder counts drafts typed by users: past this many lookups it stops
-# following includes, which bounds the DNS work one count can cause. The
-# count is then "over the limit" either way.
+# Past this many lookups the walk stops following includes, which bounds the
+# DNS work one record can cause. The count is "over the limit" either way.
 EVALUATE_LOOKUP_CAP = 20
 MAX_RECORD_CHARS = 1024
 MAX_DRAFT_TERMS = 40
@@ -126,7 +125,7 @@ async def check(
     dmarc_policy: str | None = None,
     all_qualifier_mode: SpfAllQualifierMode = SpfAllQualifierMode.strict,
 ) -> list[Finding]:
-    state = _State()
+    state = _State(max_lookups=EVALUATE_LOOKUP_CAP)
     try:
         top_tokens = await _walk(domain, state, 0)
     except DnsLookupError as exc:
@@ -155,7 +154,10 @@ async def check(
         findings.append(
             Finding(
                 status="fail",
-                summary=f"SPF exceeds the RFC 7208 10-lookup limit ({state.lookup_count} lookups)",
+                summary=(
+                    f"SPF exceeds the RFC 7208 10-lookup limit ({state.lookup_count} lookups"
+                    + (", counting stopped there)" if state.capped() else ")")
+                ),
                 details=count_details,
             )
         )

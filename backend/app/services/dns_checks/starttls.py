@@ -25,17 +25,29 @@ from app.services.dns_checks.ssrf_guard import BlockedAddressError, resolve_publ
 
 SMTP_PORT = 25
 CONNECT_TIMEOUT = 10.0
+# Limits on what an MX host can make the probe do.
+PROBE_TOTAL_TIMEOUT = 45
+MAX_REPLY_LINES = 100
+MAX_REPLY_BYTES = 64 * 1024
+MAX_MX_HOSTS = 10
+MAX_PARALLEL_PROBES = 3
 _CRLF = b"\r\n"
 
 
 async def _read_smtp_response(reader: asyncio.StreamReader) -> tuple[int, list[str]]:
     lines = []
     code = 0
+    size = 0
     while True:
         raw = await asyncio.wait_for(reader.readline(), timeout=CONNECT_TIMEOUT)
         if not raw:
             raise ConnectionError("connection closed while reading SMTP response")
+        size += len(raw)
+        if len(lines) >= MAX_REPLY_LINES or size > MAX_REPLY_BYTES:
+            raise ConnectionError("SMTP response is too long")
         line = raw.decode("ascii", errors="replace").rstrip("\r\n")
+        if not line[:3].isdigit():
+            raise ConnectionError("not an SMTP response")
         code = int(line[:3])
         lines.append(line[4:] if len(line) > 4 else "")
         if len(line) < 4 or line[3] != "-":
@@ -44,6 +56,16 @@ async def _read_smtp_response(reader: asyncio.StreamReader) -> tuple[int, list[s
 
 
 async def _probe_host(host: str) -> Finding:
+    try:
+        async with asyncio.timeout(PROBE_TOTAL_TIMEOUT):
+            return await _probe(host)
+    except TimeoutError:
+        return Finding(status="error", summary=f"{host} took longer than {PROBE_TOTAL_TIMEOUT} seconds to answer", subject=host)
+    except (OSError, ValueError) as exc:
+        return Finding(status="error", summary=f"Probe of {host} failed: {exc}", subject=host)
+
+
+async def _probe(host: str) -> Finding:
     # MX hosts are whatever the domain's owner publishes — including, if
     # they like, internal addresses of the network this app runs in.
     try:
@@ -109,5 +131,11 @@ async def check(domain: str) -> list[Finding]:
     if not mx_records or is_null_mx(mx_records):
         return []  # no mail received here — mx.py already flags MX-level issues
 
-    results = await asyncio.gather(*(_probe_host(host) for _preference, host in mx_records))
-    return list(results)
+    hosts = list(dict.fromkeys(host for _preference, host in sorted(mx_records)))[:MAX_MX_HOSTS]
+    slots = asyncio.Semaphore(MAX_PARALLEL_PROBES)
+
+    async def _limited(host: str) -> Finding:
+        async with slots:
+            return await _probe_host(host)
+
+    return list(await asyncio.gather(*(_limited(host) for host in hosts)))

@@ -173,3 +173,16 @@ async def test_evaluate_stops_following_includes_past_the_cap():
     assert result["capped"] is True
     assert result["lookup_count"] == 61
     assert len(fetched) <= spf.EVALUATE_LOOKUP_CAP + 1
+
+
+async def test_a_wide_include_tree_stops_at_the_cap():
+    looked_up = []
+
+    async def fan_out(name):
+        looked_up.append(name)
+        return ["v=spf1 " + " ".join(f"include:{i}.{name}" for i in range(10)) + " -all"]
+
+    with patch("app.services.dns_checks.spf.resolve_txt_strict", fan_out):
+        findings = await spf.check("example.com")
+    assert len(looked_up) <= spf.EVALUATE_LOOKUP_CAP + 1
+    assert any("counting stopped" in f.summary for f in findings)
