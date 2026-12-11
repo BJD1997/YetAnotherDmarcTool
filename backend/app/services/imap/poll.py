@@ -58,7 +58,7 @@ async def test_connection(settings: ImapSettings) -> tuple[int, str | None]:
 def message_id(raw: bytes) -> str:
     """Stable across polls and folder moves: the email's own Message-ID, so a
     re-delivered or re-read message is recognized as the same report."""
-    header = email.message_from_bytes(raw).get("Message-ID", "").strip()
+    header = str(email.message_from_bytes(raw).get("Message-ID") or "").strip()
     return header[:255] if header else "imap:" + hashlib.sha256(raw).hexdigest()
 
 

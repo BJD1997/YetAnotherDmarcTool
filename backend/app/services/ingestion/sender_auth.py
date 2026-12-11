@@ -44,8 +44,8 @@ from app.models.trusted_reporter import TrustedReporter
 # bestguesspass: Microsoft's verdict when the sender publishes no DMARC
 # record but SPF/DKIM would have passed with alignment.
 _PASSING = {"pass", "bestguesspass"}
-_DMARC_RE = re.compile(r"\bdmarc=([a-z]+)", re.IGNORECASE)
-_HEADER_FROM_RE = re.compile(r"\bheader\.from=([^\s;]+)", re.IGNORECASE)
+_RESINFO_RE = re.compile(r"^([a-z0-9-]+)\s*=\s*([a-z0-9-]+)", re.IGNORECASE)
+_PROPERTY_RE = re.compile(r"(?:^|\s)([a-z0-9-]+\.[a-z0-9.-]+)\s*=\s*([^\s]+)", re.IGNORECASE)
 
 
 # Sending domains of the large reporters' report systems, counted without
@@ -208,6 +208,48 @@ def _same_server(header_id: str | None, confirmed: str) -> bool:
     return "." in parent and header_id.endswith("." + parent)
 
 
+def _strip_comments_and_quotes(value: str) -> str:
+    """Removes RFC 5322 comments (nested) and quoted strings, which carry
+    sender-chosen text such as the envelope sender."""
+    out, depth, quoted, escaped = [], 0, False, False
+    for ch in value:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and (quoted or depth):
+            escaped = True
+            continue
+        if quoted:
+            quoted = ch != '"'
+            continue
+        if ch == '"' and not depth:
+            quoted = True
+            continue
+        if ch == "(":
+            depth += 1
+            continue
+        if ch == ")" and depth:
+            depth -= 1
+            continue
+        if not depth:
+            out.append(ch)
+    return "".join(out)
+
+
+def dmarc_result(header_value: str) -> tuple[str, str | None] | None:
+    """The dmarc method's result and its header.from in one
+    Authentication-Results header (RFC 8601), or None when it has none."""
+    for part in _strip_comments_and_quotes(" ".join(str(header_value).split())).split(";"):
+        part = part.strip()
+        match = _RESINFO_RE.match(part)
+        if not match or match.group(1).lower() != "dmarc":
+            continue
+        props = {k.lower(): v for k, v in _PROPERTY_RE.findall(part[match.end():])}
+        header_from = props.get("header.from")
+        return match.group(2).lower(), header_from.strip().lower().rstrip(".") if header_from else None
+    return None
+
+
 def _own_checks(results: list[str], confirmed: str) -> list[str]:
     """The headers the mailbox's own server added: the run at the top with
     its ID. A sender's fake ones can only sit below them."""
@@ -219,35 +261,38 @@ def _own_checks(results: list[str], confirmed: str) -> list[str]:
     return own
 
 
+def _from_domain(msg) -> str | None:
+    try:
+        address = email.utils.parseaddr(str(msg.get("From") or ""))[1]
+    except (RecursionError, ValueError):
+        return None
+    return address.rpartition("@")[2].strip().lower().rstrip(".") or None
+
+
 def authenticate_report_sender(raw_mime: bytes, *, imap_authserv_id: str | None = None) -> SenderAuth:
     """imap_authserv_id: for a message read over IMAP, the ID of the
     mailbox's own mail server. Only the Authentication-Results headers at
     the top with that ID are believed: a sender can put fake ones in their
     message, but the receiving server adds its own on top (RFC 8601
-    section 5). Within them, the first DMARC result counts."""
+    section 5). Within them, the first DMARC result counts. The sender
+    domain is the header.from of that result; it has to match the From
+    header."""
     msg = email.message_from_bytes(raw_mime)
     results = [str(h) for h in msg.get_all("Authentication-Results") or []]
-    first = results[0] if results else ""
+    trusted = results[:1]
 
     if imap_authserv_id is not None:
-        own = _own_checks(results, imap_authserv_id.lower()) if imap_authserv_id else []
-        first = next((h for h in own if _DMARC_RE.search(h)), own[0] if own else "")
-
-    header_from = _HEADER_FROM_RE.search(first)
-    if header_from:
-        domain = header_from.group(1).strip().lower().rstrip(".")
-    else:
-        address = email.utils.parseaddr(msg.get("From", ""))[1]
-        domain = address.rpartition("@")[2].lower() or None
-
-    if imap_authserv_id is not None:
+        trusted = _own_checks(results, imap_authserv_id.lower()) if imap_authserv_id else []
         # IMAP: the mailbox's own server vouched for the result, or nobody did.
-        origin = "external" if first else "unrecognized"
+        origin = "external" if trusted else "unrecognized"
     else:
         # Required, not just "not internal": its absence means the email
         # didn't arrive through Exchange Online's inbound path at all.
         auth_as = (msg.get("X-MS-Exchange-Organization-AuthAs") or "").strip().lower()
         origin = "external" if auth_as == "anonymous" else "internal"
 
-    dmarc = _DMARC_RE.search(first)
-    return SenderAuth(origin=origin, dmarc=dmarc.group(1).lower() if dmarc else "missing", domain=domain)
+    verdict = next((r for r in (dmarc_result(h) for h in trusted) if r), None)
+    dmarc, domain = verdict if verdict else ("missing", None)
+    if domain is not None and domain != _from_domain(msg):
+        dmarc, domain = "missing", None
+    return SenderAuth(origin=origin, dmarc=dmarc, domain=domain)

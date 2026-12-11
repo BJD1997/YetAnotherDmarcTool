@@ -34,7 +34,7 @@ async def test_mailbox(address: str) -> int:
 
 
 def message_id(raw: bytes, gmail_id: str) -> str:
-    header = email.message_from_bytes(raw).get("Message-ID", "").strip()
+    header = str(email.message_from_bytes(raw).get("Message-ID") or "").strip()
     return header[:255] if header else "gmail:" + (gmail_id or hashlib.sha256(raw).hexdigest())
 
 

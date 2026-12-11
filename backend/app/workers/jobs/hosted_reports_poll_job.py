@@ -45,8 +45,11 @@ def _recipient_addresses(raw_mime: bytes) -> list[str]:
     """To first (where reporters put the rua= address); then what the
     receiving server recorded, for providers that rewrite To."""
     msg = email.message_from_bytes(raw_mime)
-    headers = [msg.get("To", "") or ""] + (msg.get_all("Delivered-To") or []) + (msg.get_all("X-Original-To") or [])
-    return [addr.lower() for _name, addr in email.utils.getaddresses(headers) if addr]
+    headers = [str(h) for h in [msg.get("To") or ""] + (msg.get_all("Delivered-To") or []) + (msg.get_all("X-Original-To") or [])]
+    try:
+        return [addr.lower() for _name, addr in email.utils.getaddresses(headers) if addr]
+    except (RecursionError, ValueError):
+        return []
 
 
 async def poll_hosted_reports_mailbox() -> None:
@@ -135,10 +138,9 @@ async def _do_poll() -> None:
                 # all of them — see mailbox_poll_job's matching savepoint.
                 await set_org_context(db, matched_org_id)
                 try:
+                    sender = authenticate_report_sender(raw_mime)
                     async with db.begin_nested():
-                        written = await report_writer.write_report(
-                            db, matched_org_id, parsed, message_id, authenticate_report_sender(raw_mime)
-                        )
+                        written = await report_writer.write_report(db, matched_org_id, parsed, message_id, sender)
                     unverified += written.get("unverified_senders", 0)
                 except Exception:
                     logger.exception("failed to store hosted-reports message %s (org %s)", message_id, matched_org_id)
@@ -168,18 +170,6 @@ async def _do_poll() -> None:
             state.last_sync_error = str(exc)[:2000]
             await db.commit()
 
-
-
-def _imap_settings() -> ImapSettings:
-    return ImapSettings(
-        host=settings.hosted_reports_imap_host or "",
-        port=settings.hosted_reports_imap_port,
-        security=ImapSecurity(settings.hosted_reports_imap_security),
-        username=settings.hosted_reports_imap_username or "",
-        password=settings.hosted_reports_imap_password or "",
-        folder=settings.hosted_reports_imap_folder,
-        processed_folder=settings.hosted_reports_imap_processed_folder,
-    )
 
 
 class _ImapReader:
@@ -307,13 +297,21 @@ async def _poll_with(open_reader, trusted_id: str, source: str) -> None:
                         stats["errors"] += 1
                         continue
                     raw = await reader.fetch(message)
-                    outcome = await _store(
-                        db, address_map, raw, reader.message_id(raw, message),
-                        authenticate_report_sender(raw, imap_authserv_id=trusted_id), stats,
-                    )
-                    if outcome == "stored":
-                        await db.commit()
+                    try:
+                        outcome = await _store(
+                            db, address_map, raw, reader.message_id(raw, message),
+                            authenticate_report_sender(raw, imap_authserv_id=trusted_id), stats,
+                        )
+                        if outcome == "stored":
+                            await db.commit()
+                            await set_platform_admin_context(db, is_admin=True)
+                    except Exception:
+                        logger.exception("failed to handle hosted message %s", message)
+                        stats["errors"] += 1
+                        await db.rollback()
                         await set_platform_admin_context(db, is_admin=True)
+                        outcome = "error"
+                    if outcome == "stored":
                         await reader.file_away(message)
                     else:
                         await reader.mark_read(message)

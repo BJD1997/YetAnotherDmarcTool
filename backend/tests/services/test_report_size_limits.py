@@ -43,3 +43,37 @@ def test_report_that_unpacks_past_25_mb_is_refused():
 
     with pytest.raises(parsedmarc.ParserError, match="limit"):
         parsedmarc.extract_report(bomb)
+
+
+def _aggregate(domain="example.com", records=1, header_from="example.com"):
+    record = {"identifiers": {"header_from": header_from}}
+    return {"report_type": "aggregate", "report": {"policy_published": {"domain": domain}, "records": [record] * records}}
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _aggregate(domain="a." * 200 + "example.com"),
+        _aggregate(header_from="x" * 64 + ".example.com"),
+        _aggregate(records=parsedmarc_adapter.MAX_RECORDS_PER_REPORT + 1),
+        {"report_type": "smtp_tls", "report": {"policies": [{"policy_domain": "a..example.com"}]}},
+    ],
+)
+def test_reports_past_dns_or_size_limits_are_unparseable(monkeypatch, result):
+    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", lambda raw, offline: result)
+    with pytest.raises(parsedmarc_adapter.UnparseableReportError):
+        parsedmarc_adapter.parse_report_email(b"")
+
+
+def test_any_parser_crash_is_unparseable(monkeypatch):
+    def _crash(raw, offline):
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", _crash)
+    with pytest.raises(parsedmarc_adapter.UnparseableReportError):
+        parsedmarc_adapter.parse_report_email(b"")
+
+
+def test_a_normal_report_passes():
+    result = _aggregate(records=3, header_from="mail.example.com")
+    assert parsedmarc_adapter._check_limits(result) is None

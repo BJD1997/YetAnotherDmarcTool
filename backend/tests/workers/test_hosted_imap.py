@@ -50,7 +50,7 @@ def _serve(monkeypatch, mailbox: FakeMailbox, parsed: dict[str, dict]):
     monkeypatch.setattr(hosted_reports_poll_job.ImapMailbox, "connect", classmethod(lambda cls, s, a: mailbox))
 
     def _parse(raw: bytes):
-        test_id = raw.decode().split("X-Test-Id: ")[1].split("\r\n")[0]
+        test_id = raw.decode(errors="replace").split("X-Test-Id: ")[1].split("\r\n")[0]
         if test_id not in parsed:
             raise hosted_reports_poll_job.UnparseableReportError("not a report")
         return parsed[test_id]
@@ -131,3 +131,25 @@ async def test_the_hosted_mailbox_from_google(api, monkeypatch):
     async with owner_factory() as db:
         rows = (await db.execute(select(DmarcAggregateReport).execution_options(include_unverified_reports=True))).scalars().all()
         assert [(r.report_id, r.organization_id) for r in rows] == [("report-g1", org.id)]
+
+
+async def test_a_poison_message_is_marked_read_and_the_rest_still_stored(api, monkeypatch, hosted_imap):
+    _client, owner_factory = api
+    await _customer(owner_factory)
+    nested = "(" * 2000 + ")" * 2000
+    bad_id = _raw("r1", to=ADDRESS).replace(b"Message-ID: <r1@google.com>", b"Message-ID: <r1\xff@google.com>")
+    mailbox = FakeMailbox({
+        b"1": _raw("deep", to=f"{nested} {ADDRESS}"),
+        b"2": bad_id,
+        b"3": _raw("r2", to=ADDRESS),
+    })
+    _serve(monkeypatch, mailbox, {"deep": _aggregate("report-0"), "r1": _aggregate("report-1"), "r2": _aggregate("report-2")})
+
+    await hosted_reports_poll_job._do_imap_poll()
+
+    assert mailbox.read == {b"1", b"2", b"3"}
+    async with owner_factory() as db:
+        rows = (await db.execute(select(DmarcAggregateReport).execution_options(include_unverified_reports=True))).scalars().all()
+        assert sorted(r.report_id for r in rows) == ["report-1", "report-2"]
+        state = (await db.execute(select(HostedReportsPollState))).scalar_one()
+        assert state.last_sync_status == SyncStatus.success

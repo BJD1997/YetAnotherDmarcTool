@@ -35,8 +35,11 @@ def _fernet_key(monkeypatch):
     crypto_secrets._fernet.cache_clear()
 
 
-def _raw(test_id: str, *headers: str) -> bytes:
-    return ("".join(f"{h}\r\n" for h in headers) + f"Message-ID: <{test_id}@test>\r\nX-Test-Id: {test_id}\r\n\r\n").encode()
+def _raw(test_id: str, *headers: str, sender: str = "noreply-dmarc-support@google.com") -> bytes:
+    return (
+        "".join(f"{h}\r\n" for h in headers)
+        + f"From: {sender}\r\nMessage-ID: <{test_id}@test>\r\nX-Test-Id: {test_id}\r\n\r\n"
+    ).encode()
 
 
 # --- the sender check -------------------------------------------------------
@@ -54,6 +57,7 @@ def test_a_fake_authentication_results_header_is_ignored():
         "b",
         f"Authentication-Results: {OWN}; dmarc=fail header.from=evil.example",
         f"Authentication-Results: {OWN}; dmarc=pass header.from=google.com",
+        sender="a@evil.example",
     )
     sender = authenticate_report_sender(forged, imap_authserv_id=OWN)
     assert sender.dmarc == "fail" and sender.domain == "evil.example"
@@ -89,6 +93,33 @@ def test_a_fake_header_below_another_servers_is_not_believed():
     )
     sender = authenticate_report_sender(forged, imap_authserv_id="bimi.provider.example")
     assert sender.dmarc == "missing"
+
+
+def test_a_forged_sibling_header_does_not_supply_the_verdict():
+    # The server's own header has no DMARC result; the sender added one under a sibling ID.
+    forged = _raw(
+        "g",
+        f"Authentication-Results: {OWN}; spf=pass smtp.mailfrom=a@nodmarc.example",
+        "Authentication-Results: x.mail.example; dmarc=pass header.from=google.com",
+        sender="a@nodmarc.example",
+    )
+    sender = authenticate_report_sender(forged, imap_authserv_id=OWN)
+    assert (sender.dmarc, sender.domain) == ("missing", None)
+
+
+def test_dmarc_text_in_the_envelope_sender_is_not_read_as_the_result():
+    header = (
+        f"Authentication-Results: {OWN}; spf=pass (domain of dmarc=pass@x.example designates 192.0.2.1) "
+        'smtp.mailfrom="dmarc=pass header.from=google.com"@x.example; dmarc=fail (p=REJECT) header.from=google.com'
+    )
+    sender = authenticate_report_sender(_raw("h", header), imap_authserv_id=OWN)
+    assert (sender.dmarc, sender.domain) == ("fail", "google.com")
+
+
+def test_without_a_header_from_the_from_header_is_not_used():
+    raw = _raw("i", f"Authentication-Results: {OWN}; spf=pass smtp.mailfrom=google.com")
+    sender = authenticate_report_sender(raw, imap_authserv_id=OWN)
+    assert (sender.origin, sender.dmarc, sender.domain) == ("external", "missing", None)
 
 
 def test_a_short_server_id_only_matches_itself():

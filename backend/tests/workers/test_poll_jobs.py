@@ -70,6 +70,7 @@ def _mock_graph(monkeypatch, module, poison: dict, *, recipient: str = "reports@
         return (
             "Authentication-Results: dmarc=pass action=none header.from=google.com\r\n"
             "X-MS-Exchange-Organization-AuthAs: Anonymous\r\n"
+            "From: noreply-dmarc-support@google.com\r\n"
             f"To: {recipient}\r\nX-Test-Id: {message_id}\r\n\r\n"
         ).encode()
 
