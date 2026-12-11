@@ -6,9 +6,12 @@ Every request to an issuer is checked against private addresses first
 (unless Provider.allow_private), never follows redirects and reads at most
 MAX_RESPONSE_BYTES: the issuer URL can come from an org admin."""
 
+import asyncio
 import dataclasses
+import json
 import secrets
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from urllib.parse import urlencode, urlsplit
 
@@ -19,13 +22,31 @@ from app.services.dns_checks.ssrf_guard import BlockedAddressError, assert_publi
 
 CACHE_SECONDS = 3600
 MAX_RESPONSE_BYTES = 1_000_000
+# Whole request, not per read: a slow server can't hold a request open.
+TOTAL_TIMEOUT_SECONDS = 15
+MAX_CACHE_ENTRIES = 100
 LEEWAY_SECONDS = 60
 _ALLOWED_ALGORITHMS = {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"}
 
 client_factory: Callable[[], httpx.AsyncClient] = lambda: httpx.AsyncClient(timeout=10, follow_redirects=False)
 
-_discovery_cache: dict[str, tuple[float, dict]] = {}
-_jwks_cache: dict[str, tuple[float, jwt.PyJWKSet]] = {}
+_discovery_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+_jwks_cache: OrderedDict[str, tuple[float, jwt.PyJWKSet]] = OrderedDict()
+
+
+def _cache_get(cache: OrderedDict, key: str):
+    entry = cache.get(key)
+    if entry is None or time.monotonic() - entry[0] >= CACHE_SECONDS:
+        return None
+    cache.move_to_end(key)
+    return entry[1]
+
+
+def _cache_put(cache: OrderedDict, key: str, value) -> None:
+    cache[key] = (time.monotonic(), value)
+    cache.move_to_end(key)
+    while len(cache) > MAX_CACHE_ENTRIES:
+        cache.popitem(last=False)
 
 
 class OidcError(Exception):
@@ -69,13 +90,30 @@ async def _checked_url(url: str, provider: Provider) -> str:
     return url
 
 
-def _json(response: httpx.Response, what: str) -> dict:
-    if response.status_code != 200:
-        raise OidcError(f"{what} answered HTTP {response.status_code}{_oauth_error(response)}")
-    if len(response.content) > MAX_RESPONSE_BYTES:
-        raise OidcError(f"{what} is too large")
+async def _request(method: str, url: str, what: str, **kwargs) -> tuple[int, bytes]:
+    """Status and body, read up to MAX_RESPONSE_BYTES (after decompression)
+    within TOTAL_TIMEOUT_SECONDS."""
     try:
-        data = response.json()
+        async with asyncio.timeout(TOTAL_TIMEOUT_SECONDS):
+            async with client_factory() as client:
+                async with client.stream(method, url, **kwargs) as response:
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body += chunk
+                        if len(body) > MAX_RESPONSE_BYTES:
+                            raise OidcError(f"{what} is too large")
+                    return response.status_code, bytes(body)
+    except TimeoutError as exc:
+        raise OidcError(f"{what} took too long to answer") from exc
+    except httpx.HTTPError as exc:
+        raise OidcError(f"couldn't reach {what}: {exc.__class__.__name__}") from exc
+
+
+def _json(status_code: int, body: bytes, what: str) -> dict:
+    if status_code != 200:
+        raise OidcError(f"{what} answered HTTP {status_code}{_oauth_error(body)}")
+    try:
+        data = json.loads(body)
     except ValueError as exc:
         raise OidcError(f"{what} isn't JSON") from exc
     if not isinstance(data, dict):
@@ -83,11 +121,11 @@ def _json(response: httpx.Response, what: str) -> dict:
     return data
 
 
-def _oauth_error(response: httpx.Response) -> str:
+def _oauth_error(body: bytes) -> str:
     """The provider's own reason (RFC 6749 section 5.2), e.g. invalid_client
     for a wrong client secret: it says what to fix."""
     try:
-        data = response.json() if len(response.content) <= 10_000 else {}
+        data = json.loads(body) if len(body) <= 10_000 else {}
     except ValueError:
         return ""
     if not isinstance(data, dict) or not isinstance(data.get("error"), str):
@@ -99,24 +137,20 @@ def _oauth_error(response: httpx.Response) -> str:
 
 async def _get(url: str, provider: Provider, what: str) -> dict:
     await _checked_url(url, provider)
-    try:
-        async with client_factory() as client:
-            return _json(await client.get(url), what)
-    except httpx.HTTPError as exc:
-        raise OidcError(f"couldn't reach {what}: {exc.__class__.__name__}") from exc
+    return _json(*await _request("GET", url, what), what)
 
 
 async def discover(provider: Provider) -> dict:
-    cached = _discovery_cache.get(provider.issuer)
-    if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
-        return cached[1]
+    cached = _cache_get(_discovery_cache, provider.issuer)
+    if cached is not None:
+        return cached
     doc = await _get(f"{provider.issuer}/.well-known/openid-configuration", provider, "the discovery document")
     if doc.get("issuer") not in (provider.issuer, provider.issuer + "/"):
         raise OidcError(f"the discovery document is for {doc.get('issuer')!r}, not {provider.issuer!r}")
     for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
         if not isinstance(doc.get(key), str):
             raise OidcError(f"the discovery document has no {key}")
-    _discovery_cache[provider.issuer] = (time.monotonic(), doc)
+    _cache_put(_discovery_cache, provider.issuer, doc)
     return doc
 
 
@@ -156,11 +190,7 @@ async def exchange_code(discovery: dict, provider: Provider, *, code: str, code_
         "client_id": provider.client_id,
         "client_secret": provider.client_secret,
     }
-    try:
-        async with client_factory() as client:
-            tokens = _json(await client.post(url, data=data), "the token endpoint")
-    except httpx.HTTPError as exc:
-        raise OidcError(f"couldn't reach the token endpoint: {exc.__class__.__name__}") from exc
+    tokens = _json(*await _request("POST", url, "the token endpoint", data=data), "the token endpoint")
     if not isinstance(tokens.get("id_token"), str):
         raise OidcError("the token endpoint returned no id_token")
     return tokens
@@ -168,14 +198,14 @@ async def exchange_code(discovery: dict, provider: Provider, *, code: str, code_
 
 async def _jwks(discovery: dict, provider: Provider, *, refresh: bool = False) -> jwt.PyJWKSet:
     uri = discovery["jwks_uri"]
-    cached = _jwks_cache.get(uri)
-    if cached and not refresh and time.monotonic() - cached[0] < CACHE_SECONDS:
-        return cached[1]
+    cached = None if refresh else _cache_get(_jwks_cache, uri)
+    if cached is not None:
+        return cached
     try:
         keys = jwt.PyJWKSet.from_dict(await _get(uri, provider, "the signing keys"))
     except jwt.PyJWTError as exc:
         raise OidcError(f"the signing keys can't be read: {exc}") from exc
-    _jwks_cache[uri] = (time.monotonic(), keys)
+    _cache_put(_jwks_cache, uri, keys)
     return keys
 
 

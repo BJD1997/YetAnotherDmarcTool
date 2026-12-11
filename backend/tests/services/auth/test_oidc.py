@@ -159,3 +159,29 @@ async def test_the_providers_own_error_is_passed_on(monkeypatch):
     doc = await oidc.discover(PROVIDER)
     with pytest.raises(oidc.OidcError, match=r"HTTP 400 \(invalid_client: Client authentication failed\)"):
         await oidc.exchange_code(doc, PROVIDER, code="c", code_verifier="v", redirect_uri="https://yadt.example/cb")
+
+
+async def test_a_compressed_answer_is_capped_after_decompression(monkeypatch):
+    import gzip
+
+    bomb = gzip.compress(b'{"issuer": "' + b" " * (oidc.MAX_RESPONSE_BYTES * 3) + b'"}')
+
+    def handler(request):
+        return httpx.Response(200, content=bomb, headers={"Content-Encoding": "gzip"})
+
+    async def _public(host):
+        return None
+
+    oidc.clear_caches()
+    monkeypatch.setattr(oidc, "client_factory", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(oidc, "assert_public_host", _public)
+    with pytest.raises(oidc.OidcError, match="too large"):
+        await oidc.discover(PROVIDER)
+
+
+def test_the_discovery_cache_is_bounded():
+    oidc.clear_caches()
+    for i in range(oidc.MAX_CACHE_ENTRIES + 20):
+        oidc._cache_put(oidc._discovery_cache, f"https://idp{i}.example", {})
+    assert len(oidc._discovery_cache) == oidc.MAX_CACHE_ENTRIES
+    assert "https://idp0.example" not in oidc._discovery_cache
