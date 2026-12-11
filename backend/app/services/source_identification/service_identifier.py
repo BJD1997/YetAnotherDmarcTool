@@ -30,6 +30,9 @@ CACHE_FRESHNESS = timedelta(days=30)
 # even a hopeless lookup finish (as an ip_fallback) and get cached, so it
 # only ever costs this much once.
 PER_LOOKUP_TIMEOUT = 2.5
+# Column sizes of source_ip_identities.
+MAX_LABEL_LENGTH = 100
+MAX_PTR_LENGTH = 255
 
 
 @dataclasses.dataclass
@@ -56,7 +59,7 @@ async def _forward_confirm(ip: str, ptr_hostname: str) -> bool | None:
     freezing a false "rDNS fail" onto a legitimate sender for the cache TTL."""
     try:
         addresses = await asyncio.wait_for(resolve_address(ptr_hostname), timeout=PER_LOOKUP_TIMEOUT)
-    except (DnsLookupError, asyncio.TimeoutError):
+    except (DnsLookupError, asyncio.TimeoutError, ValueError):
         return None
     target = ipaddress.ip_address(ip)
     for addr in addresses:
@@ -74,11 +77,22 @@ async def _resolve_one(ip: str, semaphore: asyncio.Semaphore) -> tuple[str, Sour
             ptr_hostname = await asyncio.wait_for(resolve_ptr(ip), timeout=PER_LOOKUP_TIMEOUT)
         except (DnsLookupError, asyncio.TimeoutError):
             ptr_hostname = None
+        if ptr_hostname is not None and len(ptr_hostname) > MAX_PTR_LENGTH:
+            ptr_hostname = None
 
         if ptr_hostname is None:
             return ip, SourceIdentity(service_label=ip, match_method=SourceMatchMethod.ip_fallback)
 
         fcrdns_valid = await _forward_confirm(ip, ptr_hostname)
+        if not fcrdns_valid:
+            # The IP's owner sets its PTR freely; without a forward record
+            # pointing back it can't name a service.
+            return ip, SourceIdentity(
+                service_label=ip,
+                match_method=SourceMatchMethod.ip_fallback,
+                ptr_hostname=ptr_hostname,
+                fcrdns_valid=fcrdns_valid,
+            )
         known = match_known_service(ptr_hostname)
         if known:
             return ip, SourceIdentity(
@@ -87,10 +101,12 @@ async def _resolve_one(ip: str, semaphore: asyncio.Semaphore) -> tuple[str, Sour
                 ptr_hostname=ptr_hostname,
                 fcrdns_valid=fcrdns_valid,
             )
-
+        label = registrable_domain(ptr_hostname)
+        if len(label) > MAX_LABEL_LENGTH:
+            label = ip
         return ip, SourceIdentity(
-            service_label=registrable_domain(ptr_hostname),
-            match_method=SourceMatchMethod.ptr_domain,
+            service_label=label,
+            match_method=SourceMatchMethod.ptr_domain if label != ip else SourceMatchMethod.ip_fallback,
             ptr_hostname=ptr_hostname,
             fcrdns_valid=fcrdns_valid,
         )
@@ -123,7 +139,9 @@ async def identify_many(
         # rather than doing DNS from a migration. Rows with no ptr_hostname
         # (ip_fallback) legitimately have NULL fcrdns_valid and are left alone.
         needs_fcrdns = row is not None and row.ptr_hostname is not None and row.fcrdns_valid is None
-        if row is not None and row.resolved_at >= fresh_cutoff and not needs_fcrdns:
+        # Cached before an unconfirmed PTR stopped naming a service.
+        unconfirmed_label = row is not None and row.fcrdns_valid is False and row.match_method != SourceMatchMethod.ip_fallback
+        if row is not None and row.resolved_at >= fresh_cutoff and not needs_fcrdns and not unconfirmed_label:
             results[ip] = SourceIdentity(
                 service_label=row.service_label,
                 match_method=row.match_method,
@@ -143,8 +161,13 @@ async def identify_many(
         task.cancel()
 
     resolved_now: dict[str, SourceIdentity] = {}
-    for task in done:
-        ip, identity = task.result()
+    for ip, task in zip(misses, tasks):
+        if task not in done:
+            continue
+        if task.exception() is not None:
+            identity = SourceIdentity(service_label=ip, match_method=SourceMatchMethod.ip_fallback)
+        else:
+            _ip, identity = task.result()
         resolved_now[ip] = identity
         results[ip] = identity
 

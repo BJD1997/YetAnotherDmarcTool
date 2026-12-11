@@ -131,9 +131,13 @@ async def resolve_ptr(ip: str) -> str | None:
         answer = await resolver.resolve(rev_name, "PTR")
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return None
-    except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+    except dns.exception.DNSException as exc:
         raise DnsLookupError(f"PTR lookup for {ip} failed: {exc}") from exc
-    return str(answer[0].target).rstrip(".")
+    hostname = answer[0].target.to_text(omit_final_dot=True)
+    # Escaped characters (\. or \DDD) aren't a usable hostname.
+    if "\\" in hostname or len(hostname) > 253:
+        return None
+    return hostname
 
 
 async def resolve_address(name: str) -> list[str]:
@@ -148,7 +152,7 @@ async def resolve_address(name: str) -> list[str]:
             saw_any_answer = True
         except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
             continue
-        except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+        except dns.exception.DNSException as exc:
             if not saw_any_answer and rdtype == "AAAA":
                 # Only escalate if we got nothing useful at all — a lone
                 # AAAA timeout after a successful A lookup isn't fatal.
