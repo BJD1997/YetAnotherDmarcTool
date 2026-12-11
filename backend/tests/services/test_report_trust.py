@@ -261,6 +261,28 @@ async def test_forged_copy_cannot_displace_a_genuine_one(api, monkeypatch):
     assert rows == ["genuine"]
 
 
+async def test_a_reporter_not_yet_trusted_still_replaces_a_forged_copy(api, monkeypatch):
+    _client, owner_factory = api
+    org = await _setup_org(owner_factory)
+    report = _aggregate("r-1")
+    report["report"]["report_metadata"]["org_name"] = "reports.example.net"
+    forged = _mime("dmarc=pass action=none header.from=evil.example", sender="a@evil.example")
+    genuine = _mime("dmarc=pass action=none header.from=reports.example.net", sender="dmarc@reports.example.net")
+    _mock_mailbox(monkeypatch, {"forged": (forged, report), "genuine": (genuine, report)})
+
+    await mailbox_poll_job._do_poll(org.id, "tenant-id")
+
+    async with owner_factory() as db:
+        rows = (
+            await db.execute(
+                select(DmarcAggregateReport.source_message_id, DmarcAggregateReport.sender_domain).execution_options(
+                    **{INCLUDE_UNVERIFIED: True}
+                )
+            )
+        ).all()
+    assert [tuple(r) for r in rows] == [("genuine", "reports.example.net")]
+
+
 async def test_report_from_a_domain_other_than_its_named_reporter_is_left_out(api, monkeypatch):
     """Passing DMARC for your own domain doesn't let you speak for Google."""
     _client, owner_factory = api

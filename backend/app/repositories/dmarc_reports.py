@@ -1135,33 +1135,40 @@ async def untrust_reporter(db: AsyncSession, organization_id: UUID, domain: str)
     return result.rowcount > 0
 
 
-async def delete_unverified_aggregate_duplicate(db: AsyncSession, report: DmarcAggregateReport) -> None:
+async def delete_unverified_aggregate_duplicate(
+    db: AsyncSession, report: DmarcAggregateReport, *, other_senders_only: bool = False
+) -> None:
     """Clears the way for a sender-verified report: an earlier copy with the
     same natural key whose sender failed authentication was most likely
-    forged to squat that key (its records go with it via ON DELETE CASCADE)."""
-    await db.execute(
-        delete(DmarcAggregateReport).where(
-            DmarcAggregateReport.organization_id == report.organization_id,
-            DmarcAggregateReport.org_name == report.org_name,
-            DmarcAggregateReport.report_id == report.report_id,
-            DmarcAggregateReport.policy_published_domain == report.policy_published_domain,
-            DmarcAggregateReport.sender_verified.is_(False),
-        )
-    )
+    forged to squat that key (its records go with it via ON DELETE CASCADE).
+    other_senders_only: keep copies from the incoming report's own sender."""
+    conditions = [
+        DmarcAggregateReport.organization_id == report.organization_id,
+        DmarcAggregateReport.org_name == report.org_name,
+        DmarcAggregateReport.report_id == report.report_id,
+        DmarcAggregateReport.policy_published_domain == report.policy_published_domain,
+        DmarcAggregateReport.sender_verified.is_(False),
+    ]
+    if other_senders_only:
+        conditions.append(DmarcAggregateReport.sender_domain.is_distinct_from(report.sender_domain))
+    await db.execute(delete(DmarcAggregateReport).where(*conditions))
 
 
-async def delete_unverified_tls_rpt_duplicate(db: AsyncSession, report: TlsRptReport) -> None:
+async def delete_unverified_tls_rpt_duplicate(
+    db: AsyncSession, report: TlsRptReport, *, other_senders_only: bool = False
+) -> None:
     """Same as delete_unverified_aggregate_duplicate, for TLS-RPT's key."""
-    await db.execute(
-        delete(TlsRptReport).where(
-            TlsRptReport.organization_id == report.organization_id,
-            TlsRptReport.policy_domain == report.policy_domain,
-            TlsRptReport.org_name == report.org_name,
-            TlsRptReport.date_range_begin == report.date_range_begin,
-            TlsRptReport.date_range_end == report.date_range_end,
-            TlsRptReport.sender_verified.is_(False),
-        )
-    )
+    conditions = [
+        TlsRptReport.organization_id == report.organization_id,
+        TlsRptReport.policy_domain == report.policy_domain,
+        TlsRptReport.org_name == report.org_name,
+        TlsRptReport.date_range_begin == report.date_range_begin,
+        TlsRptReport.date_range_end == report.date_range_end,
+        TlsRptReport.sender_verified.is_(False),
+    ]
+    if other_senders_only:
+        conditions.append(TlsRptReport.sender_domain.is_distinct_from(report.sender_domain))
+    await db.execute(delete(TlsRptReport).where(*conditions))
 
 
 async def insert_forensic_report_if_new(db: AsyncSession, report: DmarcForensicReport) -> bool:

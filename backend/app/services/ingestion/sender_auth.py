@@ -97,6 +97,11 @@ def is_known_reporter(sender: SenderAuth, trusted: frozenset[str] = frozenset())
     return sender.domain is not None and (sender.domain in KNOWN_REPORTERS or sender.domain in trusted)
 
 
+def is_authentic_reporter(sender: SenderAuth) -> bool:
+    """Passed DMARC as the reporter the report names, trusted or not."""
+    return sender.origin == "external" and sender.dmarc in _PASSING and sender.matches_reporter is True
+
+
 def decide(mode: ReportSenderCheck, sender: SenderAuth, trusted: frozenset[str] = frozenset()) -> bool | None:
     """Counted (True), left out (False), or not checked (None). trusted: the
     organization's TrustedReporter domains."""
