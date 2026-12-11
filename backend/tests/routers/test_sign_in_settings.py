@@ -249,3 +249,20 @@ async def test_spaces_around_a_pasted_secret_are_ignored(api, fake_provider):
     assert fake_provider["provider"].client_secret == "s3cret" and fake_provider["provider"].client_id == "yadt"
     saved = await client.put("/api/organizations/current/sign-in", json={**body, "ticket": result["ticket"]})
     assert saved.status_code == 200, saved.text
+
+
+async def test_provider_text_cannot_break_out_of_the_test_page_script(api, fake_provider):
+    client, owner_factory = api
+    await _break_glass(client, owner_factory)
+    started = await client.post("/api/organizations/current/sign-in/test", json=OIDC)
+    redirect = await client.get(started.json()["start_url"], follow_redirects=False)
+    state = redirect.cookies.get("oauth_state") or client.cookies.get("oauth_state")
+    org_id = redirect.cookies.get("oauth_org") or client.cookies.get("oauth_org")
+    done = await client.get(
+        f"/api/auth/oidc/callback/{org_id}",
+        params={"state": state, "error": "</script><script>alert(1)</script>"},
+        follow_redirects=False,
+    )
+    assert "</script><script>" not in done.text
+    assert "\\u003c/script\\u003e" in done.text
+    assert "script-src 'nonce-" in done.headers["content-security-policy"]

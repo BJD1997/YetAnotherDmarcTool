@@ -163,17 +163,29 @@ async def test_start(request: Request) -> Response:
         return _report({"ok": False, "error": f"Couldn't use this provider: {exc}"})
 
 
+def _script_json(value) -> str:
+    """JSON that can't end or break out of the <script> it sits in."""
+    text = json.dumps(value)
+    for char, escaped in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"), ("\u2028", "\\u2028"), ("\u2029", "\\u2029")):
+        text = text.replace(char, escaped)
+    return text
+
+
 def _report(result: dict) -> HTMLResponse:
     """A small page in the test window that hands the result to the
     Settings window (only on this server's own origin) and closes itself."""
-    payload = json.dumps({"type": "yadt-sign-in-test", **result})
-    origin = json.dumps(settings.public_base_url)
+    payload = _script_json({"type": "yadt-sign-in-test", **result})
+    origin = _script_json(settings.public_base_url)
+    nonce = secrets.token_urlsafe(16)
     html = (
         "<!doctype html><meta charset=utf-8><title>Test sign-in</title>"
-        f"<script>window.opener&&window.opener.postMessage({payload},{origin});window.close()</script>"
+        f"<script nonce={nonce}>window.opener&&window.opener.postMessage({payload},{origin});window.close()</script>"
         "<p>You can close this window.</p>"
     )
     response = HTMLResponse(html)
+    response.headers["Content-Security-Policy"] = (
+        f"default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    )
     for name in (*oauth_cookies.NAMES, sign_in_test.COOKIE):
         response.delete_cookie(name, path="/")
     return response
