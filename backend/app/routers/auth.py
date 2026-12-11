@@ -35,7 +35,14 @@ from app.schemas.auth import (
 )
 from app.services.auth import account_reset, entra_oidc, oauth_cookies, pkce, session_manager, totp
 from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
-from app.services.auth.rate_limit import login_limiter, otp_account_limiter, otp_limiter, rate_limiter
+from app.services.auth.rate_limit import (
+    check_account_otp,
+    enforce_password_account,
+    login_limiter,
+    otp_limiter,
+    rate_limiter,
+    sign_in_lookup_limiter,
+)
 from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
 from app.services.auth.sign_in_flow import complete_sign_in, session_redirect
@@ -74,7 +81,7 @@ async def auth_config(db: AsyncSession = Depends(get_db)) -> dict:
     }
 
 
-@router.get("/login")
+@router.get("/login", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def login(login_hint: str | None = Query(default=None, max_length=320)) -> RedirectResponse:
     if not settings.entra_sso_client_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -99,7 +106,7 @@ async def login(login_hint: str | None = Query(default=None, max_length=320)) ->
     return response
 
 
-@router.get("/callback")
+@router.get("/callback", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def callback(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
     if request.cookies.get(oauth_cookies.MODE) == "test":
         # Settings → Sign-in testing Microsoft before saving it.
@@ -261,6 +268,7 @@ async def _get_pending_user(request: Request, db: AsyncSession) -> tuple[User, M
 
 @router.post("/local-login", dependencies=[Depends(rate_limiter(login_limiter))])
 async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    await enforce_password_account(body.email)
     ip_address, user_agent = client_network_info(request)
     user = await _lookup_across_orgs(db, lambda: get_local_user_by_email(db, body.email))
     if user is None:
@@ -365,7 +373,7 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
         await db.commit()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "TOTP not enrolled yet")
 
-    allowed, retry_after = await otp_account_limiter.check(f"user:{user.id}")
+    allowed, retry_after = await check_account_otp(f"user:{user.id}")
     if not allowed:
         # Too many code guesses on this account, from however many IPs:
         # end the pending login so the password has to be proven again.
@@ -426,7 +434,7 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
     return response
 
 
-@router.post("/set-password")
+@router.post("/set-password", dependencies=[Depends(rate_limiter(login_limiter))])
 async def set_password(body: SetPasswordRequest, db: AsyncSession = Depends(get_db)) -> JSONResponse:
     token_hash = hash_token(body.token)
     setup_token = await get_password_setup_token(db, token_hash)
@@ -457,7 +465,7 @@ async def set_password(body: SetPasswordRequest, db: AsyncSession = Depends(get_
 _ALREADY_ENROLLED = "two-factor authentication is already set up — sign in with your authenticator code"
 
 
-@router.post("/enroll-otp")
+@router.post("/enroll-otp", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def enroll_otp(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     user, _challenge = await _get_pending_user(request, db)
     if user.otp_enrolled_at is not None:
@@ -467,7 +475,7 @@ async def enroll_otp(request: Request, db: AsyncSession = Depends(get_db)) -> di
     return {"secret": secret, "qr_code_data_uri": totp.qr_code_data_uri(uri)}
 
 
-@router.post("/enroll-otp/confirm")
+@router.post("/enroll-otp/confirm", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def enroll_otp_confirm(
     body: EnrollOtpConfirmRequest, request: Request, db: AsyncSession = Depends(get_db)
 ) -> JSONResponse:

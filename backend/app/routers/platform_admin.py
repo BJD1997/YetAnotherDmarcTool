@@ -53,7 +53,13 @@ from app.schemas.platform_admin import (
 )
 from app.services.auth import account_reset, oidc, session_manager, totp
 from app.services.auth.account_removal import removal_blocker
-from app.services.auth.rate_limit import login_limiter, otp_account_limiter, otp_limiter, rate_limiter
+from app.services.auth.rate_limit import (
+    check_account_otp,
+    enforce_password_account,
+    login_limiter,
+    otp_limiter,
+    rate_limiter,
+)
 from app.services.auth.entra_links import entra_consent_urls
 from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.session_manager import cookie_kwargs
@@ -230,6 +236,7 @@ async def _get_pending_admin(request: Request, db: AsyncSession) -> tuple[Platfo
 
 @router.post("/login", dependencies=[Depends(rate_limiter(login_limiter))])
 async def admin_login(body: AdminLoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    await enforce_password_account(f"admin:{body.email}")
     admin = await get_platform_admin_by_email(db, body.email)
     password_ok = admin is not None and await verify_password_async(body.password, admin.password_hash)
     if admin is None:
@@ -254,7 +261,7 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
     if admin.otp_enrolled_at is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "TOTP not enrolled yet")
 
-    allowed, retry_after = await otp_account_limiter.check(f"admin:{admin.id}")
+    allowed, retry_after = await check_account_otp(f"admin:{admin.id}")
     if not allowed:
         # Too many code guesses on this account, from however many IPs:
         # end the pending login so the password has to be proven again.
@@ -299,7 +306,7 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
 _ALREADY_ENROLLED = "two-factor authentication is already set up — sign in with your authenticator code"
 
 
-@router.post("/enroll-otp")
+@router.post("/enroll-otp", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def admin_enroll_otp(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     admin, _challenge = await _get_pending_admin(request, db)
     if admin.otp_enrolled_at is not None:
@@ -309,7 +316,7 @@ async def admin_enroll_otp(request: Request, db: AsyncSession = Depends(get_db))
     return {"secret": secret, "qr_code_data_uri": totp.qr_code_data_uri(uri)}
 
 
-@router.post("/enroll-otp/confirm")
+@router.post("/enroll-otp/confirm", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def admin_enroll_otp_confirm(
     body: AdminEnrollOtpConfirmRequest, request: Request, db: AsyncSession = Depends(get_db)
 ) -> JSONResponse:

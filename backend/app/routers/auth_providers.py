@@ -108,7 +108,7 @@ async def checked_claims(provider: oidc.Provider, request: Request, cookies: oau
 
 # --- Google ------------------------------------------------------------------
 
-@router.get("/google/login")
+@router.get("/google/login", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def google_login(login_hint: str | None = Query(default=None, max_length=320)) -> RedirectResponse:
     if not settings.google_sso_client_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -122,7 +122,7 @@ async def google_login(login_hint: str | None = Query(default=None, max_length=3
         return _back_to_login("provider_unavailable")
 
 
-@router.get("/google/callback")
+@router.get("/google/callback", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def google_callback(request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
     method = AuthMethod.google
     cookies = oauth_cookies.read(request)
@@ -176,13 +176,13 @@ async def oidc_start(
         return _back_to_login("provider_unavailable")
 
 
-@router.get("/oidc/callback")
+@router.get("/oidc/callback", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def oidc_callback_outdated(request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
     """The shared address used before each organization had its own."""
     return await _failure(db, request, AuthMethod.oidc, "redirect_uri_outdated")
 
 
-@router.get("/oidc/callback/{org_id}")
+@router.get("/oidc/callback/{org_id}", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def oidc_callback(org_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
     method = AuthMethod.oidc
     cookies = oauth_cookies.read(request)

@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enums import AuthMethod, SignInResult
@@ -85,3 +85,8 @@ async def count_sign_in_events_for_org(db: AsyncSession, organization_id: uuid.U
         select(func.count()).select_from(SignInEvent).where(SignInEvent.organization_id == organization_id)
     )
     return result.scalar_one()
+
+
+async def delete_sign_in_events_older_than(db: AsyncSession, cutoff: datetime) -> int:
+    result = await db.execute(delete(SignInEvent).where(SignInEvent.created_at < cutoff))
+    return result.rowcount

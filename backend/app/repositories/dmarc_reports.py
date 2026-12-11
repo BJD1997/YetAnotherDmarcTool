@@ -1171,6 +1171,24 @@ async def delete_unverified_tls_rpt_duplicate(
     await db.execute(delete(TlsRptReport).where(*conditions))
 
 
+async def delete_unverified_reports_older_than(db: AsyncSession, cutoff: datetime) -> int:
+    """Deletes reports whose sender check failed, received before `cutoff`.
+    Aggregate records go with their report (ON DELETE CASCADE)."""
+    deleted = 0
+    for model, received in (
+        (DmarcAggregateReport, DmarcAggregateReport.received_at),
+        (TlsRptReport, TlsRptReport.received_at),
+        (DmarcForensicReport, DmarcForensicReport.created_at),
+    ):
+        result = await db.execute(
+            delete(model)
+            .where(model.sender_verified.is_(False), received < cutoff)
+            .execution_options(include_unverified_reports=True)
+        )
+        deleted += result.rowcount
+    return deleted
+
+
 async def insert_forensic_report_if_new(db: AsyncSession, report: DmarcForensicReport) -> bool:
     return await _insert_if_new(db, report)
 
