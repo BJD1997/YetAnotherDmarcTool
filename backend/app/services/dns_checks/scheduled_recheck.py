@@ -6,6 +6,7 @@ so the two can't drift apart. Caller owns the transaction boundary (flush
 happens here so a batch of these can share one commit; nothing here calls
 commit itself)."""
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -37,12 +38,25 @@ logger = logging.getLogger(__name__)
 # own MX hosts — polling every few minutes would mean repeatedly connecting
 # to a customer's mail servers for no reason.
 DNS_CHECK_STALE_AFTER = timedelta(hours=6)
+# One domain can't hold up the sweep for the others.
+DOMAIN_CHECK_TIMEOUT = 180
 # How often the sweep itself wakes up to look for due domains — deliberately
 # more frequent than the staleness window so a newly-verified domain (which
 # has no prior check at all, so is always "due") gets its first check
 # promptly rather than waiting up to 6h, mirroring domain_verification_sweep's
 # own reasoning for onboarding responsiveness.
 DNS_CHECK_SWEEP_TICK_SECONDS = 900
+
+
+def _clean(value):
+    """DNS answers can carry NUL, which Postgres text and jsonb refuse."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
 
 
 async def run_and_persist_checks(db: AsyncSession, domain: Domain, org: Organization) -> list[DnsCheckResult]:
@@ -72,10 +86,10 @@ async def run_and_persist_checks(db: AsyncSession, domain: Domain, org: Organiza
             domain_id=domain.id,
             check_type=check_type,
             dkim_selector_id=selector_id_by_name.get(finding.subject) if check_type == CheckType.dkim else None,
-            subject=finding.subject,
+            subject=_clean(finding.subject)[:255] if finding.subject else finding.subject,
             status=CheckStatus(finding.status),
-            summary=finding.summary,
-            details=finding.details,
+            summary=_clean(finding.summary),
+            details=_clean(finding.details),
             rule_version=finding.rule_version,
             checked_at=now,
         )
@@ -141,11 +155,15 @@ async def _sweep_due_domains() -> None:
                 if org is None:
                     continue
                 try:
-                    await run_and_persist_checks(db, domain, org)
+                    async with asyncio.timeout(DOMAIN_CHECK_TIMEOUT):
+                        await run_and_persist_checks(db, domain, org)
+                    await db.commit()
                     checked_count += 1
                 except Exception:
                     logger.exception("dns check sweep failed for domain %s", domain_id)
+                    await db.rollback()
                     failed_count += 1
+                await set_platform_admin_context(db, is_admin=True)
 
             if checked_count:
                 logger.info("dns check sweep: checked %d domain(s)", checked_count)
