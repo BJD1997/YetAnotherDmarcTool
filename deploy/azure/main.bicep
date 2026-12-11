@@ -115,6 +115,9 @@ param cloudflareZoneId string = ''
 // --- "Run test update" in the admin console (rehearses an in-app update on the running version) ---
 @description('Show "Run test update" under admin console → Updates. Off by default; turn on to check the updater after a redeploy or a permission change.')
 param enableTestUpdate bool = false
+@description('How often, in minutes, the updater job looks for an update request from the admin console.')
+@allowed([5, 15, 30, 60])
+param updateCheckMinutes int = 15
 
 // --- STARTTLS check ---
 @description('Where the STARTTLS result comes from. tls_rpt (default): the TLS-RPT reports senders send. probe: connect to each MX on port 25, which Azure blocks for all but Enterprise Agreement subscriptions. off: no STARTTLS check.')
@@ -418,6 +421,7 @@ module apps 'modules/apps.bicep' = {
     cloudflareZoneId: deployCloudflareSecret ? cloudflareZoneId : ''
     deployCloudflareSecret: deployCloudflareSecret
     enableTestUpdate: enableTestUpdate
+    updateCheckMinutes: updateCheckMinutes
     starttlsCheckMode: enableStarttlsCheck ? 'probe' : starttlsCheckMode
   }
   // Apps must not start until the schema + dmarc_app role exist.
@@ -436,6 +440,7 @@ module updater 'modules/updater.bicep' = {
     imageRepos: imageRepos
     apiUrl: apps.outputs.apiUrl
     updaterIdentityName: updaterIdentity.name
+    updateCheckMinutes: updateCheckMinutes
   }
 }
 

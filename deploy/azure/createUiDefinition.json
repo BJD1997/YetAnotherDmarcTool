@@ -157,6 +157,34 @@
               "regex": "^$|^https://.+$",
               "validationMessage": "Must start with https://, or leave blank."
             }
+          },
+          {
+            "name": "updateCheckMinutes",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Check for an update request every",
+            "defaultValue": "15 minutes",
+            "toolTip": "How often the updater job looks for an \"Update now\" from the admin console. Each check is a short run that usually finds nothing and stops.",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "5 minutes",
+                  "value": 5
+                },
+                {
+                  "label": "15 minutes",
+                  "value": 15
+                },
+                {
+                  "label": "30 minutes",
+                  "value": 30
+                },
+                {
+                  "label": "60 minutes",
+                  "value": 60
+                }
+              ],
+              "required": true
+            }
           }
         ]
       },
@@ -544,7 +572,8 @@
       "googleMailServiceAccountJson": "[steps('googleMail').googleMailServiceAccountJson]",
       "cloudflareZoneId": "[steps('cloudflare').cloudflareZoneId]",
       "cloudflareApiToken": "[steps('cloudflare').cloudflareApiToken]",
-      "publicBaseUrlOverride": "[steps('sizing').publicBaseUrlOverride]"
+      "publicBaseUrlOverride": "[steps('sizing').publicBaseUrlOverride]",
+      "updateCheckMinutes": "[steps('sizing').updateCheckMinutes]"
     }
   }
 }

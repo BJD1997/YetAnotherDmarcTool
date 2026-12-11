@@ -1,6 +1,6 @@
 """In-app updates on Azure Container Apps — the counterpart of server.py for
 deployments without a Docker socket. Runs as a scheduled Container Apps job
-(`<prefix>-updater`, every 15 minutes, see deploy/azure/modules/updater.bicep).
+(`<prefix>-updater`, every UPDATE_CHECK_MINUTES, see deploy/azure/modules/updater.bicep).
 The api has no Azure permissions for it: it only records the request, which
 the job reads from GET /api/update-request. Each request runs once; the job
 keeps the last one it handled in its own LAST_REQUEST_ID setting. The job's
@@ -30,7 +30,13 @@ from server import _parse_version, check_requested_version
 ARM = "https://management.azure.com"
 API_VERSION = "2024-03-01"
 POLL_SECONDS = 10
-SCHEDULE = {"cronExpression": "*/15 * * * *", "parallelism": 1, "replicaCompletionCount": 1}
+DEFAULT_CHECK_MINUTES = 15
+
+
+def schedule(minutes: int) -> dict:
+    # */60 isn't valid cron: hourly is minute 0.
+    cron = "0 * * * *" if minutes == 60 else f"*/{minutes} * * * *"
+    return {"cronExpression": cron, "parallelism": 1, "replicaCompletionCount": 1}
 MIGRATE_TIMEOUT_SECONDS = 30 * 60
 PROVISION_TIMEOUT_SECONDS = 15 * 60
 
@@ -112,14 +118,14 @@ class Arm:
         _http("PATCH", self._url(path), headers=self.headers, body={"properties": {"template": template}})
         self._wait_provisioned(path)
 
-    def ensure_schedule(self, path: str) -> None:
+    def ensure_schedule(self, path: str, minutes: int = DEFAULT_CHECK_MINUTES) -> None:
         """Jobs deployed before v0.3.0-beta29 were started by the api."""
         configuration = self.get(path)["properties"]["configuration"]
         if configuration.get("triggerType") == "Schedule":
             return
         configuration["triggerType"] = "Schedule"
         configuration.pop("manualTriggerConfig", None)
-        configuration["scheduleTriggerConfig"] = SCHEDULE
+        configuration["scheduleTriggerConfig"] = schedule(minutes)
         _http("PATCH", self._url(path), headers=self.headers, body={"properties": {"configuration": configuration}})
         self._wait_provisioned(path)
 
@@ -198,7 +204,7 @@ def update(env: dict, arm: Arm | None = None) -> None:
     repos = [r for r in env["IMAGE_REPOS"].split(",") if r]
     arm = arm or Arm(managed_identity_token(env["AZURE_CLIENT_ID"]), env["SUBSCRIPTION_ID"], env["RESOURCE_GROUP"])
     if request_id:
-        # Handled once, also when it fails: no new attempt every 15 minutes.
+        # Handled once, also when it fails: no new attempt on every check.
         arm.set_env(f"jobs/{env['UPDATER_JOB']}", "LAST_REQUEST_ID", request_id)
     if refusal is not None:
         raise UpdateError(f"refusing {'test ' if rehearsal else ''}update: {refusal}")
@@ -213,7 +219,9 @@ def update(env: dict, arm: Arm | None = None) -> None:
     arm.retag(f"containerApps/{env['API_APP']}", repos, version)
     log("4/4 updater")
     arm.retag(f"jobs/{env['UPDATER_JOB']}", repos, version)
-    arm.ensure_schedule(f"jobs/{env['UPDATER_JOB']}")
+    arm.ensure_schedule(
+        f"jobs/{env['UPDATER_JOB']}", int(env.get("UPDATE_CHECK_MINUTES") or DEFAULT_CHECK_MINUTES)
+    )
     log(f"test update on {version} completed — all steps and permissions work" if rehearsal else f"update to {version} completed")
 
 

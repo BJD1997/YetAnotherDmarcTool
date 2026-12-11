@@ -76,6 +76,7 @@ button uses.
 | `entra*` | optional | Entra SSO (api) and/or Graph mailbox ingestion (worker). Leave blank for local auth + DNS-checks-only. |
 | `hostedReportsTenantId` / `hostedReportsMailboxAddress` | optional | One mailbox in your own Microsoft 365 tenant that gives each domain its own `mailbox+tag@<mailbox's domain>` reporting address. Needs the Entra Mail client. Both or neither. |
 | `cloudflareZoneId` / `cloudflareApiToken` | optional | Needs the hosted mailbox. Creates and removes the DMARC authorization record for each hosted address in that domain's Cloudflare zone. Without it, you add those records by hand. Use a token limited to DNS edit on that zone. |
+| `updateCheckMinutes` | optional (default `15`) | How often the updater job looks for an update request: 5, 15, 30 or 60 minutes. |
 | `enableTestUpdate` | optional (default `false`) | Shows **Run test update** in the admin console (see [Updating](#updating)). Not in the portal wizard; set it in a parameters file, or set `UPDATE_REHEARSAL_ENABLED` on the api app. |
 | `starttlsCheckMode` | optional (default `tls_rpt`) | Where the STARTTLS result comes from. `tls_rpt`: the TLS-RPT reports senders like Google and Microsoft send. `probe`: connect to each MX host on port 25, which Azure blocks for every subscription type except Enterprise Agreement. `off`: no STARTTLS check. Not in the portal wizard. See [Notes & trade-offs](#notes--trade-offs). |
 | `enableStarttlsCheck` | deprecated | From v0.1.7. `true` still means `starttlsCheckMode=probe`; otherwise ignored. |
@@ -97,7 +98,8 @@ The button deploys on the default `*.azurecontainerapps.io` domain with automati
 ### Updating
 **From the admin console:** Updates → **Update now**, the same as on Docker
 Compose. The `<namePrefix>-updater` job checks for the request every 15
-minutes, runs the database migrations and then moves the worker, the api
+minutes (wizard: *Check for an update request every*, parameter
+`updateCheckMinutes`: 5, 15, 30 or 60), runs the database migrations and then moves the worker, the api
 (with its resolver sidecar) and itself to the new release. The page shows the
 new version when it's done.
 
@@ -124,7 +126,7 @@ again shortly.
 
 Deployed before v0.3.0-beta29? Then the api still has a second identity,
 `<namePrefix>-update-trigger-id`, allowed to start the updater job. Redeploy
-the template once: that switches the job to the 15-minute schedule and takes
+the template once: that switches the job to the schedule and takes
 the identity off the api. Then delete that identity and the custom role
 "YetAnotherDmarcTool update trigger (<resource group>)": Azure keeps them
 after a redeploy.

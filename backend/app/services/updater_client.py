@@ -2,7 +2,7 @@
 companion container's internal-only HTTP endpoint (updater/server.py) —
 this module never touches the Docker socket itself. Azure Container Apps:
 nothing to do here, the updater job (updater/azure_update.py) reads the
-request every 15 minutes. Either way the privileged part lives in the
+request every UPDATE_CHECK_MINUTES. Either way the privileged part lives in the
 updater, not here."""
 
 import os

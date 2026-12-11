@@ -29,7 +29,7 @@ class FakeArm:
     def set_env(self, path, name, value):
         self.calls.append(("env", path, name, value))
 
-    def ensure_schedule(self, path):
+    def ensure_schedule(self, path, minutes=15):
         self.calls.append(("schedule", path))
 
 
@@ -227,7 +227,7 @@ def test_switches_an_api_started_job_to_the_schedule(monkeypatch):
 
     patch = [body for method, body in requests if method == "PATCH"][0]
     assert patch == {"properties": {"configuration": {
-        "triggerType": "Schedule", "replicaTimeout": 3600, "scheduleTriggerConfig": azure_update.SCHEDULE,
+        "triggerType": "Schedule", "replicaTimeout": 3600, "scheduleTriggerConfig": azure_update.schedule(15),
     }}}
 
 
@@ -261,3 +261,8 @@ def test_a_request_already_installed_is_not_an_error(monkeypatch):
     update(SCHEDULED, arm)
 
     assert arm.calls == []
+
+
+@pytest.mark.parametrize(("minutes", "cron"), [(5, "*/5 * * * *"), (15, "*/15 * * * *"), (60, "0 * * * *")])
+def test_schedule_cron(minutes, cron):
+    assert azure_update.schedule(minutes)["cronExpression"] == cron

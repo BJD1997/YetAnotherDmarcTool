@@ -37,8 +37,8 @@ async def test_status_says_how_this_deployment_updates(api, monkeypatch):
     monkeypatch.setattr(settings, "deployment_platform", "azure-container-apps")
     monkeypatch.setattr(settings, "azure_resource_group", "rg-yadt")
     body = (await client.get("/api/admin/updates")).json()
-    assert (body["self_update_available"], body["deployment_platform"], body["azure_resource_group"]) == (
-        False, "azure-container-apps", "rg-yadt",
+    assert (body["self_update_available"], body["deployment_platform"], body["azure_resource_group"], body["update_check_minutes"]) == (
+        False, "azure-container-apps", "rg-yadt", 15,
     )
 
     monkeypatch.setattr(settings, "updater_url", "http://updater:9999")

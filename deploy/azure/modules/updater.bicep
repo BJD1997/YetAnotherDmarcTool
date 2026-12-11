@@ -3,7 +3,7 @@
 // have. Same split of trust:
 //
 // - The api has no Azure permissions for this job. "Update now" only saves
-//   the request; the job runs every 15 minutes and reads it
+//   the request; the job runs every updateCheckMinutes and reads it
 //   (GET /api/update-request), handling each request once.
 // - The job refuses anything but a real, newer release
 //   tag, then updates the migrate job, worker, api and itself through Azure
@@ -23,6 +23,11 @@ param imageRepos string
 param apiUrl string
 @description('Name of the updater job\'s identity (created early in main.bicep).')
 param updaterIdentityName string
+@description('How often the job looks for an update request, in minutes.')
+param updateCheckMinutes int = 15
+
+// */60 isn't valid cron: hourly is minute 0.
+var updateCron = updateCheckMinutes == 60 ? '0 * * * *' : '*/${updateCheckMinutes} * * * *'
 
 var jobName = '${namePrefix}-updater'
 
@@ -89,7 +94,7 @@ resource updaterJob 'Microsoft.App/jobs@2024-03-01' = {
       replicaRetryLimit: 0
       // Mostly a run that finds no new request and stops.
       scheduleTriggerConfig: {
-        cronExpression: '*/15 * * * *'
+        cronExpression: updateCron
         parallelism: 1
         replicaCompletionCount: 1
       }
@@ -115,6 +120,7 @@ resource updaterJob 'Microsoft.App/jobs@2024-03-01' = {
             { name: 'SUBSCRIPTION_ID', value: subscription().subscriptionId }
             { name: 'RESOURCE_GROUP', value: resourceGroup().name }
             { name: 'AZURE_CLIENT_ID', value: updaterIdentity.properties.clientId }
+            { name: 'UPDATE_CHECK_MINUTES', value: string(updateCheckMinutes) }
           ]
         }
       ]

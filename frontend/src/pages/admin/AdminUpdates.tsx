@@ -111,7 +111,7 @@ export default function AdminUpdates() {
         </label>
       </div>
 
-      {status.rehearsal_available && <TestUpdateSection resourceGroup={status.azure_resource_group} />}
+      {status.rehearsal_available && <TestUpdateSection resourceGroup={status.azure_resource_group} checkMinutes={status.update_check_minutes} />}
 
       {status.update_available && (
         <div className="card" style={{ marginTop: "1rem" }}>
@@ -142,7 +142,7 @@ export default function AdminUpdates() {
           ) : phase === "updating" ? (
             <div className="alert alert--neutral" style={{ marginTop: "0.75rem" }}>
               {status.deployment_platform === "azure-container-apps"
-                ? "Update requested. The updater checks every 15 minutes, then the app restarts. This page will update automatically once it's back."
+                ? `Update requested. The updater checks every ${status.update_check_minutes} minutes, then the app restarts. This page will update automatically once it's back.`
                 : "Update in progress — the app will restart shortly. This page will update automatically once it's back."}
             </div>
           ) : !status.self_update_available ? (
@@ -234,7 +234,7 @@ function ManualUpdateSteps({ status }: { status: UpdateStatus }) {
 
 // Azure: runs every update step on the version already running, so the
 // updater's Azure permissions can be checked before a real update exists.
-function TestUpdateSection({ resourceGroup }: { resourceGroup: string | null }) {
+function TestUpdateSection({ resourceGroup, checkMinutes }: { resourceGroup: string | null; checkMinutes: number }) {
   const { rehearse } = useAdminUpdateActions();
   const [state, setState] = useState<"idle" | "starting" | "started">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -261,7 +261,7 @@ function TestUpdateSection({ resourceGroup }: { resourceGroup: string | null }) 
       </p>
       {state === "started" ? (
         <div className="alert alert--good" style={{ margin: 0 }}>
-          Test update requested. The updater checks every 15 minutes; the update itself takes a few minutes. The result is in the Azure portal: {resourceGroup ?? "your resource group"} →
+          Test update requested. The updater checks every {checkMinutes} minutes; the update itself takes a few minutes. The result is in the Azure portal: {resourceGroup ?? "your resource group"} →
           the updater job → Execution history.
         </div>
       ) : (

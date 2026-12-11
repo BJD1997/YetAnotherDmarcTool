@@ -78,6 +78,7 @@ export interface UpdateStatus {
   // Azure: run the whole update on the running version as a test.
   rehearsal_available: boolean;
   deployment_platform: string | null;
+  update_check_minutes: number;
   azure_resource_group: string | null;
 }
 

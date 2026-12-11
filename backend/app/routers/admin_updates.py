@@ -47,6 +47,7 @@ def _status_out(state: UpdateCheckState) -> dict:
         # whole update on the running version.
         "rehearsal_available": settings.azure_self_update_available and settings.update_rehearsal_enabled and not dev_build,
         "deployment_platform": settings.deployment_platform,
+        "update_check_minutes": settings.update_check_minutes,
         "azure_resource_group": settings.azure_resource_group,
     }
 

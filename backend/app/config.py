@@ -215,6 +215,8 @@ class Settings(BaseSettings):
     # templates from before v0.3.0-beta29, where the api started the job.
     azure_updater_job_id: str | None = None
     azure_update_client_id: str | None = None
+    # How often that job looks for a request (the Azure wizard's choice).
+    update_check_minutes: int = 15
 
     # Worker (app/workers/scheduler.py): the Postgres advisory-lock key the
     # leader is elected on. leader_database_url is the connection the leader's

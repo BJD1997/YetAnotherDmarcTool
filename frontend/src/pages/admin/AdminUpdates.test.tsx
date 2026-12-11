@@ -20,6 +20,7 @@ const BASE = {
   running_version: "v0.1.5-beta14", latest_version: "v0.1.5-rc1", latest_release_url: null,
   latest_release_notes: "notes", latest_published_at: null, checked_at: null, check_error: null,
   include_prereleases: true, update_available: true, is_dev_build: false, rehearsal_available: false,
+  update_check_minutes: 30,
 };
 
 describe("AdminUpdates", () => {
@@ -67,7 +68,7 @@ describe("AdminUpdates", () => {
 
     screen.getByRole("button", { name: "Run test update" }).click();
 
-    expect(await screen.findByText(/Test update requested/)).toHaveTextContent("rg-yadt");
+    expect(await screen.findByText(/Test update requested/)).toHaveTextContent(/every 30 minutes.*rg-yadt/);
     expect(actions.rehearse).toHaveBeenCalledOnce();
   });
 

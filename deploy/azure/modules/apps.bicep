@@ -68,6 +68,7 @@ param deployCloudflareSecret bool = false
 // updater.bicep); the job's resource id is fixed by naming.
 @description('Show "Run test update" in the admin console.')
 param enableTestUpdate bool = false
+param updateCheckMinutes int = 15
 @description('Where the STARTTLS result comes from: tls_rpt, probe (needs outbound port 25) or off.')
 param starttlsCheckMode string = 'tls_rpt'
 
@@ -252,6 +253,10 @@ var apiEnv = concat(
     {
       name: 'UPDATE_REHEARSAL_ENABLED'
       value: enableTestUpdate ? 'true' : 'false'
+    }
+    {
+      name: 'UPDATE_CHECK_MINUTES'
+      value: string(updateCheckMinutes)
     }
   ],
   deployEntraSsoSecret ? [
