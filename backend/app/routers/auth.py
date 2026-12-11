@@ -34,7 +34,7 @@ from app.schemas.auth import (
     VerifyOtpRequest,
 )
 from app.services.auth import account_reset, entra_oidc, oauth_cookies, pkce, session_manager, totp
-from app.services.auth.password import dummy_verify, hash_password, verify_password
+from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.rate_limit import login_limiter, otp_account_limiter, otp_limiter, rate_limiter
 from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
@@ -266,7 +266,7 @@ async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSessio
     if user is None:
         # Spend the same Argon2 cost as a real verify so response timing
         # doesn't reveal whether this email exists (user enumeration).
-        dummy_verify()
+        await dummy_verify_async()
         # No user matched at all — nothing to attribute this to beyond the
         # attempted email itself, so organization_id stays unset.
         await record_sign_in_event(
@@ -277,12 +277,12 @@ async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSessio
         await db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong email or password.")
 
-    password_ok = user.password_hash is not None and verify_password(body.password, user.password_hash)
+    password_ok = user.password_hash is not None and await verify_password_async(body.password, user.password_hash)
     if user.password_hash is None:
         # No local password set yet — still burn a verify so this branch is
         # indistinguishable, timing-wise, from a wrong password for an
         # enrolled user (the status check below short-circuits otherwise).
-        dummy_verify()
+        await dummy_verify_async()
     if not password_ok or user.status != UserStatus.active:
         # Same generic 401 as the "no user" case above — deliberately not
         # distinguishing the response, only the logged detail, to avoid
@@ -443,7 +443,7 @@ async def set_password(body: SetPasswordRequest, db: AsyncSession = Depends(get_
     if len(body.new_password) < 12:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "password must be at least 12 characters")
 
-    user.password_hash = hash_password(body.new_password)
+    user.password_hash = await hash_password_async(body.new_password)
     setup_token.used_at = now
 
     # An admin password reset leaves MFA in place, so that user signs in
@@ -552,7 +552,7 @@ async def _require_current_password(
 ) -> None:
     if user.auth_method != AuthMethod.local:
         raise HTTPException(status.HTTP_409_CONFLICT, _SSO_MANAGED)
-    if user.password_hash is None or not verify_password(password, user.password_hash):
+    if user.password_hash is None or not await verify_password_async(password, user.password_hash):
         ip_address, user_agent = client_network_info(request)
         await record_sign_in_event(
             db, result=SignInResult.failure, auth_method=AuthMethod.local,
@@ -575,7 +575,7 @@ async def change_password(
     user: User = Depends(get_current_user),
 ) -> None:
     await _require_current_password(db, request, user, body.current_password)
-    user.password_hash = hash_password(body.new_password)
+    user.password_hash = await hash_password_async(body.new_password)
     await session_manager.revoke_user_sessions(
         db, user.id, keep_raw_token=request.cookies.get(settings.session_cookie_name)
     )

@@ -55,7 +55,7 @@ from app.services.auth import account_reset, oidc, session_manager, totp
 from app.services.auth.account_removal import removal_blocker
 from app.services.auth.rate_limit import login_limiter, otp_account_limiter, otp_limiter, rate_limiter
 from app.services.auth.entra_links import entra_consent_urls
-from app.services.auth.password import dummy_verify, hash_password, verify_password
+from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
 from app.routers.sign_in_events import sign_in_event_out
@@ -231,11 +231,11 @@ async def _get_pending_admin(request: Request, db: AsyncSession) -> tuple[Platfo
 @router.post("/login", dependencies=[Depends(rate_limiter(login_limiter))])
 async def admin_login(body: AdminLoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> Response:
     admin = await get_platform_admin_by_email(db, body.email)
-    password_ok = admin is not None and verify_password(body.password, admin.password_hash)
+    password_ok = admin is not None and await verify_password_async(body.password, admin.password_hash)
     if admin is None:
         # Constant-work verify so a missing admin email isn't faster to
         # reject than an existing one (user enumeration).
-        dummy_verify()
+        await dummy_verify_async()
     if not password_ok or not admin.is_active:
         await _log_admin_sign_in(db, request, SignInResult.failure, body.email, "invalid_credentials")
         await db.commit()
@@ -425,11 +425,11 @@ async def change_password(
     db: AsyncSession = Depends(get_db),
     admin: PlatformAdmin = Depends(get_current_platform_admin_local),
 ) -> None:
-    if not verify_password(body.current_password, admin.password_hash):
+    if not await verify_password_async(body.current_password, admin.password_hash):
         await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_current_password")
         await db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "current password is incorrect")
-    admin.password_hash = hash_password(body.new_password)
+    admin.password_hash = await hash_password_async(body.new_password)
     # Sign out every other break-glass session — the point of changing a
     # password is usually that someone else might have it.
     await session_manager.revoke_platform_admin_sessions(
