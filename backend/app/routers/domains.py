@@ -16,6 +16,7 @@ from app.repositories.dmarc_reports import count_reports_for_domain, last_report
 from app.repositories.domains import count_subdomains, get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.schemas.domains import DetectedDomainAddRequest, DomainCreateRequest, DomainUpdateRequest
+from app.services.auth.rate_limit import enforce, hosted_address_limiter
 from app.services.cloudflare.dns_provisioner import ensure_authorization_record, release_authorization_records
 from app.services.dns_checks.dmarc_record import check_rua_destination
 from app.services.dns_checks.domain_verification import apply_domain_verification, verification_record_name
@@ -310,6 +311,10 @@ async def delete_domain(
         await release_authorization_records({domain.name})
 
 
+# Each one adds a record to the operator's Cloudflare zone.
+MAX_HOSTED_ADDRESSES_PER_ORG = 200
+
+
 @router.post("/{domain_id}/hosted-report-address")
 async def get_or_create_hosted_report_address(
     domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_org_admin)
@@ -327,7 +332,14 @@ async def get_or_create_hosted_report_address(
     if not settings.hosted_reports_domain or not settings.hosted_reports_mailbox_address:
         raise HTTPException(status.HTTP_409_CONFLICT, "hosted reporting addresses aren't configured on this instance yet")
 
+    await enforce(hosted_address_limiter, str(user.organization_id), "too many requests — please wait and try again")
     if domain.hosted_report_address is None:
+        in_use = sum(1 for d in await list_domains_for_org(db, user.organization_id) if d.hosted_report_address)
+        if in_use >= MAX_HOSTED_ADDRESSES_PER_ORG:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"an organization can have up to {MAX_HOSTED_ADDRESSES_PER_ORG} hosted reporting addresses",
+            )
         # Plus-addressing, not a catch-all: most providers (Exchange Online
         # included) will only route mail-not-otherwise-deliverable to
         # <local>+<tag>@domain if <local>@domain is a real mailbox — an

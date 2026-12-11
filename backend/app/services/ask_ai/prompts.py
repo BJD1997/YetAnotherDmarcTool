@@ -56,6 +56,7 @@ DATA_START = (
 DATA_END = "----- end of data -----"
 _NAME_CHARS = re.compile(r"[^A-Za-z0-9 ._:@+\-]")
 MAX_NAME_CHARS = 64
+_ISSUE_CHARS = re.compile(r"[^\w .,:;'\"()%/@+\-?!&—…]")
 
 
 def _name(value: object, limit: int = MAX_NAME_CHARS) -> str:
@@ -353,10 +354,11 @@ async def build_prompt(
     builder = _BUILDERS.get(kind)
     if builder is None:
         raise ValueError(f"unknown kind {kind!r}")
-    head = [INTRO]
-    if issue and issue.strip():
-        head.append(f"The issue: {' '.join(issue.split())[:MAX_ISSUE_CHARS]}")
-    head.append(DATA_START)
+    head = [INTRO, DATA_START]
+    # Can carry sender names from reports, so it goes inside the data block.
+    issue = " ".join(_ISSUE_CHARS.sub("", issue or "").split())
+    if issue:
+        head.append(f"The issue: {issue[:MAX_ISSUE_CHARS]}")
     body = await builder(db, domain, subject, period)
     setup = await _mail_setup(domain.name)
     if setup:

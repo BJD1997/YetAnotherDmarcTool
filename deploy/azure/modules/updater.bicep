@@ -2,8 +2,10 @@
 // the Docker Compose updater sidecar, which needs a Docker socket ACA doesn't
 // have. Same split of trust:
 //
-// - The api's identity (triggerPrincipalId) may only START this job — no
-//   overrides, so it can't change what the job runs.
+// - The api's identity (triggerPrincipalId) may only START this job. The
+//   api sends no overrides, but Azure's start permission does allow a
+//   different image, command or env for that run: whoever holds the api's
+//   identity can run code as the updater identity.
 // - The job reads the requested release back from the api
 //   (GET /api/update-request), refuses anything but a real, newer release
 //   tag, then updates the migrate job, worker, api and itself through Azure

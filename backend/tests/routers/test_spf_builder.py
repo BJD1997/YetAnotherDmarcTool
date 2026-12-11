@@ -126,3 +126,15 @@ async def test_evaluate_refuses_what_isnt_an_spf_record(api):
 
     for record in ("include:spf.example ~all", "v=spf1 " + "a " * 50 + "-all", "v=spf1 include:é.example -all", "v=spf1 " + "x" * 1100):
         assert (await client.post(url, json={"record": record})).status_code == 422, record
+
+
+async def test_evaluate_is_rate_limited_per_user(api, monkeypatch):
+    from app.services.auth.rate_limit import spf_evaluate_limiter
+
+    client, owner_factory = api
+    user, domain = await _seed(owner_factory, [])
+    await login_as(client, owner_factory, user)
+    monkeypatch.setattr(spf_evaluate_limiter._memory, "max_events", 2)
+    url = f"/api/domains/{domain.id}/dns/spf-builder/evaluate"
+    codes = [(await client.post(url, json={"record": "v=spf1 -all"})).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]

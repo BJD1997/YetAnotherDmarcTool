@@ -340,3 +340,25 @@ async def test_removing_a_hosted_address_of_another_org_is_404(api):
     await login_as(client, owner_factory, admin)
 
     assert (await client.delete(f"/api/domains/{foreign.id}/hosted-report-address")).status_code == 404
+
+
+async def test_hosted_addresses_are_capped_per_org(api, monkeypatch):
+    from app.config import settings
+    from app.routers import domains as domains_router
+
+    client, owner_factory = api
+    monkeypatch.setattr(settings, "hosted_reports_mailbox_address", "reports@hosted.example")
+    monkeypatch.setattr(domains_router, "MAX_HOSTED_ADDRESSES_PER_ORG", 1)
+
+    async def _ensure(name):
+        return dns_provisioner.ProvisionResult(status="unconfigured", detail=None)
+
+    monkeypatch.setattr("app.routers.domains.ensure_authorization_record", _ensure)
+    org, admin = await seed_org_and_user(owner_factory)
+    first = await _seed_domain(owner_factory, org, "one.example")
+    second = await _seed_domain(owner_factory, org, "two.example")
+    await login_as(client, owner_factory, admin)
+
+    assert (await client.post(f"/api/domains/{first.id}/hosted-report-address")).status_code == 200
+    assert (await client.post(f"/api/domains/{first.id}/hosted-report-address")).status_code == 200
+    assert (await client.post(f"/api/domains/{second.id}/hosted-report-address")).status_code == 409

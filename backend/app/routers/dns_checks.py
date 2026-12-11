@@ -1,3 +1,4 @@
+import asyncio
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ from app.repositories.dns_checks import (
 from app.repositories import dmarc_reports as dmarc_reports_repo
 from app.repositories.domains import get_owned_domain
 from app.repositories.mailbox_connections import get_org_mailbox_connection
+from app.services.auth.rate_limit import enforce, spf_evaluate_limiter
 from app.services.dmarc_analytics import service_breakdown
 from app.services.dns_checks import spf
 from app.services.dns_checks.base import is_null_mx
@@ -540,11 +542,22 @@ class SpfDraft(BaseModel):
         return value
 
 
+SPF_EVALUATE_TIMEOUT = 30
+
+
 @router.post("/domains/{domain_id}/dns/spf-builder/evaluate")
 async def spf_builder_evaluate(
     domain_id: uuid.UUID, body: SpfDraft, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict:
     """Counts the builder's draft as the SPF check would count it once
     published: DNS lookups (limit 10) and void lookups (limit 2)."""
+    await enforce(spf_evaluate_limiter, str(user.id), "too many requests — please wait and try again")
     domain = await get_owned_domain(db, domain_id, user.organization_id)
-    return await spf.evaluate(domain.name, body.record)
+    name = domain.name
+    # Give the database connection back before the DNS lookups.
+    await db.commit()
+    try:
+        async with asyncio.timeout(SPF_EVALUATE_TIMEOUT):
+            return await spf.evaluate(name, body.record)
+    except TimeoutError:
+        raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, "the DNS lookups took too long — try again") from None

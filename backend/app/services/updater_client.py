@@ -67,9 +67,9 @@ async def _managed_identity_token(client: httpx.AsyncClient) -> str:
 
 
 async def _start_azure_updater_job(version: str) -> None:
-    """Starts one execution of the updater job — nothing else: no overrides,
-    so this identity (allowed only to start that one job) can't change what
-    the job runs. The job reads the requested version back from
+    """Starts one execution of the updater job, without overrides. (Azure's
+    start permission would allow them, so this identity is as strong as the
+    updater's: see updater.bicep.) The job reads the requested version back from
     GET /api/update-request and checks it itself (release tag, newer than
     running). `version` is only used for the error message."""
     job_url = f"{_ARM}{settings.azure_updater_job_id}"

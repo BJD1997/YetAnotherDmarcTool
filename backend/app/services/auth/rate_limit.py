@@ -172,19 +172,27 @@ async def check_account_otp(key: str) -> tuple[bool, int]:
     return allowed, retry_after
 
 
-async def enforce_password_account(email: str) -> None:
-    """429 after too many password attempts for one email address, whether
-    or not an account exists for it."""
-    allowed, retry_after = await password_account_limiter.check(email.strip().lower())
+async def enforce(limiter: RateLimiter, key: str, message: str = "too many attempts — please wait and try again") -> None:
+    allowed, retry_after = await limiter.check(key)
     if not allowed:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
-            "too many attempts — please wait and try again",
+            message,
             headers={"Retry-After": str(retry_after)},
         )
 
 
+async def enforce_password_account(email: str) -> None:
+    """429 after too many password attempts for one email address, whether
+    or not an account exists for it."""
+    await enforce(password_account_limiter, email.strip().lower())
+
+# Calls that reach Cloudflare with the operator's token, per organization.
+hosted_address_limiter = RateLimiter("hosted-address", max_events=60, window_seconds=3600)
+# Live DNS walks from the SPF builder, per user.
+spf_evaluate_limiter = RateLimiter("spf-evaluate", max_events=60, window_seconds=300)
+
 ALL_LIMITERS = (
     login_limiter, otp_limiter, sign_in_lookup_limiter, otp_account_limiter, otp_account_daily_limiter,
-    password_account_limiter,
+    password_account_limiter, hosted_address_limiter, spf_evaluate_limiter,
 )
