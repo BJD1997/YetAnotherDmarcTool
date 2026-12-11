@@ -65,7 +65,7 @@ def sign_in_out(org: Organization, user: User | None = None) -> dict:
         "provider": org.sign_in_provider,
         "slug": org.slug,
         "login_link": f"{settings.public_base_url}/login/{org.slug}",
-        "redirect_uri": settings.oidc_redirect_uri,
+        "redirect_uri": settings.oidc_redirect_uri(org.id),
         "entra_tenant_id": str(org.entra_tenant_id) if org.entra_tenant_id else None,
         "google_workspace_domain": org.google_workspace_domain,
         "oidc": (
@@ -156,7 +156,7 @@ async def test_start(request: Request) -> Response:
                 org_id=pending.org_id, mode="test", extra={"hd": "*"},
             )
         return await redirect_to_provider(
-            _oidc_provider(pending), redirect_uri=settings.oidc_redirect_uri, login_hint=None,
+            _oidc_provider(pending), redirect_uri=settings.oidc_redirect_uri(pending.org_id), login_hint=None,
             org_id=pending.org_id, mode="test",
         )
     except oidc.OidcError as exc:
@@ -195,7 +195,7 @@ async def _claims(pending: PendingSignIn, request: Request, cookies: oauth_cooki
         return {**claims, "email": claims.get("preferred_username") or claims.get("email")}
     if pending.provider == "google":
         return await checked_claims(google_provider(), request, cookies, settings.google_sso_redirect_uri)
-    return await checked_claims(_oidc_provider(pending), request, cookies, settings.oidc_redirect_uri)
+    return await checked_claims(_oidc_provider(pending), request, cookies, settings.oidc_redirect_uri(pending.org_id))
 
 
 async def finish_test(request: Request, db: AsyncSession, cookies: oauth_cookies.OAuthCookies) -> HTMLResponse:

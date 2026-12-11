@@ -85,6 +85,8 @@ async def _run_test(client, body, callback: str, fake: dict | None = None) -> di
     state = redirect.cookies.get("oauth_state") or client.cookies.get("oauth_state")
     if fake is not None:
         fake["nonce"] = redirect.cookies.get("oauth_nonce") or client.cookies.get("oauth_nonce")
+    if callback == "/api/auth/oidc/callback":
+        callback += "/" + (redirect.cookies.get("oauth_org") or client.cookies.get("oauth_org"))
     done = await client.get(callback, params={"code": "c", "state": state}, follow_redirects=False)
     assert done.status_code == 200
     import json

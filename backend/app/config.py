@@ -257,9 +257,10 @@ class Settings(BaseSettings):
     def google_sso_redirect_uri(self) -> str:
         return f"{self.public_base_url}/api/auth/google/callback"
 
-    @property
-    def oidc_redirect_uri(self) -> str:
-        return f"{self.public_base_url}/api/auth/oidc/callback"
+    def oidc_redirect_uri(self, organization_id) -> str:
+        """Each organization's own provider returns to its own address, so a
+        code can't be redeemed for a different organization (OIDC mix-up)."""
+        return f"{self.public_base_url}/api/auth/oidc/callback/{organization_id}"
 
     @property
     def self_update_available(self) -> bool:

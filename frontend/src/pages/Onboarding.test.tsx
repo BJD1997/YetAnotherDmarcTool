@@ -49,7 +49,7 @@ function server({
     if (url === "/organizations/current/sign-in")
       return {
         provider: signInProvider ? "google" : "none", slug: "local-org", login_link: "https://dmarc.example/login/local-org",
-        redirect_uri: "https://dmarc.example/api/auth/oidc/callback", entra_tenant_id: null,
+        redirect_uri: "https://dmarc.example/api/auth/oidc/callback/00000000-0000-0000-0000-000000000001", entra_tenant_id: null,
         google_workspace_domain: signInProvider ? "example.com" : null, oidc: null,
         available: { microsoft: true, google: true, oidc: true }, can_change: true,
       };

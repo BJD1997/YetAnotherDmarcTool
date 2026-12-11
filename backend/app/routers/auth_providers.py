@@ -94,6 +94,12 @@ async def checked_claims(provider: oidc.Provider, request: Request, cookies: oau
     if request.query_params.get("error") or not request.query_params.get("code"):
         raise oidc.OidcError(request.query_params.get("error") or "no code")
     doc = await oidc.discover(provider)
+    # RFC 9207: the provider that answered has to be the one we sent the user to.
+    iss = request.query_params.get("iss")
+    if iss is not None and iss != doc.get("issuer"):
+        raise oidc.OidcError("the answer came from a different provider")
+    if iss is None and doc.get("authorization_response_iss_parameter_supported") is True:
+        raise oidc.OidcError("the provider's answer has no issuer")
     tokens = await oidc.exchange_code(
         doc, provider, code=request.query_params["code"], code_verifier=cookies.verifier, redirect_uri=redirect_uri
     )
@@ -163,7 +169,7 @@ async def oidc_start(
         return _back_to_login("organization_not_provisioned")
     try:
         return await redirect_to_provider(
-            org_provider(organization), redirect_uri=settings.oidc_redirect_uri, login_hint=login_hint,
+            org_provider(organization), redirect_uri=settings.oidc_redirect_uri(organization.id), login_hint=login_hint,
             org_id=str(organization.id),
         )
     except oidc.OidcError:
@@ -171,10 +177,16 @@ async def oidc_start(
 
 
 @router.get("/oidc/callback")
-async def oidc_callback(request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
+async def oidc_callback_outdated(request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    """The shared address used before each organization had its own."""
+    return await _failure(db, request, AuthMethod.oidc, "redirect_uri_outdated")
+
+
+@router.get("/oidc/callback/{org_id}")
+async def oidc_callback(org_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
     method = AuthMethod.oidc
     cookies = oauth_cookies.read(request)
-    if cookies is None or not cookies.org_id:
+    if cookies is None or cookies.org_id != str(org_id):
         return await _failure(db, request, method, "invalid_state")
     if cookies.mode == "test":
         from app.routers.sign_in_settings import finish_test  # imports this module
@@ -190,7 +202,7 @@ async def oidc_callback(request: Request, db: AsyncSession = Depends(get_db)) ->
     # Failures below are logged against this organization.
     await set_org_context(db, org.id)
     try:
-        claims = await checked_claims(org_provider(org), request, cookies, settings.oidc_redirect_uri)
+        claims = await checked_claims(org_provider(org), request, cookies, settings.oidc_redirect_uri(org.id))
     except (oidc.OidcError, KeyError):
         return await _failure(db, request, method, "token_invalid", org_id=org.id)
 

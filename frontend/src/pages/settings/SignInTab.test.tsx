@@ -11,7 +11,7 @@ vi.mock("../../api/client", () => ({
 
 const NONE = {
   provider: "none", slug: "k7m2x9qp4w", login_link: "https://dmarc.example/login/k7m2x9qp4w",
-  redirect_uri: "https://dmarc.example/api/auth/oidc/callback", entra_tenant_id: null, google_workspace_domain: null, oidc: null,
+  redirect_uri: "https://dmarc.example/api/auth/oidc/callback/00000000-0000-0000-0000-000000000001", entra_tenant_id: null, google_workspace_domain: null, oidc: null,
   available: { microsoft: true, google: false, oidc: true }, can_change: true,
 };
 

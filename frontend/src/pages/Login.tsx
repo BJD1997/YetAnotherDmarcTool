@@ -13,6 +13,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   hd_mismatch: "Use your company Google Workspace account, not a personal Google account.",
   email_domain_not_verified: "Your email address isn't on one of your organization's verified domains.",
   provider_unavailable: "Your organization's sign-in provider can't be reached right now. Please try again later.",
+  redirect_uri_outdated:
+    "Your organization's sign-in provider still uses the old redirect URI. An administrator can find the new one under Settings → Sign-in.",
   organization_not_provisioned:
     "Your organization hasn't been set up in this dashboard yet. Contact your administrator.",
   organization_suspended: "This organization's access has been suspended. Contact your administrator.",

@@ -79,10 +79,11 @@ async def _verified_domain(owner_factory, org, name: str):
         await db.commit()
 
 
-async def _callback(client, provider: str):
-    return await client.get(
-        f"/api/auth/{provider}/callback", params={"code": "c", "state": "matching-state"}, follow_redirects=False
-    )
+async def _callback(client, provider: str, org_id: str | None = None, **params):
+    path = f"/api/auth/{provider}/callback"
+    if provider == "oidc":
+        path += "/" + (org_id or client.cookies.get("oauth_org"))
+    return await client.get(path, params={"code": "c", "state": "matching-state", **params}, follow_redirects=False)
 
 
 # --- Google ------------------------------------------------------------------
@@ -207,6 +208,46 @@ async def test_oidc_checks_against_the_org_in_the_cookie_not_the_response(api, f
     response = await _callback(client, "oidc")
     assert fake_provider["provider"].issuer == "https://idp.acme.example"
     assert response.headers["location"] == "/login?error=email_domain_not_verified"
+
+
+async def test_a_code_for_another_orgs_address_is_never_redeemed(api, fake_provider):
+    # OIDC mix-up: the sign-in was started for acme, the answer arrived at other's address.
+    client, owner_factory = api
+    acme = await _oidc_org(owner_factory)
+    other = await _org(
+        owner_factory, name="Other", slug="other", oidc_issuer="https://idp.other.example", oidc_client_id="o", oidc_client_secret="s"
+    )
+    _set_flow_cookies(client, str(acme.id))
+    response = await _callback(client, "oidc", org_id=str(other.id))
+    assert response.headers["location"] == "/login?error=invalid_state"
+    assert "provider" not in fake_provider
+
+
+async def test_the_old_shared_address_is_refused(api, fake_provider):
+    client, owner_factory = api
+    acme = await _oidc_org(owner_factory)
+    _set_flow_cookies(client, str(acme.id))
+    response = await client.get(
+        "/api/auth/oidc/callback", params={"code": "c", "state": "matching-state"}, follow_redirects=False
+    )
+    assert response.headers["location"] == "/login?error=redirect_uri_outdated"
+    assert "provider" not in fake_provider
+
+
+async def test_an_answer_from_another_issuer_is_refused(api, fake_provider):
+    client, owner_factory = api
+    acme = await _oidc_org(owner_factory)
+    _set_flow_cookies(client, str(acme.id))
+    response = await _callback(client, "oidc", iss="https://idp.attacker.example")
+    assert response.headers["location"] == "/login?error=token_invalid"
+    assert "provider" not in fake_provider
+
+
+async def test_oidc_start_sends_the_orgs_own_return_address(api, fake_provider):
+    client, owner_factory = api
+    org = await _oidc_org(owner_factory)
+    response = await client.get("/api/auth/oidc/start", params={"org": "acme"}, follow_redirects=False)
+    assert f"%2Fapi%2Fauth%2Foidc%2Fcallback%2F{org.id}" in response.headers["location"]
 
 
 async def test_oidc_start_for_an_unknown_org_goes_back_to_login(api, fake_provider):
