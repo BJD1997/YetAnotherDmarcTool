@@ -52,6 +52,7 @@ from app.schemas.platform_admin import (
     OrganizationUpdateRequest,
 )
 from app.services.auth import account_reset, oidc, session_manager, totp
+from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.account_removal import removal_blocker
 from app.services.auth.rate_limit import (
     check_account_otp,
@@ -496,6 +497,7 @@ async def _apply_sign_in_fields(db: AsyncSession, org: Organization, body, *, cr
                 raise HTTPException(status.HTTP_409_CONFLICT, "another organization already uses this Google Workspace")
         org.google_workspace_domain = domain
     if "oidc_issuer" in sent:
+        old_issuer = org.oidc_issuer
         if body.oidc_issuer is None:
             org.oidc_issuer = org.oidc_client_id = org.oidc_client_secret = None
         else:
@@ -510,6 +512,8 @@ async def _apply_sign_in_fields(db: AsyncSession, org: Organization, body, *, cr
             if not client_id or not secret:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "enter the issuer, client ID and client secret")
             org.oidc_issuer, org.oidc_client_id, org.oidc_client_secret = issuer, client_id, secret
+        if old_issuer and old_issuer != org.oidc_issuer:
+            await unlink_oidc_accounts(db, org.id)
     if sum(1 for v in (org.entra_tenant_id, org.google_workspace_domain, org.oidc_issuer) if v) > 1:
         raise HTTPException(status.HTTP_409_CONFLICT, "an organization signs in with one provider: clear the other first")
 

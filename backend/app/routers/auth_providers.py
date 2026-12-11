@@ -160,10 +160,15 @@ async def google_callback(request: Request, db: AsyncSession = Depends(get_db)) 
 
 @router.get("/oidc/start", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def oidc_start(
+    request: Request,
     org: str = Query(max_length=63),
     login_hint: str | None = Query(default=None, max_length=320),
     db: AsyncSession = Depends(get_db),
 ) -> RedirectResponse:
+    # A link from another site goes to the sign-in page first, where the
+    # visitor has to click to continue.
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        return RedirectResponse(f"/login/{quote(org, safe='')}", status_code=302)
     organization = await get_organization_by_slug(db, org)
     if organization is None or organization.sign_in_provider != "oidc" or organization.status != OrganizationStatus.active:
         return _back_to_login("organization_not_provisioned")

@@ -104,3 +104,28 @@ async def test_a_disabled_account_stays_disabled(api):
 
     assert outcome.error == "user_disabled"
     assert len(users) == 1
+
+
+async def test_new_oidc_issuer_does_not_inherit_old_subjects(api):
+    from app.services.auth.sign_in_flow import unlink_oidc_accounts
+
+    _client, owner_factory = api
+    org, admin = await _seed(owner_factory)
+    await _sign_in(owner_factory, org, AuthMethod.oidc, "7")
+
+    async with owner_factory() as db:
+        await unlink_oidc_accounts(db, org.id)
+        await db.commit()
+
+    # Someone else at the new issuer with the same subject gets their own account.
+    outcome, users = await _sign_in(owner_factory, org, AuthMethod.oidc, "7", email="other@test.example")
+    assert outcome.error is None
+    by_email = {u.email.lower(): u for u in users}
+    assert by_email["admin@test.example"].external_subject is None
+    assert by_email["other@test.example"].role == UserRole.member
+
+    # The owner links their account again by email.
+    outcome, users = await _sign_in(owner_factory, org, AuthMethod.oidc, "new-42")
+    assert outcome.error is None
+    admin_row = next(u for u in users if u.id == admin.id)
+    assert (admin_row.external_subject, admin_row.role) == ("new-42", UserRole.org_admin)

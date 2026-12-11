@@ -6,6 +6,7 @@ import dataclasses
 from datetime import datetime, timezone
 
 from fastapi.responses import RedirectResponse
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -97,14 +98,19 @@ async def _account_from_previous_provider(
     which can no longer sign in, never one of this provider or a local
     account, and only when the address is on one of the organization's
     verified domains and exactly one account has it. A disabled account
-    stays disabled."""
+    stays disabled. OIDC accounts of an earlier issuer count as another
+    provider (see unlink_oidc_accounts)."""
     if not email_on_domains(email, await verified_domain_names(db, org.id)):
         return None
     address = email.strip().lower()
     candidates = [
         u
         for u in await list_users_for_org(db, org.id)
-        if u.auth_method not in (method, AuthMethod.local) and u.email.strip().lower() == address
+        if u.email.strip().lower() == address
+        and (
+            u.auth_method not in (method, AuthMethod.local)
+            or (u.auth_method == AuthMethod.oidc and u.external_subject is None)
+        )
     ]
     if len(candidates) != 1:
         return None
@@ -116,6 +122,17 @@ async def _account_from_previous_provider(
         user.entra_object_id, user.external_subject = None, subject
     await db.flush()
     return user
+
+
+async def unlink_oidc_accounts(db: AsyncSession, organization_id) -> None:
+    """After the OIDC issuer changes: a subject from the old issuer can belong
+    to someone else at the new one. Each account is linked again on its
+    owner's next sign-in, by email address."""
+    await db.execute(
+        update(User)
+        .where(User.organization_id == organization_id, User.auth_method == AuthMethod.oidc)
+        .values(external_subject=None)
+    )
 
 
 def session_redirect(outcome: SignInOutcome, *, clear_cookies: tuple[str, ...]) -> RedirectResponse:

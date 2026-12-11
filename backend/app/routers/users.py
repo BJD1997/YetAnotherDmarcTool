@@ -106,12 +106,23 @@ async def update_user(
             status.HTTP_409_CONFLICT, "the break-glass account stays an active org admin; the platform admin can change it"
         )
 
+    org = await get_organization(db, admin.organization_id)
+    if (
+        body.status == UserStatus.active
+        and target.auth_method == AuthMethod.local
+        and not target.is_break_glass
+        and org.sign_in_provider != "none"
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "your organization signs in through its provider: only the break-glass account signs in with a password",
+        )
+
     if body.role is not None:
         target.role = body.role
     if body.status is not None:
         target.status = body.status
 
-    org = await get_organization(db, admin.organization_id)
     await db.flush()
     await db.refresh(target)
     await db.commit()

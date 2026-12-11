@@ -59,3 +59,53 @@ async def test_set_password_is_rate_limited(api):
         for _ in range(12)
     ]
     assert codes[-1] == 429
+
+
+async def test_cross_site_oidc_start_goes_to_the_sign_in_page_first(api):
+    client, _ = api
+    response = await client.get(
+        "/api/auth/oidc/start?org=acme", headers={"sec-fetch-site": "cross-site"}, follow_redirects=False
+    )
+    assert response.status_code == 302
+    assert response.headers["location"] == "/login/acme"
+
+
+async def _local_member(owner_factory, org, status):
+    from app.models.enums import AuthMethod, UserRole
+    from app.models.user import User
+    from app.services.auth.password import hash_password
+
+    async with owner_factory() as db:
+        user = User(
+            organization_id=org.id, email="old-local@test.example", role=UserRole.member, status=status,
+            auth_method=AuthMethod.local, password_hash=hash_password("correct horse battery staple"),
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+    return user
+
+
+async def test_local_accounts_stay_off_once_the_org_has_a_provider(api):
+    from app.models.enums import UserStatus
+    from tests.conftest import login_as
+
+    client, owner_factory = api
+    org, admin = await seed_org_and_user(owner_factory, entra=True)
+    member = await _local_member(owner_factory, org, UserStatus.disabled)
+    await login_as(client, owner_factory, admin)
+
+    response = await client.patch(f"/api/users/{member.id}", json={"status": "active"})
+    assert response.status_code == 409
+
+
+async def test_local_login_refused_once_the_org_has_a_provider(api):
+    from app.models.enums import UserStatus
+
+    client, owner_factory = api
+    org, _ = await seed_org_and_user(owner_factory, entra=True)
+    await _local_member(owner_factory, org, UserStatus.active)
+    response = await client.post(
+        "/api/auth/local-login", json={"email": "old-local@test.example", "password": "correct horse battery staple"}
+    )
+    assert response.status_code == 401

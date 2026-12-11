@@ -31,6 +31,7 @@ from app.repositories.organizations import get_organization
 from app.repositories.users import list_users_for_org
 from app.routers.auth_providers import checked_claims, google_provider, redirect_to_provider
 from app.services.auth import entra_oidc, oauth_cookies, oidc, pkce, session_manager, sign_in_test
+from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_test import Passed, PendingSignIn
 
@@ -292,12 +293,15 @@ async def save_provider(
         if other is not None and other.id != org.id:
             raise HTTPException(status.HTTP_409_CONFLICT, "this Google Workspace is already used by another organization")
 
+    old_issuer = org.oidc_issuer
     org.entra_tenant_id = uuid.UUID(passed.tenant_id) if pending.provider == "microsoft" else None
     org.google_workspace_domain = passed.workspace if pending.provider == "google" else None
     if pending.provider == "oidc":
         org.oidc_issuer, org.oidc_client_id, org.oidc_client_secret = pending.issuer, pending.client_id, pending.client_secret
     else:
         org.oidc_issuer = org.oidc_client_id = org.oidc_client_secret = None
+    if old_issuer and old_issuer != org.oidc_issuer:
+        await unlink_oidc_accounts(db, org.id)
     await db.flush()
     await _end_provider_sessions(db, org)
     out = sign_in_out(org, user)
@@ -311,6 +315,8 @@ async def remove_provider(db: AsyncSession = Depends(get_db), user: User = Depen
     org = await get_organization(db, user.organization_id)
     org.entra_tenant_id = None
     org.google_workspace_domain = None
+    if org.oidc_issuer:
+        await unlink_oidc_accounts(db, org.id)
     org.oidc_issuer = org.oidc_client_id = org.oidc_client_secret = None
     await db.flush()
     await _end_provider_sessions(db, org)

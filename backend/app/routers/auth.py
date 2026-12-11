@@ -291,6 +291,10 @@ async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSessio
         # indistinguishable, timing-wise, from a wrong password for an
         # enrolled user (the status check below short-circuits otherwise).
         await dummy_verify_async()
+    if user.status == UserStatus.active and not user.is_break_glass:
+        org = await get_organization(db, user.organization_id)
+        if org is not None and org.sign_in_provider != "none":
+            password_ok = False
     if not password_ok or user.status != UserStatus.active:
         # Same generic 401 as the "no user" case above — deliberately not
         # distinguishing the response, only the logged detail, to avoid
