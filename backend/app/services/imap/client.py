@@ -16,6 +16,7 @@ import imaplib
 import re
 import socket
 import ssl
+import time
 from dataclasses import dataclass
 
 import certifi
@@ -26,6 +27,8 @@ from app.services.ingestion.sender_auth import top_authserv_id
 
 CONNECT_TIMEOUT_SECONDS = 20
 MAX_MESSAGE_BYTES = 25 * 1024 * 1024
+# Whatever size the server announces, nothing bigger is read.
+MAX_LITERAL_BYTES = MAX_MESSAGE_BYTES + 64 * 1024
 MAX_MESSAGES_PER_POLL = 500
 
 
@@ -45,20 +48,44 @@ class ImapSettings:
     processed_folder: str
 
 
-class _PinnedIMAP4(imaplib.IMAP4):
+class _Limits:
+    """A cap on literals the server sends, and an optional overall deadline."""
+
+    deadline: float | None = None
+
+    def _limit(self, size: int | None = None) -> None:
+        if size is not None and size > MAX_LITERAL_BYTES:
+            raise imaplib.IMAP4.abort("the server sent more than 25 MB at once")
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise imaplib.IMAP4.abort("the server took too long to answer")
+
+    def read(self, size):
+        self._limit(size)
+        return super().read(size)
+
+    def readline(self):
+        self._limit()
+        return super().readline()
+
+
+class _PinnedIMAP4(_Limits, imaplib.IMAP4):
     """Connects to the checked address, not to a fresh lookup of the name."""
 
-    def __init__(self, host: str, port: int, address: str, timeout: float):
+    def __init__(self, host: str, port: int, address: str, timeout: float, deadline: float | None = None):
         self._address = address
+        self.deadline = deadline
         super().__init__(host, port, timeout=timeout)
 
     def _create_socket(self, timeout):
         return socket.create_connection((self._address, self.port), timeout)
 
 
-class _PinnedIMAP4_SSL(imaplib.IMAP4_SSL):
-    def __init__(self, host: str, port: int, address: str, timeout: float, ssl_context: ssl.SSLContext):
+class _PinnedIMAP4_SSL(_Limits, imaplib.IMAP4_SSL):
+    def __init__(
+        self, host: str, port: int, address: str, timeout: float, ssl_context: ssl.SSLContext, deadline: float | None = None
+    ):
         self._address = address
+        self.deadline = deadline
         super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
 
     def _create_socket(self, timeout):
@@ -97,14 +124,16 @@ class ImapMailbox:
         self._processed_ready = False
 
     @classmethod
-    def connect(cls, settings: ImapSettings, address: str) -> "ImapMailbox":
-        """Blocking: run in a thread. `address` comes from resolve_address()."""
+    def connect(cls, settings: ImapSettings, address: str, *, total_seconds: float | None = None) -> "ImapMailbox":
+        """Blocking: run in a thread. `address` comes from resolve_address().
+        total_seconds: give up on the whole session after this long."""
         context = tls_context()
+        deadline = time.monotonic() + total_seconds if total_seconds else None
         try:
             if settings.security == ImapSecurity.ssl:
-                client = _PinnedIMAP4_SSL(settings.host, settings.port, address, CONNECT_TIMEOUT_SECONDS, context)
+                client = _PinnedIMAP4_SSL(settings.host, settings.port, address, CONNECT_TIMEOUT_SECONDS, context, deadline)
             else:
-                client = _PinnedIMAP4(settings.host, settings.port, address, CONNECT_TIMEOUT_SECONDS)
+                client = _PinnedIMAP4(settings.host, settings.port, address, CONNECT_TIMEOUT_SECONDS, deadline)
                 if "STARTTLS" not in {c.upper() for c in client.capabilities}:
                     client.logout()
                     raise ImapError("the server doesn't offer STARTTLS: choose SSL/TLS (usually port 993)")

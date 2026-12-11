@@ -10,6 +10,8 @@ ever fetches messages that arrived since the last successful run."""
 import asyncio
 import logging
 
+from urllib.parse import quote, urlsplit
+
 import httpx
 
 from app.services.graph.client_credentials import get_graph_token
@@ -109,6 +111,14 @@ async def _graph_get(client: httpx.AsyncClient, url: str, token: str) -> dict:
     return await _with_retries(request, "message list")
 
 
+def _graph_link(url: str) -> str:
+    """A next/delta link from Graph's answer: only ever back to Graph."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != "graph.microsoft.com":
+        raise ValueError("Microsoft Graph returned a link to another host")
+    return url
+
+
 async def fetch_new_message_ids(
     *, tenant_id: str, mailbox: str, delta_link: str | None
 ) -> tuple[list[str], str | None]:
@@ -118,8 +128,8 @@ async def fetch_new_message_ids(
     message currently in Inbox, which is the desired behavior (ingest the
     existing backlog, not just messages arriving from here on)."""
     token = await get_graph_token(tenant_id)
-    url = delta_link or (
-        f"{GRAPH_BASE}/users/{mailbox}/mailFolders/Inbox/messages/delta?$select=id"
+    url = _graph_link(delta_link) if delta_link else (
+        f"{GRAPH_BASE}/users/{quote(mailbox, safe='@')}/mailFolders/Inbox/messages/delta?$select=id"
     )
 
     message_ids: list[str] = []
@@ -132,17 +142,18 @@ async def fetch_new_message_ids(
                 message_ids.append(item["id"])
 
             if "@odata.nextLink" in data:
-                url = data["@odata.nextLink"]
+                url = _graph_link(data["@odata.nextLink"])
                 continue
 
-            return message_ids, data.get("@odata.deltaLink", delta_link)
+            new_delta = data.get("@odata.deltaLink")
+            return message_ids, _graph_link(new_delta) if new_delta else delta_link
 
 
 async def fetch_message_raw_mime(*, tenant_id: str, mailbox: str, message_id: str) -> bytes:
     """Raw RFC 822 (.eml) bytes for a message, via Graph's $value export —
     what parsedmarc's parser expects as input."""
     token = await get_graph_token(tenant_id)
-    url = f"{GRAPH_BASE}/users/{mailbox}/messages/{message_id}/$value"
+    url = f"{GRAPH_BASE}/users/{quote(mailbox, safe='@')}/messages/{quote(message_id, safe='')}/$value"
     async with httpx.AsyncClient(timeout=30) as client:
 
         async def request() -> bytes:

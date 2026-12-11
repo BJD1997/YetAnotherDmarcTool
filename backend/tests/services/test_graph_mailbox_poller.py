@@ -21,7 +21,7 @@ def graph(monkeypatch):
             return httpx.Response(answer, json={"error": {"code": "ErrorX", "message": "Something broke"}})
         if request.url.path.endswith("/$value"):
             return httpx.Response(200, content=b"raw-mime")
-        return httpx.Response(200, json={"value": [{"id": "m1"}], "@odata.deltaLink": "https://graph/delta?$deltatoken=NEW"})
+        return httpx.Response(200, json={"value": [{"id": "m1"}], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?$deltatoken=NEW"})
 
     real_client = httpx.AsyncClient
 
@@ -37,7 +37,7 @@ def graph(monkeypatch):
     return state
 
 
-async def _list(delta_link="https://graph/delta?$deltatoken=SECRET-TOKEN"):
+async def _list(delta_link="https://graph.microsoft.com/v1.0/delta?$deltatoken=SECRET-TOKEN"):
     return await mailbox_poller.fetch_new_message_ids(tenant_id="t", mailbox="r@example.com", delta_link=delta_link)
 
 
@@ -96,3 +96,8 @@ async def test_message_download_retries_then_reports_the_outage(graph):
     graph["answers"] = [500, 500, 500, 500]
     with pytest.raises(mailbox_poller.GraphUnavailableError):
         await mailbox_poller.fetch_message_raw_mime(tenant_id="t", mailbox="r@example.com", message_id="m1")
+
+
+async def test_a_link_to_another_host_is_not_followed(graph):
+    with pytest.raises(ValueError, match="another host"):
+        await _list(delta_link="https://attacker.example/delta")

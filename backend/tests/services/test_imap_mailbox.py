@@ -394,3 +394,28 @@ def test_imap_checks_certificates_against_certifis_list():
     loaded = {c["serialNumber"] for c in context.get_ca_certs()}
     expected = {c["serialNumber"] for c in ssl.create_default_context(cafile=certifi.where()).get_ca_certs()}
     assert loaded == expected and loaded
+
+
+def test_an_oversized_literal_is_refused_before_reading():
+    import imaplib
+
+    from app.services.imap import client as imap_client
+
+    class _Probe(imap_client._Limits):
+        deadline = None
+
+    with pytest.raises(imaplib.IMAP4.abort, match="25 MB"):
+        _Probe().read(imap_client.MAX_LITERAL_BYTES + 1)
+
+
+def test_a_session_past_its_deadline_stops():
+    import imaplib
+    import time
+
+    from app.services.imap import client as imap_client
+
+    class _Probe(imap_client._Limits):
+        deadline = time.monotonic() - 1
+
+    with pytest.raises(imaplib.IMAP4.abort, match="too long"):
+        _Probe().readline()

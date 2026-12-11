@@ -232,12 +232,9 @@ async def finish_test(request: Request, db: AsyncSession, cookies: oauth_cookies
     passed = Passed()
     if pending.provider == "microsoft":
         passed = Passed(tenant_id=str(claims["tid"]))
-        if pending.purpose == "mailbox":
-            taken = await microsoft_tenant_taken(db, uuid.UUID(passed.tenant_id), org_id)
-        else:
-            other = await get_organization_by_entra_tenant_id(db, passed.tenant_id)
-            taken = other is not None and other.id != org_id
-        if taken:
+        # Sign-in and mailbox alike: a tenant another organization signs in
+        # with or reads a mailbox in is refused.
+        if await microsoft_tenant_taken(db, uuid.UUID(passed.tenant_id), org_id):
             return _report({"ok": False, "error": "This Microsoft tenant is already used by another organization."})
     elif pending.provider == "google":
         workspace = str(claims.get("hd") or "").lower()
@@ -288,8 +285,7 @@ async def save_provider(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "run Test sign-in first: a provider is only saved after a successful test")
 
     if pending.provider == "microsoft":
-        other = await get_organization_by_entra_tenant_id(db, passed.tenant_id)
-        if other is not None and other.id != org.id:
+        if await microsoft_tenant_taken(db, uuid.UUID(passed.tenant_id), org.id):
             raise HTTPException(status.HTTP_409_CONFLICT, "this Microsoft tenant is already used by another organization")
     if pending.provider == "google":
         other = await get_organization_by_google_domain(db, passed.workspace)

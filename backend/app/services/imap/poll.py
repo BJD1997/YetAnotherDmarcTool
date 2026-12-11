@@ -4,6 +4,7 @@ blocking imaplib calls run in a thread, one at a time on one connection."""
 import asyncio
 import email
 import hashlib
+import imaplib
 import logging
 import uuid
 
@@ -37,6 +38,11 @@ def settings_from(connection: MailboxConnection) -> ImapSettings:
     )
 
 
+# Connection tests run in the API: a few at a time, each for a limited time.
+TEST_TOTAL_SECONDS = 60
+_test_slots = asyncio.Semaphore(4)
+
+
 async def test_connection(settings: ImapSettings) -> tuple[int, str | None]:
     """Connects, signs in and opens the folder (read-only, nothing changes).
     Returns the folder's message count and the mail server's
@@ -45,14 +51,19 @@ async def test_connection(settings: ImapSettings) -> tuple[int, str | None]:
     address = await resolve_address(settings)
 
     def _run() -> tuple[int, str | None]:
-        mailbox = ImapMailbox.connect(settings, address)
+        mailbox = ImapMailbox.connect(settings, address, total_seconds=TEST_TOTAL_SECONDS)
         try:
             count = mailbox.select_folder(readonly=True)
             return count, mailbox.newest_authserv_id() if count else None
+        except imaplib.IMAP4.error as exc:
+            raise ImapError(str(exc)) from exc
         finally:
             mailbox.close()
 
-    return await asyncio.to_thread(_run)
+    if _test_slots.locked():
+        raise ImapError("too many mailbox tests are running: try again in a minute")
+    async with _test_slots:
+        return await asyncio.to_thread(_run)
 
 
 def message_id(raw: bytes) -> str:

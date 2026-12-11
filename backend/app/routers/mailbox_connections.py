@@ -141,6 +141,8 @@ async def set_mailbox_connection(
     worker (see _queue_sync)."""
     org = await get_organization(db, user.organization_id)
     connection = await get_org_mailbox_connection(db, user.organization_id)
+    if not email_on_domains(body.mailbox_address, await verified_domain_names(db, org.id)):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "the mailbox must be on one of your verified domains")
     # The mailbox's tenant: the organization's Microsoft sign-in tenant; or
     # one proven by a test sign-in with Microsoft (organizations that sign
     # in another way); or the one this mailbox already had.
@@ -150,14 +152,14 @@ async def set_mailbox_connection(
         if passed is None or not passed.tenant_id:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "the test sign-in expired or doesn't match: run it again")
         tenant_id = uuid.UUID(passed.tenant_id)
-        if await microsoft_tenant_taken(db, tenant_id, org.id):
-            raise HTTPException(status.HTTP_409_CONFLICT, "this Microsoft tenant is already used by another organization")
     if tenant_id is None and connection is not None and connection.kind == MailboxKind.microsoft:
         tenant_id = connection.ms_tenant_id
     if tenant_id is None:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "run Test sign-in with Microsoft first, with an account on one of your verified domains"
         )
+    if await microsoft_tenant_taken(db, tenant_id, org.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "this Microsoft tenant is already used by another organization")
 
     if connection is None:
         connection = MailboxConnection(organization_id=user.organization_id, mailbox_address=body.mailbox_address)

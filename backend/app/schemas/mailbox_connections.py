@@ -18,7 +18,16 @@ class GoogleMailboxRequest(BaseModel):
 
 
 class MailboxConnectionSetRequest(BaseModel):
-    mailbox_address: str
+    mailbox_address: str = Field(max_length=320)
+
+    @field_validator("mailbox_address")
+    @classmethod
+    def _address(cls, value: str) -> str:
+        # It ends up in a Microsoft Graph URL path: no other characters.
+        value = value.strip().lower()
+        if not _GRAPH_ADDRESS_RE.match(value):
+            raise ValueError("not a valid email address")
+        return value
     # For an organization without Microsoft sign-in: the ticket from a
     # passed test sign-in with Microsoft, which names the mailbox's tenant.
     ticket: str | None = Field(default=None, max_length=4096)
@@ -27,6 +36,7 @@ class MailboxConnectionSetRequest(BaseModel):
 _HOST_RE = re.compile(r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))+$")
 # Printable ASCII: IMAP folder names outside it need a special encoding.
 _FOLDER_RE = re.compile(r"^[ -~]{1,255}$")
+_GRAPH_ADDRESS_RE = re.compile(r"^[a-z0-9._%+'-]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$")
 _ADDRESS_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$")
 
 
