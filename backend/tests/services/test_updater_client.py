@@ -52,9 +52,19 @@ def azure(monkeypatch):
     monkeypatch.setenv("IDENTITY_HEADER", "identity-secret")
 
 
-async def test_azure_only_starts_the_updater_job(monkeypatch, azure):
-    """No overrides: the api's identity may start the job, not change what it
-    runs. The job reads the requested version back itself."""
+async def test_azure_leaves_the_request_to_the_scheduled_job(monkeypatch, azure):
+    monkeypatch.setattr(settings, "azure_update_client_id", None)
+    seen = []
+    _use_transport(monkeypatch, lambda request: seen.append(request) or httpx.Response(500))
+
+    await updater_client.trigger_update("v0.1.5-rc2")
+
+    assert seen == []
+
+
+async def test_older_azure_templates_still_start_the_job(monkeypatch, azure):
+    """Templates from before beta29 give the api a start permission; the job
+    run it starts switches itself to the schedule."""
     seen = []
 
     def handler(request):

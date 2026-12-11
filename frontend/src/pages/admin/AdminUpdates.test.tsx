@@ -67,7 +67,7 @@ describe("AdminUpdates", () => {
 
     screen.getByRole("button", { name: "Run test update" }).click();
 
-    expect(await screen.findByText(/Test update started/)).toHaveTextContent("rg-yadt");
+    expect(await screen.findByText(/Test update requested/)).toHaveTextContent("rg-yadt");
     expect(actions.rehearse).toHaveBeenCalledOnce();
   });
 

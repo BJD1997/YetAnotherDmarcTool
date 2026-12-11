@@ -141,7 +141,9 @@ export default function AdminUpdates() {
             <div className="alert alert--good" style={{ marginTop: "0.75rem" }}>Updated successfully to {status.latest_version}.</div>
           ) : phase === "updating" ? (
             <div className="alert alert--neutral" style={{ marginTop: "0.75rem" }}>
-              Update in progress — the app will restart shortly. This page will update automatically once it's back.
+              {status.deployment_platform === "azure-container-apps"
+                ? "Update requested. The updater checks every 15 minutes, then the app restarts. This page will update automatically once it's back."
+                : "Update in progress — the app will restart shortly. This page will update automatically once it's back."}
             </div>
           ) : !status.self_update_available ? (
             <ManualUpdateSteps status={status} />
@@ -259,7 +261,7 @@ function TestUpdateSection({ resourceGroup }: { resourceGroup: string | null }) 
       </p>
       {state === "started" ? (
         <div className="alert alert--good" style={{ margin: 0 }}>
-          Test update started. It takes a few minutes. The result is in the Azure portal: {resourceGroup ?? "your resource group"} →
+          Test update requested. The updater checks every 15 minutes; the update itself takes a few minutes. The result is in the Azure portal: {resourceGroup ?? "your resource group"} →
           the updater job → Execution history.
         </div>
       ) : (

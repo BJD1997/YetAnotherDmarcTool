@@ -300,17 +300,10 @@ module environment 'modules/environment.bicep' = {
   }
 }
 
-// In-app updates (modules/updater.bicep): the api's identity for starting
-// the updater job (and nothing else), and the updater job's own identity.
+// In-app updates (modules/updater.bicep): the updater job's own identity.
 // Created here, at the start of the deployment and with no dependencies, so
-// they've become visible to Container Apps by the time the apps and the job
-// that use them are created (a just-created identity fails with
-// IdentityDoesNotExist).
-resource triggerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
-  name: '${namePrefixLower}-update-trigger-id'
-  location: location
-}
-
+// it has become visible to Container Apps by the time the job that uses it
+// is created (a just-created identity fails with IdentityDoesNotExist).
 resource updaterIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${namePrefixLower}-updater-id'
   location: location
@@ -396,8 +389,6 @@ module apps 'modules/apps.bicep' = {
     vaultUri: keyvault.outputs.vaultUri
     appImage: appImage
     resolverImage: resolverImage
-    triggerIdentityId: triggerIdentity.id
-    triggerClientId: triggerIdentity.properties.clientId
     publicBaseUrlOverride: publicBaseUrlOverride
     acaSubnetPrefix: tier.acaSubnetPrefix
     apiMinReplicas: tier.apiMinReplicas
@@ -444,7 +435,6 @@ module updater 'modules/updater.bicep' = {
     updaterImage: updaterImage
     imageRepos: imageRepos
     apiUrl: apps.outputs.apiUrl
-    triggerPrincipalId: triggerIdentity.properties.principalId
     updaterIdentityName: updaterIdentity.name
   }
 }

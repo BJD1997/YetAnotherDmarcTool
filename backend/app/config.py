@@ -210,9 +210,9 @@ class Settings(BaseSettings):
     # socket to give one). Set by the Azure template; unset = Docker Compose.
     deployment_platform: str | None = None  # "azure-container-apps"
     azure_resource_group: str | None = None
-    # In-app updates on Azure: the updater job to start (full resource id) and
-    # the client id of the api's managed identity allowed to start it — see
-    # updater/azure_update.py and deploy/azure/modules/updater.bicep.
+    # In-app updates on Azure: the updater job (full resource id), which
+    # picks up requests on a schedule. azure_update_client_id is only set by
+    # templates from before v0.3.0-beta29, where the api started the job.
     azure_updater_job_id: str | None = None
     azure_update_client_id: str | None = None
 
@@ -273,7 +273,7 @@ class Settings(BaseSettings):
 
     @property
     def azure_self_update_available(self) -> bool:
-        return bool(self.azure_updater_job_id and self.azure_update_client_id)
+        return bool(self.azure_updater_job_id)
 
     @property
     def hosted_mailbox_ready(self) -> bool:

@@ -64,10 +64,8 @@ param deployGoogleMailSecret bool = false
 param cloudflareZoneId string = ''
 param deployCloudflareSecret bool = false
 
-// In-app updates: the api's second identity may only start the updater job
-// (see updater.bicep); the job's resource id is fixed by naming.
-param triggerIdentityId string
-param triggerClientId string
+// In-app updates: the updater job picks up requests on a schedule (see
+// updater.bicep); the job's resource id is fixed by naming.
 @description('Show "Run test update" in the admin console.')
 param enableTestUpdate bool = false
 @description('Where the STARTTLS result comes from: tls_rpt, probe (needs outbound port 25) or off.')
@@ -252,10 +250,6 @@ var apiEnv = concat(
       value: resourceId('Microsoft.App/jobs', '${namePrefix}-updater')
     }
     {
-      name: 'AZURE_UPDATE_CLIENT_ID'
-      value: triggerClientId
-    }
-    {
       name: 'UPDATE_REHEARSAL_ENABLED'
       value: enableTestUpdate ? 'true' : 'false'
     }
@@ -320,7 +314,6 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
     type: 'UserAssigned'
     userAssignedIdentities: {
       '${identityId}': {}
-      '${triggerIdentityId}': {}
     }
   }
   properties: {

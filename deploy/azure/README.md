@@ -58,7 +58,7 @@ button uses.
   this job. See [Updating](#updating).
 
 ## Prerequisites
-- An Azure subscription, and **Owner** (or **Contributor + User Access Administrator**) on the target resource group. The template creates **custom roles** (the updater job's role, and the api's "may only start the updater" role) and **role assignments** (Key Vault access for the app identity, Contributor for the migrate deployment script, the two custom roles).
+- An Azure subscription, and **Owner** (or **Contributor + User Access Administrator**) on the target resource group. The template creates **custom roles** (the updater job's role) and **role assignments** (Key Vault access for the app identity, Contributor for the migrate deployment script, the custom role).
 - These resource providers registered (Portal usually auto-registers; via CLI: `az provider register -n <NS>`): `Microsoft.App`, `Microsoft.DBforPostgreSQL`, `Microsoft.KeyVault`, `Microsoft.OperationalInsights`, `Microsoft.ManagedIdentity`, `Microsoft.ContainerInstance` (used by the deployment script), `Microsoft.Network`.
 - A **Fernet key** for `fernetKey`: `openssl rand -base64 32 | tr '+/' '-_'`.
 
@@ -96,14 +96,15 @@ The button deploys on the default `*.azurecontainerapps.io` domain with automati
 
 ### Updating
 **From the admin console:** Updates → **Update now**, the same as on Docker
-Compose. It starts the `<namePrefix>-updater` job, which runs the database
-migrations and then moves the worker, the api (with its resolver sidecar) and
-itself to the new release. The page shows the new version when it's done.
+Compose. The `<namePrefix>-updater` job checks for the request every 15
+minutes, runs the database migrations and then moves the worker, the api
+(with its resolver sidecar) and itself to the new release. The page shows the
+new version when it's done.
 
 How it's locked down:
-- The api's identity (`<namePrefix>-update-trigger-id`) may only **start**
-  the updater job, with no overrides.
-- The job reads the requested release back from the api and refuses anything
+- The api has no Azure permissions: it only saves the request. Each request
+  is handled once, also when it fails.
+- The job reads the requested release from the api and refuses anything
   that isn't a real release tag newer than what's running.
 - The job's identity (`<namePrefix>-updater-id`) has a custom role limited to
   this resource group's container apps and jobs: read, update, start, and read
@@ -116,10 +117,17 @@ on: redeploy with `enableTestUpdate=true`, or set `UPDATE_REHEARSAL_ENABLED`
 to `true` on the `<namePrefix>-api` container app (Containers → Environment
 variables). Turn it off again afterwards.
 
-Creating those custom roles needs **Owner** or **User Access Administrator**
+Creating that custom role needs **Owner** or **User Access Administrator**
 on the resource group at deployment time. Role assignments can take a few
-minutes to apply after a fresh deployment. If the first **Update now** is
-refused, try again shortly.
+minutes to apply after a fresh deployment. If the first update fails, try
+again shortly.
+
+Deployed before v0.3.0-beta29? Then the api still has a second identity,
+`<namePrefix>-update-trigger-id`, allowed to start the updater job. Redeploy
+the template once: that switches the job to the 15-minute schedule and takes
+the identity off the api. Then delete that identity and the custom role
+"YetAnotherDmarcTool update trigger (<resource group>)": Azure keeps them
+after a redeploy.
 
 A failed update is reported in the updater job's run history (Azure Portal →
 `<namePrefix>-updater` → Execution history → logs). Migrations run first, so
