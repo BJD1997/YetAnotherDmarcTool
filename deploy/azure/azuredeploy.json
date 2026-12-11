@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "13959963803245247996"
+      "templateHash": "15674288233328581313"
     }
   },
   "parameters": {
@@ -341,12 +341,6 @@
     "contributorRoleId": "b24988ac-6180-42a0-ab88-20f7382dd24c"
   },
   "resources": [
-    {
-      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
-      "apiVersion": "2023-01-31",
-      "name": "[format('{0}-update-trigger-id', variables('namePrefixLower'))]",
-      "location": "[parameters('location')]"
-    },
     {
       "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
       "apiVersion": "2023-01-31",
@@ -1439,12 +1433,6 @@
           "resolverImage": {
             "value": "[variables('resolverImage')]"
           },
-          "triggerIdentityId": {
-            "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-update-trigger-id', variables('namePrefixLower')))]"
-          },
-          "triggerClientId": {
-            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-update-trigger-id', variables('namePrefixLower'))), '2023-01-31').clientId]"
-          },
           "publicBaseUrlOverride": {
             "value": "[parameters('publicBaseUrlOverride')]"
           },
@@ -1535,7 +1523,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "3497899318284124193"
+              "templateHash": "14348275920070867524"
             }
           },
           "parameters": {
@@ -1696,12 +1684,6 @@
               "type": "bool",
               "defaultValue": false
             },
-            "triggerIdentityId": {
-              "type": "string"
-            },
-            "triggerClientId": {
-              "type": "string"
-            },
             "enableTestUpdate": {
               "type": "bool",
               "defaultValue": false,
@@ -1741,7 +1723,7 @@
               }
             },
             "apiSecrets": "[concat(createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'cloudflare-api-token', 'keyVaultUrl', format('{0}secrets/cloudflare-api-token', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
-            "apiEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'AZURE_UPDATE_CLIENT_ID', 'value', parameters('triggerClientId')), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId')), createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret'), createObject('name', 'ENTRA_SSO_AUTHORITY', 'value', parameters('entraSsoAuthority'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()))]",
+            "apiEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId')), createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret'), createObject('name', 'ENTRA_SSO_AUTHORITY', 'value', parameters('entraSsoAuthority'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()))]",
             "workerSecrets": "[concat(variables('mailSourceSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'keda-pg-connection', 'keyVaultUrl', format('{0}secrets/keda-pg-connection', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'entra-mail-client-secret', 'keyVaultUrl', format('{0}secrets/entra-mail-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
             "workerEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres')), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId')), createObject('name', 'ENTRA_MAIL_CLIENT_SECRET', 'secretRef', 'entra-mail-client-secret')), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'))]"
           },
@@ -1754,8 +1736,7 @@
               "identity": {
                 "type": "UserAssigned",
                 "userAssignedIdentities": {
-                  "[format('{0}', parameters('identityId'))]": {},
-                  "[format('{0}', parameters('triggerIdentityId'))]": {}
+                  "[format('{0}', parameters('identityId'))]": {}
                 }
               },
               "properties": {
@@ -1916,8 +1897,7 @@
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'environment')]",
         "[resourceId('Microsoft.Resources/deployments', 'keyvault')]",
-        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-run-migrate', variables('namePrefixLower')))]",
-        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-update-trigger-id', variables('namePrefixLower')))]"
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-run-migrate', variables('namePrefixLower')))]"
       ]
     },
     {
@@ -1948,9 +1928,6 @@
           "apiUrl": {
             "value": "[reference(resourceId('Microsoft.Resources/deployments', 'apps'), '2025-04-01').outputs.apiUrl.value]"
           },
-          "triggerPrincipalId": {
-            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-update-trigger-id', variables('namePrefixLower'))), '2023-01-31').principalId]"
-          },
           "updaterIdentityName": {
             "value": "[format('{0}-updater-id', variables('namePrefixLower'))]"
           }
@@ -1962,7 +1939,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "12634671048238447292"
+              "templateHash": "12272983609056280179"
             }
           },
           "parameters": {
@@ -1991,12 +1968,6 @@
               "type": "string",
               "metadata": {
                 "description": "The api's base URL, for its version and the requested release."
-              }
-            },
-            "triggerPrincipalId": {
-              "type": "string",
-              "metadata": {
-                "description": "Principal id of the api identity allowed to start this job."
               }
             },
             "updaterIdentityName": {
@@ -2067,10 +2038,11 @@
                 "environmentId": "[parameters('environmentId')]",
                 "workloadProfileName": "Consumption",
                 "configuration": {
-                  "triggerType": "Manual",
+                  "triggerType": "Schedule",
                   "replicaTimeout": 3600,
                   "replicaRetryLimit": 0,
-                  "manualTriggerConfig": {
+                  "scheduleTriggerConfig": {
+                    "cronExpression": "*/15 * * * *",
                     "parallelism": 1,
                     "replicaCompletionCount": 1
                   }
@@ -2137,42 +2109,6 @@
               "dependsOn": [
                 "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('updaterIdentityName')), resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'yadt-updater-role'))))]"
               ]
-            },
-            {
-              "type": "Microsoft.Authorization/roleDefinitions",
-              "apiVersion": "2022-04-01",
-              "name": "[guid(resourceGroup().id, 'yadt-update-trigger-role')]",
-              "properties": {
-                "roleName": "[format('YetAnotherDmarcTool update trigger ({0})', resourceGroup().name)]",
-                "description": "Starts the updater job.",
-                "type": "CustomRole",
-                "assignableScopes": [
-                  "[resourceGroup().id]"
-                ],
-                "permissions": [
-                  {
-                    "actions": [
-                      "Microsoft.App/jobs/start/action"
-                    ],
-                    "notActions": []
-                  }
-                ]
-              }
-            },
-            {
-              "type": "Microsoft.Authorization/roleAssignments",
-              "apiVersion": "2022-04-01",
-              "scope": "[resourceId('Microsoft.App/jobs', variables('jobName'))]",
-              "name": "[guid(resourceId('Microsoft.App/jobs', variables('jobName')), parameters('triggerPrincipalId'), resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'yadt-update-trigger-role')))]",
-              "properties": {
-                "roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'yadt-update-trigger-role'))]",
-                "principalId": "[parameters('triggerPrincipalId')]",
-                "principalType": "ServicePrincipal"
-              },
-              "dependsOn": [
-                "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'yadt-update-trigger-role'))]",
-                "[resourceId('Microsoft.App/jobs', variables('jobName'))]"
-              ]
             }
           ],
           "outputs": {
@@ -2186,7 +2122,6 @@
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'apps')]",
         "[resourceId('Microsoft.Resources/deployments', 'environment')]",
-        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-update-trigger-id', variables('namePrefixLower')))]",
         "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-updater-id', variables('namePrefixLower')))]"
       ]
     }
