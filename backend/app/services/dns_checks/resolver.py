@@ -69,9 +69,10 @@ async def resolve_txt_strict(name: str) -> list[str]:
         answer = await resolver.resolve(name, "TXT")
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return []
-    except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+    except dns.exception.DNSException as exc:
         raise DnsLookupError(f"TXT lookup for {name} failed: {exc}") from exc
-    return [b"".join(rdata.strings).decode("utf-8", errors="replace") for rdata in answer]
+    # NUL can't be stored in Postgres text.
+    return [b"".join(rdata.strings).decode("utf-8", errors="replace").replace("\x00", "") for rdata in answer]
 
 
 async def resolve_mx(name: str) -> list[tuple[int, str]]:
@@ -82,7 +83,7 @@ async def resolve_mx(name: str) -> list[tuple[int, str]]:
         answer = await resolver.resolve(name, "MX")
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return []
-    except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+    except dns.exception.DNSException as exc:
         raise DnsLookupError(f"MX lookup for {name} failed: {exc}") from exc
     records = sorted((rdata.preference, str(rdata.exchange).rstrip(".")) for rdata in answer)
     return records
@@ -95,7 +96,7 @@ async def resolve_cname(name: str) -> str | None:
         answer = await resolver.resolve(name, "CNAME")
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return None
-    except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+    except dns.exception.DNSException as exc:
         raise DnsLookupError(f"CNAME lookup for {name} failed: {exc}") from exc
     return str(answer[0].target).rstrip(".")
 
@@ -114,7 +115,7 @@ async def resolve_tlsa(name: str) -> tuple[list[tuple[int, int, int, str]], bool
         answer = await resolver.resolve(name, "TLSA")
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return [], False
-    except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+    except dns.exception.DNSException as exc:
         raise DnsLookupError(f"TLSA lookup for {name} failed: {exc}") from exc
     dnssec_validated = bool(answer.response.flags & dns.flags.AD)
     records = [(rdata.usage, rdata.selector, rdata.mtype, rdata.cert.hex()) for rdata in answer]
@@ -131,9 +132,13 @@ async def resolve_ptr(ip: str) -> str | None:
         answer = await resolver.resolve(rev_name, "PTR")
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return None
-    except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+    except dns.exception.DNSException as exc:
         raise DnsLookupError(f"PTR lookup for {ip} failed: {exc}") from exc
-    return str(answer[0].target).rstrip(".")
+    hostname = answer[0].target.to_text(omit_final_dot=True)
+    # Escaped characters (\. or \DDD) aren't a usable hostname.
+    if "\\" in hostname or len(hostname) > 253:
+        return None
+    return hostname
 
 
 async def resolve_address(name: str) -> list[str]:
@@ -148,7 +153,7 @@ async def resolve_address(name: str) -> list[str]:
             saw_any_answer = True
         except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
             continue
-        except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+        except dns.exception.DNSException as exc:
             if not saw_any_answer and rdtype == "AAAA":
                 # Only escalate if we got nothing useful at all — a lone
                 # AAAA timeout after a successful A lookup isn't fatal.

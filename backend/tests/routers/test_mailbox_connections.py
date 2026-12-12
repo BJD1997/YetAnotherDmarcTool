@@ -1,11 +1,22 @@
 from app.models.enums import UserRole
 
+from app.models.domain import Domain
+from app.models.enums import DomainVerificationStatus
 from tests.conftest import login_as, seed_org_and_user
+
+
+async def _seed(owner_factory, **kwargs):
+    """An organization with example.com verified: the report mailbox has to be on it."""
+    org, user = await seed_org_and_user(owner_factory, **kwargs)
+    async with owner_factory() as db:
+        db.add(Domain(organization_id=org.id, name="example.com", verification_status=DomainVerificationStatus.verified))
+        await db.commit()
+    return org, user
 
 
 async def test_get_mailbox_connection_not_found(api):
     client, owner_factory = api
-    _org, user = await seed_org_and_user(owner_factory)
+    _org, user = await _seed(owner_factory)
     await login_as(client, owner_factory, user)
 
     response = await client.get("/api/mailbox-connection")
@@ -15,7 +26,7 @@ async def test_get_mailbox_connection_not_found(api):
 
 async def test_set_mailbox_connection_requires_entra_tenant(api):
     client, owner_factory = api
-    _org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin, entra=False)
+    _org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=False)
     await login_as(client, owner_factory, user)
 
     response = await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@example.com"})
@@ -25,7 +36,7 @@ async def test_set_mailbox_connection_requires_entra_tenant(api):
 
 async def test_set_mailbox_connection(api):
     client, owner_factory = api
-    _org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin, entra=True)
+    _org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
     await login_as(client, owner_factory, user)
 
     response = await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@example.com"})
@@ -38,7 +49,7 @@ async def test_set_mailbox_connection(api):
 
 async def test_get_mailbox_connection_after_set(api):
     client, owner_factory = api
-    _org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin, entra=True)
+    _org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
     await login_as(client, owner_factory, user)
     await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@example.com"})
 
@@ -50,7 +61,7 @@ async def test_get_mailbox_connection_after_set(api):
 
 async def test_mailbox_job_runs_empty(api):
     client, owner_factory = api
-    _org, user = await seed_org_and_user(owner_factory)
+    _org, user = await _seed(owner_factory)
     await login_as(client, owner_factory, user)
 
     response = await client.get("/api/mailbox-connection/job-runs")
@@ -73,7 +84,7 @@ async def test_connect_and_resync_hand_the_sync_to_the_worker(api, monkeypatch):
 
     monkeypatch.setattr(mailbox_poll_job, "poll_org_mailbox", _must_not_run_in_api)
     client, owner_factory = api
-    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin, entra=True)
+    org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
     await login_as(client, owner_factory, user)
 
     async def queued() -> list[tuple]:
@@ -95,3 +106,60 @@ async def test_connect_and_resync_hand_the_sync_to_the_worker(api, monkeypatch):
     async with owner_factory() as db:
         await db.execute(text("DELETE FROM background_jobs WHERE dedupe_key = :k"), {"k": f"mailbox_poll:{org.id}"})
         await db.commit()
+
+
+async def test_a_microsoft_mailbox_keeps_its_tenant_when_sign_in_moves(api):
+    from sqlalchemy import select, text
+
+    from app.models.mailbox_connection import MailboxConnection
+    from app.models.organization import Organization
+
+    client, owner_factory = api
+    org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
+    await login_as(client, owner_factory, user)
+    assert (await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@example.com"})).status_code == 200
+    tenant = org.entra_tenant_id
+
+    # The organization switches its sign-in away from Microsoft.
+    async with owner_factory() as db:
+        o = await db.get(Organization, org.id)
+        o.entra_tenant_id = None
+        await db.execute(text("DELETE FROM background_jobs WHERE dedupe_key = :k"), {"k": f"mailbox_poll:{org.id}"})
+        await db.commit()
+
+    assert (await client.post("/api/mailbox-connection/resync")).status_code == 202
+    # Changing the address keeps the mailbox's tenant too.
+    assert (await client.put("/api/mailbox-connection", json={"mailbox_address": "dmarc@example.com"})).status_code == 200
+    async with owner_factory() as db:
+        connection = (await db.execute(select(MailboxConnection).where(MailboxConnection.organization_id == org.id))).scalar_one()
+        assert connection.ms_tenant_id == tenant
+
+
+async def test_a_microsoft_mailbox_must_be_on_a_verified_domain(api):
+    client, owner_factory = api
+    _org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
+    await login_as(client, owner_factory, user)
+
+    other = await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@other-org.example"})
+    injected = await client.put("/api/mailbox-connection", json={"mailbox_address": "ceo/messages?x=@example.com"})
+
+    assert other.status_code == 400
+    assert injected.status_code == 422
+
+
+async def test_the_sign_in_tenant_is_refused_when_another_org_reads_a_mailbox_in_it(api):
+    from app.models.enums import ConsentStatus
+    from app.models.mailbox_connection import MailboxConnection
+
+    client, owner_factory = api
+    org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
+    other, _ = await seed_org_and_user(owner_factory)
+    async with owner_factory() as db:
+        db.add(MailboxConnection(organization_id=other.id, mailbox_address="dmarc@other.example",
+                                 ms_tenant_id=org.entra_tenant_id, consent_status=ConsentStatus.granted))
+        await db.commit()
+    await login_as(client, owner_factory, user)
+
+    response = await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@example.com"})
+
+    assert response.status_code == 409

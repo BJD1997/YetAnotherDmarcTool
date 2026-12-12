@@ -6,6 +6,7 @@ so the two can't drift apart. Caller owns the transaction boundary (flush
 happens here so a batch of these can share one commit; nothing here calls
 commit itself)."""
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ from app.repositories.selectors import list_selectors_for_domain
 from app.services.dns_checks import starttls_tls_rpt
 from app.services.dns_checks.registry import run_all
 from app.services.jobs.advisory_lock import try_advisory_lock
+from app.services.report_destination import report_destination
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,8 @@ logger = logging.getLogger(__name__)
 # own MX hosts — polling every few minutes would mean repeatedly connecting
 # to a customer's mail servers for no reason.
 DNS_CHECK_STALE_AFTER = timedelta(hours=6)
+# One domain can't hold up the sweep for the others.
+DOMAIN_CHECK_TIMEOUT = 180
 # How often the sweep itself wakes up to look for due domains — deliberately
 # more frequent than the staleness window so a newly-verified domain (which
 # has no prior check at all, so is always "due") gets its first check
@@ -44,36 +48,36 @@ DNS_CHECK_STALE_AFTER = timedelta(hours=6)
 DNS_CHECK_SWEEP_TICK_SECONDS = 900
 
 
+def _clean(value):
+    """DNS answers can carry NUL, which Postgres text and jsonb refuse."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
+
+
 async def run_and_persist_checks(db: AsyncSession, domain: Domain, org: Organization) -> list[DnsCheckResult]:
     selectors = await list_selectors_for_domain(db, domain.id)
     selector_id_by_name = {s.selector: s.id for s in selectors}
 
-    parent_domain_name = None
-    if domain.parent_domain_id is not None:
-        parent = await db.get(Domain, domain.parent_domain_id)
-        if parent is not None:
-            parent_domain_name = parent.name
-
-    # Same resolution as the DMARC/TLS-RPT policy builders' own
-    # org_mailbox_address (app/routers/dns_checks.py) — a domain's own
-    # hosted address takes priority over the org's shared connected
-    # mailbox. Passed through to tls_rpt_check.check() so the scored check
-    # can flag a rua= that doesn't include it, not just the builder.
+    # One rule for every place that needs it: see app/services/report_destination.py.
     connection = await get_org_mailbox_connection(db, domain.organization_id)
-    mailbox_address = domain.hosted_report_address or (connection.mailbox_address if connection is not None else None)
+    destination = report_destination(domain, connection)
 
     findings_by_type = await run_all(
         domain.name,
         [s.selector for s in selectors],
         domain.mail_profile,
         org.spf_all_qualifier_mode,
-        parent_domain_name,
-        mailbox_address,
+        destination,
     )
     # TLS-RPT mode needs the domain's reports, so it runs here rather than
     # in run_all (which has no DB session).
     if settings.effective_starttls_mode == "tls_rpt":
-        findings_by_type[CheckType.starttls] = await starttls_tls_rpt.check(db, domain.id, domain.name, mailbox_address)
+        findings_by_type[CheckType.starttls] = await starttls_tls_rpt.check(db, domain.id, domain.name, destination)
 
     now = datetime.now(timezone.utc)
     rows = [
@@ -82,10 +86,10 @@ async def run_and_persist_checks(db: AsyncSession, domain: Domain, org: Organiza
             domain_id=domain.id,
             check_type=check_type,
             dkim_selector_id=selector_id_by_name.get(finding.subject) if check_type == CheckType.dkim else None,
-            subject=finding.subject,
+            subject=_clean(finding.subject)[:255] if finding.subject else finding.subject,
             status=CheckStatus(finding.status),
-            summary=finding.summary,
-            details=finding.details,
+            summary=_clean(finding.summary),
+            details=_clean(finding.details),
             rule_version=finding.rule_version,
             checked_at=now,
         )
@@ -151,11 +155,15 @@ async def _sweep_due_domains() -> None:
                 if org is None:
                     continue
                 try:
-                    await run_and_persist_checks(db, domain, org)
+                    async with asyncio.timeout(DOMAIN_CHECK_TIMEOUT):
+                        await run_and_persist_checks(db, domain, org)
+                    await db.commit()
                     checked_count += 1
                 except Exception:
                     logger.exception("dns check sweep failed for domain %s", domain_id)
+                    await db.rollback()
                     failed_count += 1
+                await set_platform_admin_context(db, is_admin=True)
 
             if checked_count:
                 logger.info("dns check sweep: checked %d domain(s)", checked_count)

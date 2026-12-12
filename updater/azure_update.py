@@ -1,7 +1,9 @@
 """In-app updates on Azure Container Apps — the counterpart of server.py for
-deployments without a Docker socket. Runs as a manually triggered Container
-Apps job (`<prefix>-updater`, see deploy/azure/modules/updater.bicep): the
-api can only *start* this job (passing TARGET_VERSION); the job's own
+deployments without a Docker socket. Runs as a scheduled Container Apps job
+(`<prefix>-updater`, every UPDATE_CHECK_MINUTES, see deploy/azure/modules/updater.bicep).
+The api has no Azure permissions for it: it only records the request, which
+the job reads from GET /api/update-request. Each request runs once; the job
+keeps the last one it handled in its own LAST_REQUEST_ID setting. The job's
 managed identity, limited by a custom role to this resource group's
 container apps and jobs, does the actual update through Azure Resource
 Manager:
@@ -9,7 +11,8 @@ Manager:
 1. refuse anything but a newer release tag (server.check_requested_version);
 2. move the migrate job to the new image and run it, waiting for success;
 3. move the worker, then the api, to the new image (resolver sidecar too);
-4. move this updater job to the new image, so the next update runs it.
+4. move this updater job to the new image, so the next update runs it (and
+   switch it to the schedule if it was still started by the api).
 
 Stdlib only, like server.py: this identity can change what runs in the
 resource group, so every dependency is attack surface.
@@ -27,6 +30,13 @@ from server import _parse_version, check_requested_version
 ARM = "https://management.azure.com"
 API_VERSION = "2024-03-01"
 POLL_SECONDS = 10
+DEFAULT_CHECK_MINUTES = 15
+
+
+def schedule(minutes: int) -> dict:
+    # */60 isn't valid cron: hourly is minute 0.
+    cron = "0 * * * *" if minutes == 60 else f"*/{minutes} * * * *"
+    return {"cronExpression": cron, "parallelism": 1, "replicaCompletionCount": 1}
 MIGRATE_TIMEOUT_SECONDS = 30 * 60
 PROVISION_TIMEOUT_SECONDS = 15 * 60
 
@@ -98,6 +108,27 @@ class Arm:
         _http("PATCH", self._url(path), headers=self.headers, body={"properties": {"template": template}})
         self._wait_provisioned(path)
 
+    def set_env(self, path: str, name: str, value: str) -> None:
+        """Sets one env var on every container of a job or app."""
+        template = self.get(path)["properties"]["template"]
+        template.pop("revisionSuffix", None)
+        for container in template.get("containers") or []:
+            env = [e for e in container.get("env") or [] if e.get("name") != name]
+            container["env"] = [*env, {"name": name, "value": value}]
+        _http("PATCH", self._url(path), headers=self.headers, body={"properties": {"template": template}})
+        self._wait_provisioned(path)
+
+    def ensure_schedule(self, path: str, minutes: int = DEFAULT_CHECK_MINUTES) -> None:
+        """Jobs deployed before v0.3.0-beta29 were started by the api."""
+        configuration = self.get(path)["properties"]["configuration"]
+        if configuration.get("triggerType") == "Schedule":
+            return
+        configuration["triggerType"] = "Schedule"
+        configuration.pop("manualTriggerConfig", None)
+        configuration["scheduleTriggerConfig"] = schedule(minutes)
+        _http("PATCH", self._url(path), headers=self.headers, body={"properties": {"configuration": configuration}})
+        self._wait_provisioned(path)
+
     def _wait_provisioned(self, path: str) -> None:
         deadline = time.monotonic() + PROVISION_TIMEOUT_SECONDS
         while True:
@@ -133,13 +164,13 @@ def running_version(health_url: str) -> str | None:
         return None
 
 
-def requested_update(request_url: str) -> tuple[str, bool]:
-    """(version, rehearsal) as the admin requested it; ("", False) if none."""
+def requested_update(request_url: str) -> tuple[str, str, bool]:
+    """(request id, version, rehearsal) as the admin requested it; ("", "", False) if none."""
     try:
         body = _http("GET", request_url)[1]
     except (UpdateError, OSError, ValueError):
-        return "", False
-    return body.get("version") or "", bool(body.get("rehearsal"))
+        return "", "", False
+    return body.get("id") or "", body.get("version") or "", bool(body.get("rehearsal"))
 
 
 def check_rehearsal(requested: str, running: str | None) -> str | None:
@@ -154,17 +185,29 @@ def check_rehearsal(requested: str, running: str | None) -> str | None:
 
 
 def update(env: dict, arm: Arm | None = None) -> None:
+    request_id = ""
     if env.get("TARGET_VERSION"):
+        # Started by hand in the portal, with this env override.
         version, rehearsal = env["TARGET_VERSION"], env.get("REHEARSAL") == "1"
     else:
-        version, rehearsal = requested_update(env["UPDATE_REQUEST_URL"])
+        request_id, version, rehearsal = requested_update(env["UPDATE_REQUEST_URL"])
+        if not request_id or request_id == env.get("LAST_REQUEST_ID"):
+            log("no new update request")
+            return
     running = running_version(env["APP_HEALTH_URL"])
+    if request_id and not rehearsal and version == running:
+        # Already done; LAST_REQUEST_ID is lost when the template is redeployed.
+        log(f"already running {version}")
+        return
     refusal = check_rehearsal(version, running) if rehearsal else check_requested_version(version, running)
-    if refusal is not None:
-        raise UpdateError(f"refusing {'test ' if rehearsal else ''}update: {refusal}")
 
     repos = [r for r in env["IMAGE_REPOS"].split(",") if r]
     arm = arm or Arm(managed_identity_token(env["AZURE_CLIENT_ID"]), env["SUBSCRIPTION_ID"], env["RESOURCE_GROUP"])
+    if request_id:
+        # Handled once, also when it fails: no new attempt on every check.
+        arm.set_env(f"jobs/{env['UPDATER_JOB']}", "LAST_REQUEST_ID", request_id)
+    if refusal is not None:
+        raise UpdateError(f"refusing {'test ' if rehearsal else ''}update: {refusal}")
 
     log(f"test update: every step on the running {version}, nothing changes" if rehearsal else f"updating to {version}")
     log("1/4 database migrations")
@@ -176,6 +219,9 @@ def update(env: dict, arm: Arm | None = None) -> None:
     arm.retag(f"containerApps/{env['API_APP']}", repos, version)
     log("4/4 updater")
     arm.retag(f"jobs/{env['UPDATER_JOB']}", repos, version)
+    arm.ensure_schedule(
+        f"jobs/{env['UPDATER_JOB']}", int(env.get("UPDATE_CHECK_MINUTES") or DEFAULT_CHECK_MINUTES)
+    )
     log(f"test update on {version} completed — all steps and permissions work" if rehearsal else f"update to {version} completed")
 
 

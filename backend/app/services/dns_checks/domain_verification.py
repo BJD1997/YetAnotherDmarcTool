@@ -77,8 +77,13 @@ async def _verify_pending_domains() -> None:
         pending = await list_pending_domains(db)
         verified_count = 0
         for domain in pending:
-            if await apply_domain_verification(db, domain):
-                verified_count += 1
+            domain_id = domain.id
+            try:
+                async with db.begin_nested():
+                    if await apply_domain_verification(db, domain):
+                        verified_count += 1
+            except Exception:
+                logger.exception("domain verification sweep failed for domain %s", domain_id)
         if verified_count:
             await db.commit()
             logger.info("domain verification sweep: verified %d domain(s)", verified_count)

@@ -43,13 +43,46 @@ class UnparseableReportError(Exception):
     ParserError) so callers only need to catch one type."""
 
 
+# Caps on what one report may contain. Real reports stay far below these.
+MAX_RECORDS_PER_REPORT = 20_000
+MAX_TLS_POLICIES_PER_REPORT = 1_000
+
+
 def parse_report_email(raw_mime: bytes) -> ParsedReport:
     try:
         result = parsedmarc.parse_report_email(raw_mime, offline=_OFFLINE)
-    except parsedmarc.ParserError as exc:
-        # Common base for InvalidAggregateReport/InvalidForensicReport/
-        # InvalidSMTPTLSReport/InvalidDMARCReport — covers "not a report at
-        # all" as well as "malformed report", which is fine: either way the
-        # caller just logs it and moves on to the next message.
-        raise UnparseableReportError(str(exc)) from exc
+    except Exception as exc:
+        raise UnparseableReportError(f"{type(exc).__name__}: {exc}"[:500]) from exc
+    _check_limits(result)
     return result  # {"report_type": ..., "report": {...}}
+
+
+def valid_domain_name(name: object) -> bool:
+    """Fits DNS limits: at most 253 characters, labels of 1-63 characters."""
+    if not isinstance(name, str):
+        return False
+    name = name.strip().rstrip(".")
+    if not name or len(name) > 253:
+        return False
+    return all(0 < len(label) <= 63 for label in name.split("."))
+
+
+def _check_limits(result: dict) -> None:
+    report_type, report = result.get("report_type"), result.get("report") or {}
+    if report_type == "aggregate":
+        records = report.get("records") or []
+        if len(records) > MAX_RECORDS_PER_REPORT:
+            raise UnparseableReportError(f"{len(records)} records, the limit is {MAX_RECORDS_PER_REPORT}")
+        domains = [(report.get("policy_published") or {}).get("domain")]
+        domains += [(r.get("identifiers") or {}).get("header_from") for r in records]
+    elif report_type == "smtp_tls":
+        policies = report.get("policies") or []
+        if len(policies) > MAX_TLS_POLICIES_PER_REPORT:
+            raise UnparseableReportError(f"{len(policies)} policies, the limit is {MAX_TLS_POLICIES_PER_REPORT}")
+        domains = [p.get("policy_domain") for p in policies]
+    else:
+        reported = report.get("reported_domain")
+        domains = [reported] if reported else []
+    bad = next((d for d in domains if not valid_domain_name(d)), None)
+    if bad is not None or any(d is None for d in domains):
+        raise UnparseableReportError(f"invalid domain name {str(bad)[:80]!r}")

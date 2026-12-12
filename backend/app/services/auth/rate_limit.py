@@ -43,17 +43,24 @@ class _InMemoryWindow:
         self.window_seconds = window_seconds
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = Lock()
+        self._last_sweep = time.monotonic()
+
+    def _sweep(self, cutoff: float) -> None:
+        """Drops keys with no hit inside the window, so memory doesn't grow
+        with every client ever seen."""
+        for key in [k for k, hits in self._hits.items() if not hits or hits[-1] <= cutoff]:
+            del self._hits[key]
 
     def check(self, key: str) -> tuple[bool, int]:
         now = time.monotonic()
         with self._lock:
             cutoff = now - self.window_seconds
+            if now - self._last_sweep > self.window_seconds:
+                self._sweep(cutoff)
+                self._last_sweep = now
             bucket = self._hits[key]
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
-            if not bucket:
-                del self._hits[key]
-                bucket = self._hits[key]
             if len(bucket) >= self.max_events:
                 retry_after = int(self.window_seconds - (now - bucket[0])) + 1
                 return False, max(retry_after, 1)
@@ -140,8 +147,52 @@ async def prune_rate_limit_hits(max_age_seconds: int = 86400) -> None:
 # platform-admin password endpoints; otp_limiter by both verify-otp endpoints.
 login_limiter = RateLimiter("login", max_events=10, window_seconds=300)
 otp_limiter = RateLimiter("otp", max_events=10, window_seconds=300)
+# The login page's lookups (company email → provider, direct links): no
+# password involved, and a whole office may share one IP, so roomier than
+# login_limiter — still far too few to guess random links or probe many
+# domains.
+sign_in_lookup_limiter = RateLimiter("sign-in-lookup", max_events=60, window_seconds=300)
 # Per ACCOUNT, not per IP: someone who already has the password can spread
 # code guesses over many IPs, which otp_limiter alone doesn't stop. 10
 # guesses per 15 minutes puts a 6-digit code out of reach for centuries
 # while leaving a real user plenty of room for typos.
 otp_account_limiter = RateLimiter("otp-account", max_events=10, window_seconds=900)
+# And per day, so guessing doesn't just continue at 10 per 15 minutes.
+otp_account_daily_limiter = RateLimiter("otp-account-day", max_events=50, window_seconds=86400)
+# Password guesses per account, on top of per IP: spreading guesses over many
+# addresses doesn't help.
+password_account_limiter = RateLimiter("password-account", max_events=10, window_seconds=900)
+
+
+
+async def check_account_otp(key: str) -> tuple[bool, int]:
+    allowed, retry_after = await otp_account_limiter.check(key)
+    if allowed:
+        allowed, retry_after = await otp_account_daily_limiter.check(key)
+    return allowed, retry_after
+
+
+async def enforce(limiter: RateLimiter, key: str, message: str = "too many attempts — please wait and try again") -> None:
+    allowed, retry_after = await limiter.check(key)
+    if not allowed:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            message,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+async def enforce_password_account(email: str) -> None:
+    """429 after too many password attempts for one email address, whether
+    or not an account exists for it."""
+    await enforce(password_account_limiter, email.strip().lower())
+
+# Calls that reach Cloudflare with the operator's token, per organization.
+hosted_address_limiter = RateLimiter("hosted-address", max_events=60, window_seconds=3600)
+# Live DNS walks from the SPF builder, per user.
+spf_evaluate_limiter = RateLimiter("spf-evaluate", max_events=60, window_seconds=300)
+
+ALL_LIMITERS = (
+    login_limiter, otp_limiter, sign_in_lookup_limiter, otp_account_limiter, otp_account_daily_limiter,
+    password_account_limiter, hosted_address_limiter, spf_evaluate_limiter,
+)

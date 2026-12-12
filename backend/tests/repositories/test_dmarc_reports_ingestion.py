@@ -2,6 +2,8 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
+
 from app.models.dmarc_aggregate import DmarcAggregateRecord, DmarcAggregateReport
 from app.models.dmarc_forensic import DmarcForensicReport
 from app.models.domain import Domain
@@ -15,6 +17,7 @@ from app.repositories.dmarc_reports import (
     list_unmatched_aggregate_reports,
     list_unmatched_forensic_reports_for_org,
     list_unmatched_tls_rpt_reports_for_org,
+    delete_unverified_reports_older_than,
     purge_forensic_raw_messages_older_than,
     update_record_domain_id_for_header_from,
 )
@@ -195,3 +198,28 @@ async def test_purge_forensic_raw_messages_older_than(api):
         purged = await purge_forensic_raw_messages_older_than(db, now - timedelta(days=30))
         await db.commit()
     assert purged == 1
+
+
+async def test_old_left_out_reports_are_deleted(api):
+    _client, owner_factory = api
+    org, _user = await seed_org_and_user(owner_factory)
+    old = datetime.now(timezone.utc) - timedelta(days=100)
+
+    async with owner_factory() as db:
+        for verified, received in ((False, old), (True, old), (None, old), (False, datetime.now(timezone.utc))):
+            report = _agg_report(org.id)
+            report.sender_verified, report.received_at = verified, received
+            db.add(report)
+        await db.commit()
+
+    async with owner_factory() as db:
+        deleted = await delete_unverified_reports_older_than(db, datetime.now(timezone.utc) - timedelta(days=90))
+        await db.commit()
+    assert deleted == 1
+    async with owner_factory() as db:
+        left = (
+            await db.execute(
+                select(DmarcAggregateReport.sender_verified).execution_options(include_unverified_reports=True)
+            )
+        ).scalars().all()
+    assert sorted(left, key=str) == sorted([True, None, False], key=str)

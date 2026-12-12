@@ -59,6 +59,12 @@ param entraSsoClientId string = ''
 param entraSsoClientSecret string = ''
 #disable-next-line no-hardcoded-env-urls
 param entraSsoAuthority string = 'https://login.microsoftonline.com/organizations'
+// --- optional Google sign-in (one Google OAuth client for the server) ---
+param googleSsoClientId string = ''
+@secure()
+param googleSsoClientSecret string = ''
+@description('Allow organizations\' own OIDC sign-in providers on private addresses. Only when every organization is trusted.')
+param oidcAllowPrivateIssuers bool = false
 param entraMailClientId string = ''
 @secure()
 param entraMailClientSecret string = ''
@@ -70,6 +76,34 @@ param entraMailClientSecret string = ''
 // above (with Mail Access consent in this tenant). Both or neither.
 param hostedReportsTenantId string = ''
 param hostedReportsMailboxAddress string = ''
+@description('How the hosted mailbox is read: microsoft (the tenant above), imap or google.')
+@allowed([
+  'microsoft'
+  'imap'
+  'google'
+])
+param hostedReportsSource string = 'microsoft'
+param hostedReportsImapHost string = ''
+param hostedReportsImapPort string = '993'
+@allowed([
+  'ssl'
+  'starttls'
+])
+param hostedReportsImapSecurity string = 'ssl'
+param hostedReportsImapUsername string = ''
+@secure()
+param hostedReportsImapPassword string = ''
+param hostedReportsImapFolder string = 'INBOX'
+param hostedReportsImapProcessedFolder string = 'DMARC processed'
+@description('The hosted IMAP server\'s Authentication-Results ID; nothing is read until it is set.')
+param hostedReportsImapAuthservId string = ''
+
+// --- optional Google Workspace report mailboxes ---
+// A service account with domain-wide delegation (scope gmail.modify): its
+// JSON key. Used for organizations' Google mailboxes and, with
+// hostedReportsSource=google, the hosted mailbox.
+@secure()
+param googleMailServiceAccountJson string = ''
 
 // --- optional Cloudflare (needs the hosted reporting mailbox) ---
 // Creates the DMARC authorization record each domain using a hosted address
@@ -81,6 +115,9 @@ param cloudflareZoneId string = ''
 // --- "Run test update" in the admin console (rehearses an in-app update on the running version) ---
 @description('Show "Run test update" under admin console → Updates. Off by default; turn on to check the updater after a redeploy or a permission change.')
 param enableTestUpdate bool = false
+@description('How often, in minutes, the updater job looks for an update request from the admin console.')
+@allowed([5, 15, 30, 60])
+param updateCheckMinutes int = 15
 
 // --- STARTTLS check ---
 @description('Where the STARTTLS result comes from. tls_rpt (default): the TLS-RPT reports senders send. probe: connect to each MX on port 25, which Azure blocks for all but Enterprise Agreement subscriptions. off: no STARTTLS check.')
@@ -188,8 +225,13 @@ var imageRepos = 'ghcr.io/bjd1997/yetanotherdmarctool,ghcr.io/bjd1997/yetanother
 
 var deployBootstrapSecret = !empty(platformAdminBootstrapPassword)
 var deployEntraSsoSecret = !empty(entraSsoClientId) && !empty(entraSsoClientSecret)
+var deployGoogleSsoSecret = !empty(googleSsoClientId) && !empty(googleSsoClientSecret)
 var deployEntraMailSecret = !empty(entraMailClientId) && !empty(entraMailClientSecret)
-var deployHostedReports = !empty(hostedReportsTenantId) && !empty(hostedReportsMailboxAddress)
+var deployGoogleMailSecret = !empty(googleMailServiceAccountJson)
+var deployHostedReports = !empty(hostedReportsMailboxAddress) && (hostedReportsSource == 'imap'
+  ? (!empty(hostedReportsImapHost) && !empty(hostedReportsImapUsername) && !empty(hostedReportsImapPassword))
+  : hostedReportsSource == 'google' ? deployGoogleMailSecret : !empty(hostedReportsTenantId))
+var deployHostedImapSecret = deployHostedReports && hostedReportsSource == 'imap'
 var deployCloudflareSecret = deployHostedReports && !empty(cloudflareApiToken) && !empty(cloudflareZoneId)
 
 var contributorRoleId = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
@@ -240,6 +282,9 @@ module keyvault 'modules/keyvault.bicep' = {
     entraMailClientSecret: entraMailClientSecret
     cloudflareApiToken: deployCloudflareSecret ? cloudflareApiToken : ''
     entraSsoClientSecret: entraSsoClientSecret
+    googleSsoClientSecret: deployGoogleSsoSecret ? googleSsoClientSecret : ''
+    googleMailServiceAccountJson: googleMailServiceAccountJson
+    hostedReportsImapPassword: deployHostedImapSecret ? hostedReportsImapPassword : ''
   }
 }
 
@@ -258,17 +303,10 @@ module environment 'modules/environment.bicep' = {
   }
 }
 
-// In-app updates (modules/updater.bicep): the api's identity for starting
-// the updater job (and nothing else), and the updater job's own identity.
+// In-app updates (modules/updater.bicep): the updater job's own identity.
 // Created here, at the start of the deployment and with no dependencies, so
-// they've become visible to Container Apps by the time the apps and the job
-// that use them are created (a just-created identity fails with
-// IdentityDoesNotExist).
-resource triggerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
-  name: '${namePrefixLower}-update-trigger-id'
-  location: location
-}
-
+// it has become visible to Container Apps by the time the job that uses it
+// is created (a just-created identity fails with IdentityDoesNotExist).
 resource updaterIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${namePrefixLower}-updater-id'
   location: location
@@ -354,8 +392,6 @@ module apps 'modules/apps.bicep' = {
     vaultUri: keyvault.outputs.vaultUri
     appImage: appImage
     resolverImage: resolverImage
-    triggerIdentityId: triggerIdentity.id
-    triggerClientId: triggerIdentity.properties.clientId
     publicBaseUrlOverride: publicBaseUrlOverride
     acaSubnetPrefix: tier.acaSubnetPrefix
     apiMinReplicas: tier.apiMinReplicas
@@ -365,13 +401,27 @@ module apps 'modules/apps.bicep' = {
     entraSsoClientId: entraSsoClientId
     entraSsoAuthority: entraSsoAuthority
     deployEntraSsoSecret: deployEntraSsoSecret
+    googleSsoClientId: googleSsoClientId
+    deployGoogleSsoSecret: deployGoogleSsoSecret
+    oidcAllowPrivateIssuers: oidcAllowPrivateIssuers
     entraMailClientId: entraMailClientId
     deployEntraMailSecret: deployEntraMailSecret
     hostedReportsTenantId: deployHostedReports ? hostedReportsTenantId : ''
     hostedReportsMailboxAddress: deployHostedReports ? hostedReportsMailboxAddress : ''
+    hostedReportsSource: hostedReportsSource
+    hostedReportsImapHost: hostedReportsImapHost
+    hostedReportsImapPort: hostedReportsImapPort
+    hostedReportsImapSecurity: hostedReportsImapSecurity
+    hostedReportsImapUsername: hostedReportsImapUsername
+    hostedReportsImapFolder: hostedReportsImapFolder
+    hostedReportsImapProcessedFolder: hostedReportsImapProcessedFolder
+    hostedReportsImapAuthservId: hostedReportsImapAuthservId
+    deployHostedImapSecret: deployHostedImapSecret
+    deployGoogleMailSecret: deployGoogleMailSecret
     cloudflareZoneId: deployCloudflareSecret ? cloudflareZoneId : ''
     deployCloudflareSecret: deployCloudflareSecret
     enableTestUpdate: enableTestUpdate
+    updateCheckMinutes: updateCheckMinutes
     starttlsCheckMode: enableStarttlsCheck ? 'probe' : starttlsCheckMode
   }
   // Apps must not start until the schema + dmarc_app role exist.
@@ -389,8 +439,8 @@ module updater 'modules/updater.bicep' = {
     updaterImage: updaterImage
     imageRepos: imageRepos
     apiUrl: apps.outputs.apiUrl
-    triggerPrincipalId: triggerIdentity.properties.principalId
     updaterIdentityName: updaterIdentity.name
+    updateCheckMinutes: updateCheckMinutes
   }
 }
 

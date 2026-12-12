@@ -37,8 +37,8 @@ async def test_status_says_how_this_deployment_updates(api, monkeypatch):
     monkeypatch.setattr(settings, "deployment_platform", "azure-container-apps")
     monkeypatch.setattr(settings, "azure_resource_group", "rg-yadt")
     body = (await client.get("/api/admin/updates")).json()
-    assert (body["self_update_available"], body["deployment_platform"], body["azure_resource_group"]) == (
-        False, "azure-container-apps", "rg-yadt",
+    assert (body["self_update_available"], body["deployment_platform"], body["azure_resource_group"], body["update_check_minutes"]) == (
+        False, "azure-container-apps", "rg-yadt", 15,
     )
 
     monkeypatch.setattr(settings, "updater_url", "http://updater:9999")
@@ -54,9 +54,10 @@ async def test_triggering_records_the_requested_version_for_the_updater(api, mon
         state = await update_check.get_or_create_state(db)
         state.requested_version = None
         state.requested_rehearsal = False
+        state.request_id = None
         state.latest_version = "v0.1.5-rc2"
         await db.commit()
-    assert (await client.get("/api/update-request")).json() == {"version": None, "rehearsal": False}
+    assert (await client.get("/api/update-request")).json() == {"id": None, "version": None, "rehearsal": False}
 
     monkeypatch.setattr(settings, "app_version", "v0.1.5-rc1")
     triggered = []
@@ -70,7 +71,14 @@ async def test_triggering_records_the_requested_version_for_the_updater(api, mon
     assert triggered == ["v0.1.5-rc2"]
     # Readable without a session — the Azure updater job has none.
     client.cookies.clear()
-    assert (await client.get("/api/update-request")).json() == {"version": "v0.1.5-rc2", "rehearsal": False}
+    first = (await client.get("/api/update-request")).json()
+    assert (first["version"], first["rehearsal"]) == ("v0.1.5-rc2", False)
+    assert first["id"]
+
+    # Each click is a new request for the updater job.
+    await login_as_platform_admin(client, owner_factory)
+    assert (await client.post("/api/admin/updates/trigger")).status_code == 202
+    assert (await client.get("/api/update-request")).json()["id"] != first["id"]
 
 
 async def test_test_update_rehearses_the_running_version_on_azure(api, monkeypatch):
@@ -90,7 +98,6 @@ async def test_test_update_rehearses_the_running_version_on_azure(api, monkeypat
     assert (await client.get("/api/admin/updates")).json()["rehearsal_available"] is False
 
     monkeypatch.setattr(settings, "azure_updater_job_id", "/subscriptions/s/resourceGroups/rg/providers/Microsoft.App/jobs/yadt-updater")
-    monkeypatch.setattr(settings, "azure_update_client_id", "trigger-client")
 
     # On Azure but not switched on: hidden and refused.
     monkeypatch.setattr(settings, "update_rehearsal_enabled", False)
@@ -102,4 +109,5 @@ async def test_test_update_rehearses_the_running_version_on_azure(api, monkeypat
     assert (await client.get("/api/admin/updates")).json()["rehearsal_available"] is True
     assert (await client.post("/api/admin/updates/rehearse")).status_code == 202
     assert triggered == ["v0.1.5-rc3"]
-    assert (await client.get("/api/update-request")).json() == {"version": "v0.1.5-rc3", "rehearsal": True}
+    request = (await client.get("/api/update-request")).json()
+    assert (request["version"], request["rehearsal"]) == ("v0.1.5-rc3", True)

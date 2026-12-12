@@ -28,10 +28,11 @@ from app.repositories.dmarc_reports import (
     list_unmatched_aggregate_reports,
     list_unmatched_forensic_reports_for_org,
     list_unmatched_tls_rpt_reports_for_org,
+    trusted_reporter_domains,
     update_record_domain_id_for_header_from,
 )
 from app.services.ingestion.domain_matcher import match_domain
-from app.services.ingestion.sender_auth import UNCHECKED, SenderAuth, claimed_domain, decide
+from app.services.ingestion.sender_auth import UNCHECKED, SenderAuth, claimed_domain, decide, is_authentic_reporter
 
 
 def _sender_columns(sender: SenderAuth, verified: bool | None) -> dict:
@@ -127,8 +128,8 @@ async def write_aggregate_report(
     domain_id = await match_domain(db, organization_id, parsed["policy_published"]["domain"])
     report = aggregate_report_row(organization_id, domain_id, parsed, source_message_id, sender, verified)
 
-    if verified:
-        await delete_unverified_aggregate_duplicate(db, report)
+    if verified or is_authentic_reporter(sender):
+        await delete_unverified_aggregate_duplicate(db, report, other_senders_only=not verified)
     if not await insert_aggregate_report_if_new(db, report):
         metadata = parsed["report_metadata"]
         logger.debug("duplicate aggregate report %s from %s, skipping", metadata.get("report_id"), metadata.get("org_name"))
@@ -241,8 +242,8 @@ async def write_smtp_tls_report(
     for policy in parsed.get("policies", []):
         domain_id = await match_domain(db, organization_id, policy["policy_domain"])
         report = tls_rpt_row(organization_id, domain_id, parsed, policy, source_message_id, sender, verified)
-        if verified:
-            await delete_unverified_tls_rpt_duplicate(db, report)
+        if verified or is_authentic_reporter(sender):
+            await delete_unverified_tls_rpt_duplicate(db, report, other_senders_only=not verified)
         if await insert_tls_rpt_report_if_new(db, report):
             written += 1
         else:
@@ -281,7 +282,7 @@ async def write_report(
     report = parsed_email["report"]
     sender = sender.for_reporter(_claimed_reporter_domains(report_type, report))
     org = await db.get(Organization, organization_id)
-    verified = decide(org.report_sender_check, sender)
+    verified = decide(org.report_sender_check, sender, await trusted_reporter_domains(db, organization_id))
     counts: dict[str, int] = {}
     if report_type == "aggregate":
         counts["aggregate_reports"] = int(

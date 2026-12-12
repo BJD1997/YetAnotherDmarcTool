@@ -16,9 +16,18 @@ per report:
   reporter the report names (reporter_matches); None when the report names
   none (forensic reports).
 
+Those prove who sent a report, not that the sender is a mail receiver that
+ever saw the domain's mail: anyone can register a domain, pass DMARC for it
+and name it as the reporter. So a report also only counts when its sending
+domain is a known reporter — KNOWN_REPORTERS, or one the organization trusts
+(TrustedReporter). Both match the exact sending domain, never its
+organizational domain: yahoo.com or mail.ru are also free-mailbox domains
+anyone can pass DMARC for, their report systems' dmarc.yahoo.com or
+corp.mail.ru aren't.
+
 decide() turns those into counted / left out under the organization's
 report_sender_check setting; decide_sql() is the same rule for re-evaluating
-stored reports when the setting changes.
+stored reports when the setting or the trusted reporters change.
 """
 
 import email
@@ -27,16 +36,36 @@ import re
 from dataclasses import dataclass, replace
 
 from parsedmarc.utils import get_base_domain
-from sqlalchemy import and_, case, false, null, true
+from sqlalchemy import and_, case, exists, false, null, or_, select, true
 
 from app.models.enums import ReportSenderCheck
+from app.models.trusted_reporter import TrustedReporter
 
 # bestguesspass: Microsoft's verdict when the sender publishes no DMARC
 # record but SPF/DKIM would have passed with alignment.
 _PASSING = {"pass", "bestguesspass"}
-_DMARC_RE = re.compile(r"\bdmarc=([a-z]+)", re.IGNORECASE)
-_HEADER_FROM_RE = re.compile(r"\bheader\.from=([^\s;]+)", re.IGNORECASE)
+_RESINFO_RE = re.compile(r"^([a-z0-9-]+)\s*=\s*([a-z0-9-]+)", re.IGNORECASE)
+_PROPERTY_RE = re.compile(r"(?:^|\s)([a-z0-9-]+\.[a-z0-9.-]+)\s*=\s*([^\s]+)", re.IGNORECASE)
 
+
+# Sending domains of the large reporters' report systems, counted without
+# the organization having to trust them first. Only domains nobody outside
+# the provider can send from (no consumer mailboxes); the migration that
+# introduced this (0040_trusted_reporters) froze a copy of this set.
+KNOWN_REPORTERS = frozenset({"google.com", "microsoft.com", "dmarc.yahoo.com", "corp.mail.ru"})
+
+# Domains anyone can get a mailbox on and pass DMARC for: trusting one would
+# let anybody add reports again, so they can never be trusted. Exact domains
+# only: a provider's report system on a subdomain (dmarc.zoho.com) can be.
+FREE_MAILBOX_DOMAINS = frozenset({
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
+    "ymail.com", "aol.com", "icloud.com", "me.com", "mac.com", "gmx.com", "gmx.net", "gmx.de", "web.de",
+    "mail.com", "mail.ru", "yandex.ru", "yandex.com", "proton.me", "protonmail.com", "zoho.com", "hey.com",
+})
+
+
+def can_be_trusted(domain: str) -> bool:
+    return domain.strip().lower().rstrip(".") not in FREE_MAILBOX_DOMAINS
 
 # Large reporters that legitimately send from a different organizational
 # domain than the one in their report's contact address:
@@ -64,41 +93,66 @@ class SenderAuth:
 UNCHECKED = SenderAuth(origin=None, dmarc=None, domain=None)
 
 
-def decide(mode: ReportSenderCheck, sender: SenderAuth) -> bool | None:
-    """Counted (True), left out (False), or not checked (None)."""
+def is_known_reporter(sender: SenderAuth, trusted: frozenset[str] = frozenset()) -> bool:
+    return sender.domain is not None and (sender.domain in KNOWN_REPORTERS or sender.domain in trusted)
+
+
+def is_authentic_reporter(sender: SenderAuth) -> bool:
+    """Passed DMARC as the reporter the report names, trusted or not."""
+    return sender.origin == "external" and sender.dmarc in _PASSING and sender.matches_reporter is True
+
+
+def decide(mode: ReportSenderCheck, sender: SenderAuth, trusted: frozenset[str] = frozenset()) -> bool | None:
+    """Counted (True), left out (False), or not checked (None). trusted: the
+    organization's TrustedReporter domains."""
     if sender.origin is None:
         return None
     if mode == ReportSenderCheck.off:
         return True
     external = sender.origin == "external"
+    known = is_known_reporter(sender, trusted)
     if mode == ReportSenderCheck.strict:
-        return external and sender.dmarc in _PASSING and sender.matches_reporter is not False
-    return external and sender.dmarc != "fail" and sender.matches_reporter is not False
+        return external and sender.dmarc in _PASSING and sender.matches_reporter is not False and known
+    return external and sender.dmarc != "fail" and sender.matches_reporter is not False and known
 
 
-def left_out_reason(sender: SenderAuth) -> str:
+def left_out_reason(sender: SenderAuth, trusted: frozenset[str] = frozenset()) -> str:
     """Why a report was left out, in the words the review list shows."""
     who = sender.domain or "an unknown sender"
+    if sender.origin == "unrecognized":
+        return "Not checked by your IMAP mail server (its Authentication-Results ID didn't match the one in Settings)"
     if sender.origin != "external":
         return "Sent from inside your Microsoft 365 organization"
     if sender.matches_reporter is False:
         return f"Sent by {who}, not by the reporter it names"
     if sender.dmarc == "fail":
         return f"Failed DMARC for {who}"
+    if not is_known_reporter(sender, trusted):
+        return f"Sent by {who}, a reporter you haven't trusted yet"
     return f"Didn't pass DMARC for {who} (result: {sender.dmarc})"
 
 
 def decide_sql(mode: ReportSenderCheck, model):
-    """decide() as a SQL expression over a report table's sender_* columns."""
+    """decide() as a SQL expression over a report table's sender_* columns,
+    with the organization's trusted reporters looked up per row."""
     if mode == ReportSenderCheck.off:
         counted = true()
     else:
         external = model.sender_origin == "external"
         matches = model.sender_matches_reporter.is_not(False)
+        known = or_(
+            model.sender_domain.in_(sorted(KNOWN_REPORTERS)),
+            exists(
+                select(TrustedReporter.id).where(
+                    TrustedReporter.organization_id == model.organization_id,
+                    TrustedReporter.domain == model.sender_domain,
+                )
+            ),
+        )
         if mode == ReportSenderCheck.strict:
-            counted = and_(external, model.sender_dmarc.in_(sorted(_PASSING)), matches)
+            counted = and_(external, model.sender_dmarc.in_(sorted(_PASSING)), matches, known)
         else:
-            counted = and_(external, model.sender_dmarc.is_distinct_from("fail"), matches)
+            counted = and_(external, model.sender_dmarc.is_distinct_from("fail"), matches, known)
     return case((model.sender_origin.is_(None), null()), (counted, true()), else_=false())
 
 
@@ -131,23 +185,119 @@ def claimed_domain(value: str | None) -> str | None:
     return value if "." in value and " " not in value else None
 
 
-def authenticate_report_sender(raw_mime: bytes) -> SenderAuth:
+_AUTHSERV_ID_RE = re.compile(r"\s*([^\s;]+)")
+
+
+def authserv_id(header_value: str) -> str | None:
+    """The authserv-id an Authentication-Results header starts with (RFC 8601
+    section 2.2): who did the checks, for example mx.google.com."""
+    match = _AUTHSERV_ID_RE.match(header_value or "")
+    return match.group(1).lower() if match else None
+
+
+def top_authserv_id(raw_mime: bytes) -> str | None:
+    results = email.message_from_bytes(raw_mime).get_all("Authentication-Results") or []
+    return authserv_id(str(results[0])) if results else None
+
+
+def _same_server(header_id: str | None, confirmed: str) -> bool:
+    """Whether an Authentication-Results ID belongs to the confirmed mail
+    server. Some providers sign each check with its own ID under one domain
+    (bimi.provider.example, dmarc.provider.example, ...), so siblings of the
+    confirmed ID count too, as long as they share at least two labels."""
+    if not header_id:
+        return False
+    if header_id == confirmed:
+        return True
+    parent = confirmed.partition(".")[2]
+    return "." in parent and header_id.endswith("." + parent)
+
+
+def _strip_comments_and_quotes(value: str) -> str:
+    """Removes RFC 5322 comments (nested) and quoted strings, which carry
+    sender-chosen text such as the envelope sender."""
+    out, depth, quoted, escaped = [], 0, False, False
+    for ch in value:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and (quoted or depth):
+            escaped = True
+            continue
+        if quoted:
+            quoted = ch != '"'
+            continue
+        if ch == '"' and not depth:
+            quoted = True
+            continue
+        if ch == "(":
+            depth += 1
+            continue
+        if ch == ")" and depth:
+            depth -= 1
+            continue
+        if not depth:
+            out.append(ch)
+    return "".join(out)
+
+
+def dmarc_result(header_value: str) -> tuple[str, str | None] | None:
+    """The dmarc method's result and its header.from in one
+    Authentication-Results header (RFC 8601), or None when it has none."""
+    for part in _strip_comments_and_quotes(" ".join(str(header_value).split())).split(";"):
+        part = part.strip()
+        match = _RESINFO_RE.match(part)
+        if not match or match.group(1).lower() != "dmarc":
+            continue
+        props = {k.lower(): v for k, v in _PROPERTY_RE.findall(part[match.end():])}
+        header_from = props.get("header.from")
+        return match.group(2).lower(), header_from.strip().lower().rstrip(".") if header_from else None
+    return None
+
+
+def _own_checks(results: list[str], confirmed: str) -> list[str]:
+    """The headers the mailbox's own server added: the run at the top with
+    its ID. A sender's fake ones can only sit below them."""
+    own = []
+    for header in results:
+        if not _same_server(authserv_id(header), confirmed):
+            break
+        own.append(header)
+    return own
+
+
+def _from_domain(msg) -> str | None:
+    try:
+        address = email.utils.parseaddr(str(msg.get("From") or ""))[1]
+    except (RecursionError, ValueError):
+        return None
+    return address.rpartition("@")[2].strip().lower().rstrip(".") or None
+
+
+def authenticate_report_sender(raw_mime: bytes, *, imap_authserv_id: str | None = None) -> SenderAuth:
+    """imap_authserv_id: for a message read over IMAP, the ID of the
+    mailbox's own mail server. Only the Authentication-Results headers at
+    the top with that ID are believed: a sender can put fake ones in their
+    message, but the receiving server adds its own on top (RFC 8601
+    section 5). Within them, the first DMARC result counts. The sender
+    domain is the header.from of that result; it has to match the From
+    header."""
     msg = email.message_from_bytes(raw_mime)
-    results = msg.get_all("Authentication-Results") or []
-    first = str(results[0]) if results else ""
+    results = [str(h) for h in msg.get_all("Authentication-Results") or []]
+    trusted = results[:1]
 
-    header_from = _HEADER_FROM_RE.search(first)
-    if header_from:
-        domain = header_from.group(1).strip().lower().rstrip(".")
+    if imap_authserv_id is not None:
+        trusted = _own_checks(results, imap_authserv_id.lower()) if imap_authserv_id else []
+        # IMAP: the mailbox's own server vouched for the result, or nobody did.
+        origin = "external" if trusted else "unrecognized"
     else:
-        address = email.utils.parseaddr(msg.get("From", ""))[1]
-        domain = address.rpartition("@")[2].lower() or None
+        # Required, not just "not internal": its absence means the email
+        # didn't arrive through Exchange Online's inbound path at all.
+        auth_as = (msg.get("X-MS-Exchange-Organization-AuthAs") or "").strip().lower()
+        origin = "external" if auth_as == "anonymous" else "internal"
 
-    # Required, not just "not internal": its absence means the email didn't
-    # arrive through Exchange Online's inbound path at all. (A future
-    # non-Exchange connector, e.g. IMAP, needs its own trust source here.)
-    auth_as = (msg.get("X-MS-Exchange-Organization-AuthAs") or "").strip().lower()
-    origin = "external" if auth_as == "anonymous" else "internal"
-
-    dmarc = _DMARC_RE.search(first)
-    return SenderAuth(origin=origin, dmarc=dmarc.group(1).lower() if dmarc else "missing", domain=domain)
+    verdict = next((r for r in (dmarc_result(h) for h in trusted) if r), None)
+    dmarc, domain = verdict if verdict else ("missing", None)
+    if domain is not None and domain != _from_domain(msg):
+        dmarc, domain = "missing", None
+    return SenderAuth(origin=origin, dmarc=dmarc, domain=domain)

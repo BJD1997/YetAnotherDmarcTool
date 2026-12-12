@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +21,7 @@ async def update_request(db: AsyncSession = Depends(get_db)) -> dict:
     and the version is no secret — the job still refuses anything that isn't
     a real release newer than what's running."""
     state = await update_check.get_or_create_state(db)
-    return {"version": state.requested_version, "rehearsal": state.requested_rehearsal}
+    return {"id": state.request_id, "version": state.requested_version, "rehearsal": state.requested_rehearsal}
 
 
 def _status_out(state: UpdateCheckState) -> dict:
@@ -45,6 +47,7 @@ def _status_out(state: UpdateCheckState) -> dict:
         # whole update on the running version.
         "rehearsal_available": settings.azure_self_update_available and settings.update_rehearsal_enabled and not dev_build,
         "deployment_platform": settings.deployment_platform,
+        "update_check_minutes": settings.update_check_minutes,
         "azure_resource_group": settings.azure_resource_group,
     }
 
@@ -104,6 +107,7 @@ async def trigger(
         raise HTTPException(status.HTTP_409_CONFLICT, "no newer version available to update to")
     state.requested_version = state.latest_version
     state.requested_rehearsal = False
+    state.request_id = str(uuid.uuid4())
     await db.commit()
     try:
         await updater_client.trigger_update(state.latest_version)
@@ -129,6 +133,7 @@ async def rehearse(
     state = await update_check.get_or_create_state(db)
     state.requested_version = settings.app_version
     state.requested_rehearsal = True
+    state.request_id = str(uuid.uuid4())
     await db.commit()
     try:
         await updater_client.trigger_update(settings.app_version)

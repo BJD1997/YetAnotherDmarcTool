@@ -39,6 +39,10 @@ def _mask_ip(ip: str | None) -> str | None:
     return f"{groups[0]}:{groups[1]}:x"
 
 
+def _cut(value: str | None, limit: int) -> str | None:
+    return value[:limit] if value else value
+
+
 def client_network_info(request: Request) -> tuple[str | None, str | None]:
     """(ip_address, user_agent). The IP is request.client.host — the address
     uvicorn resolved from X-Forwarded-For through the proxies listed in
@@ -75,13 +79,13 @@ async def record_sign_in_event(
         SignInEvent(
             organization_id=organization_id,
             user_id=user_id,
-            attempted_email=attempted_email,
+            attempted_email=_cut(attempted_email, 255),
             auth_method=auth_method,
             result=result,
-            failure_reason=failure_reason,
-            actor_email=actor_email,
-            ip_address=ip_address,
-            user_agent=user_agent,
+            failure_reason=_cut(failure_reason, 64),
+            actor_email=_cut(actor_email, 255),
+            ip_address=_cut(ip_address, 64),
+            user_agent=_cut(user_agent, 512),
             created_at=created_at or datetime.now(timezone.utc),
         )
     )

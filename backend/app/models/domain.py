@@ -2,7 +2,7 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -61,6 +61,8 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
         nullable=False,
         default=DomainMailProfile.sends_mail,
     )
+    # Overrides the organization's min_messages_to_enforce; None = use it.
+    min_messages_to_enforce: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # <random>+reports@<hosted domain> — an operator-hosted rua= address for
     # customers with no mailbox of their own to dedicate. Generated on

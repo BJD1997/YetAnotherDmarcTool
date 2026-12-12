@@ -4,6 +4,7 @@ against the domain's actual MX records — an enforce-mode policy that doesn't
 cover a real MX host causes legitimate mail to be rejected by any sender
 that honors it, which is worse than not having MTA-STS at all."""
 
+import asyncio
 import dataclasses
 import re
 
@@ -11,10 +12,11 @@ import httpx
 
 from app.services.dns_checks.base import Finding, is_null_mx
 from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve_txt_strict
-from app.services.dns_checks.ssrf_guard import BlockedAddressError, assert_public_host
+from app.services.dns_checks.ssrf_guard import BlockedAddressError, resolve_public_address
 
 _TXT_RE = re.compile(r"(?i)^v=STSv1;\s*id=([A-Za-z0-9]+);?\s*$")
 POLICY_FETCH_TIMEOUT = 10.0
+POLICY_FETCH_TOTAL_TIMEOUT = 20
 # RFC 8461 policies are a handful of short lines; 64 KB is far beyond any
 # real one.
 MAX_POLICY_BYTES = 64 * 1024
@@ -38,31 +40,33 @@ async def fetch_policy_file(domain: str) -> PolicyFetchResult:
     try:
         # SSRF guard: refuse before connecting if the customer pointed
         # mta-sts.<domain> at an internal/loopback/metadata address.
-        await assert_public_host(policy_host)
+        address = await resolve_public_address(policy_host, 443)
     except BlockedAddressError as exc:
         return PolicyFetchResult(body=None, error=f"Refusing to fetch MTA-STS policy: {exc}")
+    # Connect to the checked address; TLS and Host still use the policy host.
+    host_part = f"[{address}]" if ":" in address else address
     try:
-        # follow_redirects stays off (httpx default) so a 3xx to an internal
-        # host can't sidestep the guard above — a redirect is treated as a
-        # non-200 fetch failure instead.
-        async with httpx.AsyncClient(timeout=POLICY_FETCH_TIMEOUT, follow_redirects=False) as client:
-            async with client.stream("GET", policy_url) as response:
-                if response.status_code != 200:
-                    return PolicyFetchResult(body=None, error=f"MTA-STS policy fetch returned HTTP {response.status_code}")
-                # Read no more than the cap: the host is customer-controlled
-                # and could otherwise stream an endless body into memory.
-                body = b""
-                async for chunk in response.aiter_bytes():
-                    body += chunk
-                    if len(body) > MAX_POLICY_BYTES:
-                        return PolicyFetchResult(
-                            body=None, error=f"MTA-STS policy at {policy_url} is larger than {MAX_POLICY_BYTES // 1024} KB"
-                        )
+        async with asyncio.timeout(POLICY_FETCH_TOTAL_TIMEOUT):
+            # follow_redirects stays off so a 3xx can't lead to an internal host.
+            async with httpx.AsyncClient(timeout=POLICY_FETCH_TIMEOUT, follow_redirects=False) as client:
+                async with client.stream(
+                    "GET", f"https://{host_part}/.well-known/mta-sts.txt",
+                    headers={"Host": policy_host}, extensions={"sni_hostname": policy_host},
+                ) as response:
+                    if response.status_code != 200:
+                        return PolicyFetchResult(body=None, error=f"MTA-STS policy fetch returned HTTP {response.status_code}")
+                    body = b""
+                    async for chunk in response.aiter_bytes():
+                        body += chunk
+                        if len(body) > MAX_POLICY_BYTES:
+                            return PolicyFetchResult(
+                                body=None, error=f"MTA-STS policy at {policy_url} is larger than {MAX_POLICY_BYTES // 1024} KB"
+                            )
+    except TimeoutError:
+        return PolicyFetchResult(body=None, error=f"MTA-STS policy at {policy_url} took longer than {POLICY_FETCH_TOTAL_TIMEOUT} seconds")
     except httpx.RequestError as exc:
-        # httpx's own exceptions (ConnectTimeout, ConnectError, ...) often
-        # have an empty str() — the type name carries the actual meaning.
-        error_detail = str(exc) or type(exc).__name__
-        return PolicyFetchResult(body=None, error=f"Could not fetch MTA-STS policy from {policy_url}: {error_detail}")
+        # httpx's own exceptions often have an empty str(); the type name says what happened.
+        return PolicyFetchResult(body=None, error=f"Could not fetch MTA-STS policy from {policy_url}: {type(exc).__name__}")
     return PolicyFetchResult(body=body.decode("utf-8", errors="replace"), error=None)
 
 

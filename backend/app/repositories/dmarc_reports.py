@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -16,6 +17,7 @@ from app.models.enums import AuthResult, Disposition, DomainVerificationStatus, 
 from app.models.sender_review import SenderReview
 from app.models.source_ip_identity import SourceIpIdentity
 from app.models.tls_rpt import TlsRptReport
+from app.models.trusted_reporter import TrustedReporter
 from app.services.ingestion.sender_auth import decide_sql
 from app.services.pagination import keyset_paginate
 
@@ -304,8 +306,16 @@ async def dmarc_disposition_breakdown(db: AsyncSession, domain_id: UUID) -> dict
     return {disposition.value: count for disposition, count in rows.all()}
 
 
-async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
-    """(total_count, dmarc_pass_count) over the window starting at `since`,
+@dataclasses.dataclass(frozen=True)
+class AuthCounts:
+    total: int
+    dmarc_pass: int
+    spf_pass: int
+    dkim_pass: int
+
+
+async def windowed_auth_counts_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> AuthCounts:
+    """Message counts (total, DMARC/SPF/DKIM pass) over the window starting at `since`,
     excluding traffic from senders explicitly marked blocked (SenderReview)
     — confirmed spoofing/abuse a domain owner has already dealt with
     shouldn't keep dragging the rating down forever. Pending/unreviewed
@@ -331,11 +341,13 @@ async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, s
         .join(SenderReview, SenderReview.service_label == SourceIpIdentity.service_label)
         .where(SenderReview.domain_id == domain_id, SenderReview.status == SenderReviewStatus.blocked)
     )
-    total_count, pass_count = (
+    total_count, pass_count, spf_count, dkim_count = (
         await db.execute(
             select(
                 func.coalesce(func.sum(DmarcAggregateRecord.count), 0),
                 func.coalesce(func.sum(case((dmarc_pass, DmarcAggregateRecord.count), else_=0)), 0),
+                func.coalesce(func.sum(case((DmarcAggregateRecord.spf_result == AuthResult.pass_, DmarcAggregateRecord.count), else_=0)), 0),
+                func.coalesce(func.sum(case((DmarcAggregateRecord.dkim_result == AuthResult.pass_, DmarcAggregateRecord.count), else_=0)), 0),
             )
             .select_from(DmarcAggregateRecord)
             .join(DmarcAggregateReport, DmarcAggregateReport.id == DmarcAggregateRecord.report_id)
@@ -346,7 +358,38 @@ async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, s
             )
         )
     ).one()
-    return int(total_count), int(pass_count)
+    return AuthCounts(int(total_count), int(pass_count), int(spf_count), int(dkim_count))
+
+
+async def report_spread_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
+    """(days with reports, reporting organizations) since `since`, blocked senders left out."""
+    blocked_source_ips = (
+        select(SourceIpIdentity.source_ip)
+        .join(SenderReview, SenderReview.service_label == SourceIpIdentity.service_label)
+        .where(SenderReview.domain_id == domain_id, SenderReview.status == SenderReviewStatus.blocked)
+    )
+    days, reporters = (
+        await db.execute(
+            select(
+                func.count(func.distinct(func.date(DmarcAggregateReport.date_range_begin))),
+                func.count(func.distinct(func.lower(DmarcAggregateReport.org_name))),
+            )
+            .select_from(DmarcAggregateRecord)
+            .join(DmarcAggregateReport, DmarcAggregateReport.id == DmarcAggregateRecord.report_id)
+            .where(
+                DmarcAggregateRecord.domain_id == domain_id,
+                DmarcAggregateReport.date_range_begin >= since,
+                DmarcAggregateRecord.source_ip.not_in(blocked_source_ips),
+            )
+        )
+    ).one()
+    return int(days), int(reporters)
+
+
+async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
+    """(total_count, dmarc_pass_count): see windowed_auth_counts_excluding_blocked."""
+    counts = await windowed_auth_counts_excluding_blocked(db, domain_id, since)
+    return counts.total, counts.dmarc_pass
 
 
 async def daily_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> list[tuple]:
@@ -1070,33 +1113,80 @@ async def apply_report_sender_check(db: AsyncSession, organization_id: UUID, mod
     )
 
 
-async def delete_unverified_aggregate_duplicate(db: AsyncSession, report: DmarcAggregateReport) -> None:
+async def trusted_reporter_domains(db: AsyncSession, organization_id: UUID) -> frozenset[str]:
+    rows = await db.execute(select(TrustedReporter.domain).where(TrustedReporter.organization_id == organization_id))
+    return frozenset(rows.scalars())
+
+
+async def trust_reporter(db: AsyncSession, organization_id: UUID, domain: str, user_id: UUID | None) -> None:
+    """Idempotent. Callers re-evaluate stored reports afterwards
+    (apply_report_sender_check)."""
+    await db.execute(
+        pg_insert(TrustedReporter)
+        .values(id=uuid4(), organization_id=organization_id, domain=domain, trusted_by=user_id)
+        .on_conflict_do_nothing(constraint="uq_trusted_reporters_org_domain")
+    )
+
+
+async def untrust_reporter(db: AsyncSession, organization_id: UUID, domain: str) -> bool:
+    result = await db.execute(
+        delete(TrustedReporter).where(TrustedReporter.organization_id == organization_id, TrustedReporter.domain == domain)
+    )
+    return result.rowcount > 0
+
+
+async def delete_unverified_aggregate_duplicate(
+    db: AsyncSession, report: DmarcAggregateReport, *, other_senders_only: bool = False
+) -> None:
     """Clears the way for a sender-verified report: an earlier copy with the
     same natural key whose sender failed authentication was most likely
-    forged to squat that key (its records go with it via ON DELETE CASCADE)."""
-    await db.execute(
-        delete(DmarcAggregateReport).where(
-            DmarcAggregateReport.organization_id == report.organization_id,
-            DmarcAggregateReport.org_name == report.org_name,
-            DmarcAggregateReport.report_id == report.report_id,
-            DmarcAggregateReport.policy_published_domain == report.policy_published_domain,
-            DmarcAggregateReport.sender_verified.is_(False),
-        )
-    )
+    forged to squat that key (its records go with it via ON DELETE CASCADE).
+    other_senders_only: keep copies from the incoming report's own sender."""
+    conditions = [
+        DmarcAggregateReport.organization_id == report.organization_id,
+        DmarcAggregateReport.org_name == report.org_name,
+        DmarcAggregateReport.report_id == report.report_id,
+        DmarcAggregateReport.policy_published_domain == report.policy_published_domain,
+        DmarcAggregateReport.sender_verified.is_(False),
+    ]
+    if other_senders_only:
+        conditions.append(DmarcAggregateReport.sender_domain.is_distinct_from(report.sender_domain))
+    await db.execute(delete(DmarcAggregateReport).where(*conditions))
 
 
-async def delete_unverified_tls_rpt_duplicate(db: AsyncSession, report: TlsRptReport) -> None:
+async def delete_unverified_tls_rpt_duplicate(
+    db: AsyncSession, report: TlsRptReport, *, other_senders_only: bool = False
+) -> None:
     """Same as delete_unverified_aggregate_duplicate, for TLS-RPT's key."""
-    await db.execute(
-        delete(TlsRptReport).where(
-            TlsRptReport.organization_id == report.organization_id,
-            TlsRptReport.policy_domain == report.policy_domain,
-            TlsRptReport.org_name == report.org_name,
-            TlsRptReport.date_range_begin == report.date_range_begin,
-            TlsRptReport.date_range_end == report.date_range_end,
-            TlsRptReport.sender_verified.is_(False),
+    conditions = [
+        TlsRptReport.organization_id == report.organization_id,
+        TlsRptReport.policy_domain == report.policy_domain,
+        TlsRptReport.org_name == report.org_name,
+        TlsRptReport.date_range_begin == report.date_range_begin,
+        TlsRptReport.date_range_end == report.date_range_end,
+        TlsRptReport.sender_verified.is_(False),
+    ]
+    if other_senders_only:
+        conditions.append(TlsRptReport.sender_domain.is_distinct_from(report.sender_domain))
+    await db.execute(delete(TlsRptReport).where(*conditions))
+
+
+async def delete_unverified_reports_older_than(db: AsyncSession, cutoff: datetime) -> int:
+    """Deletes reports whose sender check failed, received before `cutoff`.
+    Aggregate records go with their report (ON DELETE CASCADE)."""
+    deleted = 0
+    for model, received in (
+        (DmarcAggregateReport, DmarcAggregateReport.received_at),
+        (TlsRptReport, TlsRptReport.received_at),
+        (DmarcForensicReport, DmarcForensicReport.created_at),
+    ):
+        result = await db.execute(
+            delete(model)
+            .where(model.sender_verified.is_(False), received < cutoff)
+            .execution_options(include_unverified_reports=True)
         )
-    )
+        deleted += result.rowcount
+    return deleted
 
 
 async def insert_forensic_report_if_new(db: AsyncSession, report: DmarcForensicReport) -> bool:
