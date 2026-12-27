@@ -17,16 +17,38 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
+from app.models.organization import Organization
 from app.models.enums import DomainMailProfile, DomainVerificationStatus
 from app.repositories.domains import count_subdomains, list_domains_for_org
 from app.services.ingestion.report_writer import resweep_domain_records, resweep_unmatched_reports
 from app.services.notifications.sources import detected_domain_items
 
 
-# Every domain is checked daily and every pending one hourly, in sweeps all
-# organizations share.
+# Every domain is checked every 6 hours and every pending one every few
+# minutes, in sweeps all organizations share. Per organization, the admin
+# console can set other limits.
 MAX_DOMAINS_PER_ORG = 250
 MAX_PENDING_DOMAINS_PER_ORG = 25
+
+
+def domain_limits(org: Organization | None) -> tuple[int, int]:
+    """(domains, pending domains) this organization may have."""
+    if org is None:
+        return MAX_DOMAINS_PER_ORG, MAX_PENDING_DOMAINS_PER_ORG
+    return org.max_domains or MAX_DOMAINS_PER_ORG, org.max_pending_domains or MAX_PENDING_DOMAINS_PER_ORG
+
+
+async def domain_usage(db: AsyncSession, organization_id: uuid.UUID) -> tuple[int, int]:
+    """(domains, pending domains) the organization has now."""
+    total, pending = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(Domain.verification_status != DomainVerificationStatus.verified),
+            ).where(Domain.organization_id == organization_id)
+        )
+    ).one()
+    return total, pending
 
 
 class DomainLimitReached(ValueError):
@@ -38,19 +60,13 @@ async def _check_domain_limits(db: AsyncSession, organization_id: uuid.UUID, *, 
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"domain-add:{organization_id}"}
     )
-    total, pending = (
-        await db.execute(
-            select(
-                func.count(),
-                func.count().filter(Domain.verification_status != DomainVerificationStatus.verified),
-            ).where(Domain.organization_id == organization_id)
-        )
-    ).one()
-    if total >= MAX_DOMAINS_PER_ORG:
-        raise DomainLimitReached(f"an organization can have at most {MAX_DOMAINS_PER_ORG} domains")
-    if not verified and pending >= MAX_PENDING_DOMAINS_PER_ORG:
+    max_domains, max_pending = domain_limits(await db.get(Organization, organization_id))
+    total, pending = await domain_usage(db, organization_id)
+    if total >= max_domains:
+        raise DomainLimitReached(f"this organization can have at most {max_domains} domains")
+    if not verified and pending >= max_pending:
         raise DomainLimitReached(
-            f"at most {MAX_PENDING_DOMAINS_PER_ORG} domains can wait for verification: verify or remove some first"
+            f"at most {max_pending} domains can wait for verification: verify or remove some first"
         )
 
 

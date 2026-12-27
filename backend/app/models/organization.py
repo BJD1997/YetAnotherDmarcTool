@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import Boolean, DateTime, Integer, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -62,6 +62,15 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
     # one-org limit); set from the admin console. The local platform_admin
     # login (see PlatformAdmin) stays available as a break-glass fallback.
     is_operator: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    # Set in the admin console; None means the default in domain_setup.py.
+    max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_pending_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Minutes per sweep run for this organization's domains; None: default.
+    sweep_budget_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The last sweep run that included this organization: see sweep_stats.py.
+    dns_sweep_stats: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    verify_sweep_stats: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
     # Client-configurable via Settings — see app/services/dns_checks/spf.py.
     spf_all_qualifier_mode: Mapped[SpfAllQualifierMode] = mapped_column(

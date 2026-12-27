@@ -128,3 +128,32 @@ async def test_a_long_pending_domain_is_left_to_check_now(api, monkeypatch):
     await domain_verification._verify_pending_domains()
 
     assert checked == ["new.example"]
+
+
+async def test_an_organization_over_its_sweep_budget_waits_for_the_next_run(api, monkeypatch):
+    from app.models.organization import Organization
+    from app.services.dns_checks import sweep_stats
+
+    _client, owner_factory = api
+    await _domains(owner_factory, "first.example", "second.example")
+    checked = []
+
+    async def _persist(db, domain, org):
+        checked.append(domain.name)
+
+    # Every domain takes a minute; the budget is one minute.
+    ticks = iter(range(0, 10_000, 60))
+    monkeypatch.setattr(sweep_stats, "_now", lambda: next(ticks))
+    monkeypatch.setattr(scheduled_recheck, "async_session_factory", session_module.async_session_factory)
+    monkeypatch.setattr(scheduled_recheck, "run_and_persist_checks", _persist)
+    async with owner_factory() as db:
+        for org in (await db.execute(select(Organization))).scalars():
+            org.sweep_budget_minutes = 1
+        await db.commit()
+
+    await scheduled_recheck._sweep_due_domains()
+
+    assert len(checked) == 1
+    async with owner_factory() as db:
+        stats = (await db.execute(select(Organization.dns_sweep_stats))).scalars().first()
+    assert stats["domains"] == 1 and stats["deferred"] == 1 and stats["seconds"] == 60

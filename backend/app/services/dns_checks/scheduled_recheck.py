@@ -29,6 +29,7 @@ from app.repositories.selectors import list_selectors_for_domain
 from app.services.dns_checks import starttls_tls_rpt
 from app.services.dns_checks.domain_verification import recheck_ownership
 from app.services.dns_checks.registry import run_all
+from app.services.dns_checks.sweep_stats import SweepClock
 from app.services.dns_checks.tls_rpt_check import check_tls_rpt_rua_destination
 from app.services.jobs.advisory_lock import try_advisory_lock
 from app.services.report_destination import report_destination
@@ -175,6 +176,7 @@ async def _sweep_due_domains() -> None:
             await set_platform_admin_context(db, is_admin=True)
             cutoff = started_at - DNS_CHECK_STALE_AFTER
             domain_ids = await _due_domain_ids(db, cutoff)
+            clock = SweepClock()
 
             for domain_id in domain_ids:
                 domain = await db.get(Domain, domain_id)
@@ -183,16 +185,25 @@ async def _sweep_due_domains() -> None:
                 org = await db.get(Organization, domain.organization_id)
                 if org is None:
                     continue
+                org_id = org.id
+                clock.set_budget(org_id, org.sweep_budget_minutes)
+                if clock.over_budget(org_id):
+                    # Still due, and among the longest waiting next run.
+                    clock.defer(org_id)
+                    continue
+                started = clock.start()
                 try:
                     async with asyncio.timeout(DOMAIN_CHECK_TIMEOUT):
                         await run_and_persist_checks(db, domain, org)
                         await recheck_ownership(db, domain)
                     await db.commit()
                     checked_count += 1
-                except Exception:
+                    clock.done(org_id, started)
+                except Exception as exc:
                     logger.exception("dns check sweep failed for domain %s", domain_id)
                     await db.rollback()
                     failed_count += 1
+                    clock.done(org_id, started, failed=True, timed_out=isinstance(exc, TimeoutError))
                     await set_platform_admin_context(db, is_admin=True)
                     await db.execute(
                         update(Domain)
@@ -204,6 +215,8 @@ async def _sweep_due_domains() -> None:
 
             if checked_count:
                 logger.info("dns check sweep: checked %d domain(s)", checked_count)
+            await set_platform_admin_context(db, is_admin=True)
+            await clock.save(db, "dns_sweep_stats")
             await db.commit()
     except Exception as exc:
         logger.exception("dns check sweep crashed")

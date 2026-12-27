@@ -207,6 +207,18 @@ async def count_platform_admins(db: AsyncSession) -> int:
     return result.scalar_one()
 
 
+async def dns_sweep_seconds_since(db: AsyncSession, since: datetime) -> float:
+    """Time the DNS check sweep ran since `since`, all runs together."""
+    seconds = (
+        await db.execute(
+            select(func.coalesce(func.sum(func.extract("epoch", JobRun.finished_at - JobRun.started_at)), 0)).where(
+                JobRun.job_type == JobType.dns_check, JobRun.started_at >= since, JobRun.finished_at.is_not(None)
+            )
+        )
+    ).scalar_one()
+    return float(seconds)
+
+
 async def job_runs_summary_stats(db: AsyncSession) -> dict:
     """Bundles the /job-runs/summary dashboard-card stats in one call,
     matching this codebase's existing pattern of bundling multi-stat

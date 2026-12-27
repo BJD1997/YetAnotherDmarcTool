@@ -39,6 +39,40 @@ export interface AdminOrganization {
   domain_count: number;
   job_error_count_7d: number;
   last_report_at: string | null;
+  limits: AdminOrgLimits;
+  dns_sweep_stats: SweepStats | null;
+  verify_sweep_stats: SweepStats | null;
+}
+
+// Set values (null: the default) and what applies.
+export interface AdminOrgLimits {
+  max_domains: number | null;
+  max_pending_domains: number | null;
+  sweep_budget_minutes: number | null;
+  effective: { max_domains: number; max_pending_domains: number; sweep_budget_minutes: number };
+}
+
+// The last sweep run that included the organization.
+export interface SweepStats {
+  domains: number;
+  seconds: number;
+  failed: number;
+  timed_out: number;
+  deferred: number;
+  finished_at: string;
+}
+
+export interface AdminSweeps {
+  dns_seconds_24h: number;
+  slow_threshold_hours: number;
+  slow: boolean;
+  organizations: {
+    id: string;
+    name: string;
+    dns_sweep_stats: SweepStats | null;
+    verify_sweep_stats: SweepStats | null;
+    limits: AdminOrgLimits;
+  }[];
 }
 
 export interface AdminOrgUser {
@@ -147,6 +181,10 @@ export function useAdminJobRunsSummary() {
   return useQuery({ queryKey: queryKeys.admin.jobRunsSummary, queryFn: () => api.get<AdminJobRunsSummary>("/admin/job-runs/summary") });
 }
 
+export function useAdminSweeps() {
+  return useQuery({ queryKey: queryKeys.admin.sweeps, queryFn: () => api.get<AdminSweeps>("/admin/sweeps") });
+}
+
 export interface AdminJobRunsPage {
   job_runs: AdminJobRun[];
   has_more: boolean;
@@ -186,7 +224,7 @@ export type AdminOrganizationUpdate = Partial<
   Pick<
     AdminOrganization,
     "entra_tenant_id" | "status" | "is_operator" | "expected_admin_email" | "slug" | "google_workspace_domain" | "oidc_issuer" | "oidc_client_id"
-  > & { oidc_client_secret: string | null }
+  > & { oidc_client_secret: string | null; max_domains: number | null; max_pending_domains: number | null; sweep_budget_minutes: number | null }
 >;
 
 export function useUpdateAdminOrganization(orgId: string) {

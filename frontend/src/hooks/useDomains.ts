@@ -91,3 +91,14 @@ export function useCreateDomain(onSuccess?: (domain: Domain & { reattributed_rep
     onError,
   });
 }
+
+export interface DomainUsage {
+  domains: number;
+  pending: number;
+  max_domains: number;
+  max_pending: number;
+}
+
+export function useDomainUsage() {
+  return useQuery({ queryKey: queryKeys.domains.usage, queryFn: () => api.get<DomainUsage>("/domains/usage") });
+}

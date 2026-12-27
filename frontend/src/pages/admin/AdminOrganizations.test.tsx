@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 
 import { api } from "../../api/client";
@@ -27,6 +27,8 @@ function org(name: string, overrides: Partial<Record<string, unknown>> = {}) {
     id: name, name, entra_tenant_id: null, sign_in_provider: "none", slug: name.toLowerCase(),
     google_workspace_domain: null, oidc_issuer: null, oidc_client_id: null, oidc_secret_set: false, status: "active", is_operator: false, created_at: "2026-01-01T00:00:00Z",
     mailbox_connection: null, entra_consent_urls: null, domain_count: 0, job_error_count_7d: 0, last_report_at: null,
+    limits: { max_domains: null, max_pending_domains: null, sweep_budget_minutes: null, effective: { max_domains: 250, max_pending_domains: 25, sweep_budget_minutes: 30 } },
+    dns_sweep_stats: null, verify_sweep_stats: null,
     expected_admin_email: null, has_org_admin: true,
     ...overrides,
   };
@@ -208,6 +210,28 @@ describe("AdminOrganizations", () => {
     expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("see and manage every organization"));
     await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/admin/organizations/Alpha", { is_operator: true }));
     confirmSpy.mockRestore();
+  });
+
+  it("sets an organization's domain limit from a preset or a custom number", async () => {
+    getMock.mockImplementation(async (url: string) =>
+      url.includes("/users")
+        ? []
+        : { organizations: [org("Alpha")], has_more: false, summary: { total: 1, active: 1, suspended: 0, orgs_with_job_errors_7d: 0 } },
+    );
+    vi.mocked(api.patch).mockResolvedValue(org("Alpha"));
+
+    renderWithAppProviders(<AdminOrganizations />);
+    fireEvent.click(await screen.findByText("Alpha"));
+    const select = await screen.findByRole("combobox", { name: "Domains" });
+
+    fireEvent.change(select, { target: { value: "1000" } });
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/admin/organizations/Alpha", { max_domains: 1000 }));
+
+    fireEvent.change(select, { target: { value: "custom" } });
+    const custom = screen.getByRole("spinbutton", { name: "Domains, custom" });
+    fireEvent.change(custom, { target: { value: "400" } });
+    fireEvent.click(within(custom.parentElement!).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/admin/organizations/Alpha", { max_domains: 400 }));
   });
 
   it("lets a platform admin reset a local user's password from the org detail", async () => {

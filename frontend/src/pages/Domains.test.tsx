@@ -10,6 +10,7 @@ vi.mock("../auth/AuthContext", () => ({
 }));
 vi.mock("../hooks/useDomains", () => ({
   useDomains: vi.fn(),
+  useDomainUsage: vi.fn(() => ({ data: undefined })),
   useRankedDomains: vi.fn(),
   useVerifyDomain: vi.fn(),
   useDeleteDomain: vi.fn(),

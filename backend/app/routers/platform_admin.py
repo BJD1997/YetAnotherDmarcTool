@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +29,7 @@ from app.repositories.domains import list_hosted_domain_names_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
 from app.repositories.platform_admin import (
+    dns_sweep_seconds_since,
     get_admin_mfa_pending_challenge,
     get_platform_admin_by_email,
     get_unused_admin_recovery_code,
@@ -51,8 +53,7 @@ from app.schemas.platform_admin import (
     OrganizationCreateRequest,
     OrganizationUpdateRequest,
 )
-from app.services.auth import known_browser
-from app.services.auth import account_reset, oidc, session_manager, totp
+from app.services.auth import account_reset, known_browser, oidc, session_manager, totp
 from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.account_removal import removal_blocker
 from app.services.auth.rate_limit import (
@@ -68,6 +69,8 @@ from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
 from app.routers.sign_in_events import sign_in_event_out
 from app.services.auth.tokens import hash_token, new_opaque_token
+from app.services.dns_checks.sweep_stats import DEFAULT_SWEEP_BUDGET_MINUTES
+from app.services.domain_setup import domain_limits
 from app.services.cloudflare.dns_provisioner import release_authorization_records
 
 router = APIRouter(prefix="/admin", tags=["platform-admin"])
@@ -116,6 +119,24 @@ async def _org_out(db: AsyncSession, org: Organization, aggregates: dict | None 
         "domain_count": agg["domain_count"],
         "job_error_count_7d": agg["job_error_count_7d"],
         "last_report_at": agg["last_report_at"],
+        "limits": _limits_out(org),
+        "dns_sweep_stats": org.dns_sweep_stats,
+        "verify_sweep_stats": org.verify_sweep_stats,
+    }
+
+
+def _limits_out(org: Organization) -> dict:
+    """Set values (None: the default) and what applies."""
+    max_domains, max_pending = domain_limits(org)
+    return {
+        "max_domains": org.max_domains,
+        "max_pending_domains": org.max_pending_domains,
+        "sweep_budget_minutes": org.sweep_budget_minutes,
+        "effective": {
+            "max_domains": max_domains,
+            "max_pending_domains": max_pending,
+            "sweep_budget_minutes": org.sweep_budget_minutes or DEFAULT_SWEEP_BUDGET_MINUTES,
+        },
     }
 
 
@@ -617,6 +638,9 @@ async def update_organization(
         org.status = body.status
     if "expected_admin_email" in body.model_fields_set:
         org.expected_admin_email = str(body.expected_admin_email).lower() if body.expected_admin_email else None
+    for field in ("max_domains", "max_pending_domains", "sweep_budget_minutes"):
+        if field in body.model_fields_set:
+            setattr(org, field, getattr(body, field))
     await _commit_org(db)
     await db.refresh(org)
     return await _org_out(db, org)
@@ -951,6 +975,40 @@ async def list_job_runs_route(
             for run in runs
         ],
         "has_more": has_more,
+    }
+
+
+# More DNS sweep time than this in a day means the server is short of time
+# to check every domain every 6 hours.
+SLOW_SWEEP_HOURS_PER_DAY = 6
+
+
+@router.get("/sweeps")
+async def sweeps_overview(
+    db: AsyncSession = Depends(get_db), _admin: AdminPrincipal = Depends(get_current_platform_admin)
+) -> dict:
+    """Time the shared sweeps spend, in total and per organization, slowest first."""
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    dns_seconds = await dns_sweep_seconds_since(db, since)
+    orgs = (await db.execute(select(Organization))).scalars().all()
+
+    def _seconds(org: Organization) -> float:
+        return (org.dns_sweep_stats or {}).get("seconds", 0) + (org.verify_sweep_stats or {}).get("seconds", 0)
+
+    return {
+        "dns_seconds_24h": round(dns_seconds),
+        "slow_threshold_hours": SLOW_SWEEP_HOURS_PER_DAY,
+        "slow": dns_seconds > SLOW_SWEEP_HOURS_PER_DAY * 3600,
+        "organizations": [
+            {
+                "id": str(org.id),
+                "name": org.name,
+                "dns_sweep_stats": org.dns_sweep_stats,
+                "verify_sweep_stats": org.verify_sweep_stats,
+                "limits": _limits_out(org),
+            }
+            for org in sorted(orgs, key=_seconds, reverse=True)
+        ],
     }
 
 

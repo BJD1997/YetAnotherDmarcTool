@@ -11,6 +11,7 @@ import {
   type AdminOrganization, type AdminOrganizationUpdate, type AdminOrganizationsPage, type AdminOrgUser,
 } from "../../hooks/useAdmin";
 import { useClipboardFeedback } from "../../hooks/useClipboardFeedback";
+import { SweepLine } from "../../components/admin/sweeps";
 
 const STATUS_ROLE: Record<AdminOrganization["status"], "good" | "serious"> = {
   active: "good",
@@ -308,6 +309,8 @@ function OrgDetail({ org }: { org: AdminOrganization }) {
 
       <OrgUsersSection orgId={org.id} />
 
+      <LimitsSection org={org} />
+
       <OperatorAccessSection org={org} />
 
       <DeleteOrgSection org={org} />
@@ -427,6 +430,112 @@ function ExpectedAdminField({ org }: { org: AdminOrganization }) {
         >
           Save
         </button>
+      </div>
+    </div>
+  );
+}
+
+// Domains are checked in sweeps all organizations share: these keep one
+// organization from taking all of their time.
+function LimitsSection({ org }: { org: AdminOrganization }) {
+  const updateOrg = useUpdateAdminOrganization(org.id);
+  const error = updateOrg.error?.message ?? null;
+  return (
+    <div style={{ marginTop: "1rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
+      <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
+        Limits and sweeps
+      </div>
+      <p className="section-hint">
+        {org.domain_count} of {org.limits.effective.max_domains} domains. Lowering a limit removes nothing; it stops new
+        domains until the organization is under it again.
+      </p>
+      <div style={{ display: "flex", gap: "2rem", flexWrap: "wrap" }}>
+        <LimitField
+          label="Domains"
+          value={org.limits.max_domains}
+          fallback={250}
+          presets={[100, 1000]}
+          max={10_000}
+          onSave={(value) => updateOrg.mutate({ max_domains: value })}
+        />
+        <LimitField
+          label="Domains waiting for verification"
+          value={org.limits.max_pending_domains}
+          fallback={25}
+          presets={[10, 50]}
+          max={1_000}
+          onSave={(value) => updateOrg.mutate({ max_pending_domains: value })}
+        />
+        <LimitField
+          label="Minutes per sweep run"
+          value={org.limits.sweep_budget_minutes}
+          fallback={30}
+          presets={[10, 60]}
+          max={720}
+          onSave={(value) => updateOrg.mutate({ sweep_budget_minutes: value })}
+        />
+      </div>
+      {error && <div className="alert alert--critical" style={{ marginTop: "0.5rem" }}>{error}</div>}
+      <SweepLine label="Last DNS check run" stats={org.dns_sweep_stats} />
+      <SweepLine label="Last verification run" stats={org.verify_sweep_stats} />
+    </div>
+  );
+}
+
+// A preset saves at once; "Custom" shows a number field with Save.
+function LimitField({
+  label, value, fallback, presets, max, onSave,
+}: {
+  label: string;
+  value: number | null;
+  fallback: number;
+  presets: number[];
+  max: number;
+  onSave: (value: number | null) => void;
+}) {
+  const selected = value === null ? "default" : presets.includes(value) ? String(value) : "custom";
+  const [choice, setChoice] = useState(selected);
+  const [custom, setCustom] = useState(value !== null && selected === "custom" ? String(value) : "");
+  useEffect(() => setChoice(selected), [selected]);
+  const customNumber = Number(custom);
+  const customValid = Number.isInteger(customNumber) && customNumber >= 1 && customNumber <= max;
+  return (
+    <div>
+      <div className="muted" style={{ fontSize: "0.78rem" }}>{label}</div>
+      <div className="field-row" style={{ marginTop: "0.3rem" }}>
+        <select
+          className="input"
+          aria-label={label}
+          value={choice}
+          onChange={(e) => {
+            setChoice(e.target.value);
+            if (e.target.value === "default") onSave(null);
+            else if (e.target.value !== "custom") onSave(Number(e.target.value));
+          }}
+        >
+          <option value="default">Default ({fallback})</option>
+          {presets.map((preset) => (
+            <option key={preset} value={String(preset)}>{preset}</option>
+          ))}
+          <option value="custom">Custom…</option>
+        </select>
+        {choice === "custom" && (
+          <>
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={max}
+              value={custom}
+              onChange={(e) => setCustom(e.target.value)}
+              aria-label={`${label}, custom`}
+              style={{ width: "90px" }}
+            />
+            <button className="btn btn--secondary btn--sm" disabled={!customValid} onClick={() => onSave(customNumber)}>
+              Save
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

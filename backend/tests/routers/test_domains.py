@@ -305,3 +305,19 @@ async def test_only_so_many_domains_can_wait_for_verification(api, monkeypatch):
 
     assert refused.status_code == 409 and "wait for verification" in refused.json()["detail"]
     assert allowed.status_code == 201
+
+
+async def test_org_admins_see_how_many_domains_they_may_have(api):
+    from app.models.organization import Organization
+
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    await _add_domain(owner_factory, org, name="one.example")
+    async with owner_factory() as db:
+        (await db.get(Organization, org.id)).max_domains = 40
+        await db.commit()
+    await login_as(client, owner_factory, user)
+
+    body = (await client.get("/api/domains/usage")).json()
+
+    assert body == {"domains": 1, "pending": 1, "max_domains": 40, "max_pending": 25}

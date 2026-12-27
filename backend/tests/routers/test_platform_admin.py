@@ -839,3 +839,42 @@ async def test_platform_admin_can_make_a_member_org_admin(api):
 
     assert response.status_code == 200 and response.json()["role"] == "org_admin"
     assert (await client.get(f"/api/admin/organizations/{org.id}")).json()["has_org_admin"] is True
+
+
+async def test_domain_limits_and_sweep_budget_are_set_per_organization(api):
+    client, owner_factory = api
+    await login_as_platform_admin(client, owner_factory)
+    org_id = (await client.post("/api/admin/organizations", json={"name": "Limits Org"})).json()["id"]
+
+    custom = await client.patch(
+        f"/api/admin/organizations/{org_id}",
+        json={"max_domains": 1000, "max_pending_domains": 40, "sweep_budget_minutes": 10},
+    )
+    assert custom.json()["limits"]["effective"] == {"max_domains": 1000, "max_pending_domains": 40, "sweep_budget_minutes": 10}
+
+    back = await client.patch(f"/api/admin/organizations/{org_id}", json={"max_domains": None})
+    limits = back.json()["limits"]
+    assert limits["max_domains"] is None and limits["effective"]["max_domains"] == 250
+    assert limits["max_pending_domains"] == 40
+
+    too_big = await client.patch(f"/api/admin/organizations/{org_id}", json={"max_domains": 20_000})
+    assert too_big.status_code == 422
+
+
+async def test_sweeps_overview_lists_the_slowest_organization_first(api):
+    from app.models.organization import Organization
+
+    client, owner_factory = api
+    await login_as_platform_admin(client, owner_factory)
+    fast = (await client.post("/api/admin/organizations", json={"name": "Fast"})).json()["id"]
+    slow = (await client.post("/api/admin/organizations", json={"name": "Slow"})).json()["id"]
+    async with owner_factory() as db:
+        (await db.get(Organization, uuid.UUID(fast))).dns_sweep_stats = {"seconds": 3, "domains": 1}
+        (await db.get(Organization, uuid.UUID(slow))).dns_sweep_stats = {"seconds": 300, "domains": 90}
+        await db.commit()
+
+    body = (await client.get("/api/admin/sweeps")).json()
+
+    names = [o["name"] for o in body["organizations"]]
+    assert names.index("Slow") < names.index("Fast")
+    assert body["slow"] is False

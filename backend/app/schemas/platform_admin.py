@@ -66,6 +66,10 @@ class OrganizationUpdateRequest(_SignInFields):
     name: str | None = None
     status: OrganizationStatus | None = None
     is_operator: bool | None = None
+    # Sent as null: back to the default. Left out: unchanged.
+    max_domains: int | None = Field(default=None, ge=1, le=10_000)
+    max_pending_domains: int | None = Field(default=None, ge=1, le=1_000)
+    sweep_budget_minutes: int | None = Field(default=None, ge=1, le=720)
 
 
 class MailboxConsentRequest(BaseModel):

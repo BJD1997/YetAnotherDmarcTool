@@ -4,6 +4,8 @@ export const queryKeys = {
   domains: {
     all: ["domains"] as const,
     ranked: ["domains-ranked"] as const,
+    // Under "domains", so adding or removing a domain refreshes it too.
+    usage: ["domains", "usage"] as const,
     detail: (domainId: string) => ["domains", domainId] as const,
     leftOutReports: (domainId: string) => ["domains", domainId, "left-out-reports"] as const,
   },
@@ -30,6 +32,7 @@ export const queryKeys = {
     organizationUsers: (orgId: string) => ["admin-organization-users", orgId] as const,
     updates: ["admin-updates"] as const,
     jobRunsSummary: ["admin-job-runs-summary"] as const,
+    sweeps: ["admin-sweeps"] as const,
     jobRuns: (filters: string) => ["admin-job-runs", filters] as const,
   },
   currentUser: ["me"] as const,

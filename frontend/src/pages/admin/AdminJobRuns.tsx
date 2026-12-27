@@ -4,7 +4,10 @@ import { LoadMoreButton } from "../../components/shared/LoadMoreButton";
 import { DateRangeFilter, EMPTY_DATE_RANGE, setDateRangeParams } from "../../components/shared/DateRangeFilter";
 import { ReportFreshnessValue, RiskTile } from "../../components/overview/widgets";
 import { groupFailureStreaks } from "../../components/shared/failureStreaks";
-import { type AdminJobRun, useAdminJobRuns, useAdminJobRunsSummary, useAdminOrganizationNames } from "../../hooks/useAdmin";
+import { formatDuration, sweepSummary } from "../../components/admin/sweeps";
+import {
+  type AdminJobRun, useAdminJobRuns, useAdminJobRunsSummary, useAdminOrganizationNames, useAdminSweeps,
+} from "../../hooks/useAdmin";
 
 const JOB_TYPES = ["mailbox_poll", "dns_check"];
 const STATUSES = ["success", "failure"];
@@ -88,6 +91,8 @@ export default function AdminJobRuns() {
         </div>
       )}
 
+      <SweepsCard />
+
       <div className="field-row" style={{ marginBottom: "1.25rem" }}>
         <select className="input" value={orgFilter} onChange={(e) => setOrgFilter(e.target.value)}>
           <option value="">All organizations</option>
@@ -160,6 +165,55 @@ export default function AdminJobRuns() {
 
       <LoadMoreButton hasNextPage={query.hasNextPage} isFetchingNextPage={query.isFetchingNextPage} onClick={() => query.fetchNextPage()} />
     </section>
+  );
+}
+
+// Time the shared DNS sweeps take, per organization, slowest first: where
+// to lower a limit or a sweep budget when the server can't keep up.
+function SweepsCard() {
+  const { data } = useAdminSweeps();
+  if (!data) return null;
+  const orgs = data.organizations.filter((o) => o.dns_sweep_stats || o.verify_sweep_stats).slice(0, 10);
+  return (
+    <div className="card">
+      <div className="stat-row" style={{ marginBottom: orgs.length ? "0.75rem" : 0 }}>
+        <RiskTile
+          label="DNS check time (24h)"
+          value={formatDuration(data.dns_seconds_24h)}
+          role={data.slow ? "critical" : "good"}
+        />
+      </div>
+      {data.slow && (
+        <div className="alert alert--critical">
+          The DNS checks ran more than {data.slow_threshold_hours} hours in the last day. Domains may be checked less
+          often than every 6 hours. Lower the limits or minutes per sweep run of the slowest organizations below.
+        </div>
+      )}
+      {orgs.length > 0 && (
+        <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Organization</th>
+              <th>Last DNS check run</th>
+              <th>Last verification run</th>
+              <th>Minutes per run</th>
+            </tr>
+          </thead>
+          <tbody>
+            {orgs.map((o) => (
+              <tr key={o.id}>
+                <td>{o.name}</td>
+                <td>{o.dns_sweep_stats ? sweepSummary(o.dns_sweep_stats) : "—"}</td>
+                <td>{o.verify_sweep_stats ? sweepSummary(o.verify_sweep_stats) : "—"}</td>
+                <td className="num">{o.limits.effective.sweep_budget_minutes}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -16,6 +16,7 @@ from app.models.user import User
 from app.repositories.dmarc_reports import count_reports_for_domain, last_report_received_at_for_domain
 from app.repositories.domains import count_subdomains, get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
+from app.repositories.organizations import get_organization
 from app.schemas.domains import DetectedDomainAddRequest, DomainCreateRequest, DomainUpdateRequest
 from app.services.auth.rate_limit import domain_add_limiter, enforce, hosted_address_limiter
 from app.services.cloudflare.dns_provisioner import ensure_authorization_record, release_authorization_records
@@ -25,7 +26,14 @@ from app.services.dns_checks.domain_verification import (
     apply_domain_verification,
     verification_record_name,
 )
-from app.services.domain_setup import DomainLimitReached, add_detected_domain, add_domain, attribute_reports
+from app.services.domain_setup import (
+    DomainLimitReached,
+    add_detected_domain,
+    add_domain,
+    attribute_reports,
+    domain_limits,
+    domain_usage,
+)
 from app.services.dmarc_analytics import service_breakdown_multi
 from app.services.rating.domain_rating import (
     compute_domain_rating,
@@ -136,6 +144,14 @@ async def add_detected(
         raise HTTPException(status.HTTP_409_CONFLICT, "this domain is already registered")
     await db.commit()
     return result
+
+
+@router.get("/usage")
+async def domain_usage_route(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
+    """How many domains the organization has, and may have."""
+    total, pending = await domain_usage(db, user.organization_id)
+    max_domains, max_pending = domain_limits(await get_organization(db, user.organization_id))
+    return {"domains": total, "pending": pending, "max_domains": max_domains, "max_pending": max_pending}
 
 
 @router.get("/ranked")

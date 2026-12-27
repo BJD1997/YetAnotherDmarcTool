@@ -33,8 +33,7 @@ from app.schemas.auth import (
     SetPasswordRequest,
     VerifyOtpRequest,
 )
-from app.services.auth import known_browser
-from app.services.auth import account_reset, entra_oidc, oauth_cookies, pkce, session_manager, totp
+from app.services.auth import account_reset, entra_oidc, known_browser, oauth_cookies, pkce, session_manager, totp
 from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.rate_limit import (
     check_account_otp,

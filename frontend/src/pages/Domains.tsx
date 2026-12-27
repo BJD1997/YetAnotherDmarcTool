@@ -20,6 +20,7 @@ import type { RankedDomain } from "../api/overview";
 import { noDataRecommendation } from "../api/overview";
 import { useAuth } from "../auth/AuthContext";
 import CopyValue from "../components/CopyValue";
+import DomainUsageNote from "../components/settings/DomainUsageNote";
 import { ReportFreshnessValue } from "../components/overview/widgets";
 import { MAIL_PROFILE_LABELS, VerificationBadge } from "../components/domain/shared";
 import { useDeleteDomain, useDomains, useRankedDomains, useUpdateDomain, useVerifyDomain } from "../hooks/useDomains";
@@ -52,6 +53,7 @@ export default function Domains() {
           <p className="page-subtitle">
             A domain must be verified (proof you control its DNS) before any best-practice checks run against it.
           </p>
+          {canManage && <DomainUsageNote style={{ marginTop: "0.3rem" }} />}
         </div>
         {canManage && (
           <Link to="/settings/domains" className="btn btn--secondary btn--sm">
