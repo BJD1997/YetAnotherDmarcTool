@@ -195,20 +195,6 @@ def _part_out(part) -> dict | None:
     return {"score": part.score, "grade": part.grade, "factors": _factors_out(part.factors)}
 
 
-@router.get("/domains/{domain_id}/dmarc/sources")
-async def dmarc_sources(
-    domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
-) -> list[dict]:
-    """Per-sending-service breakdown (not per raw source_ip — header_from is
-    constant per domain so grouping by it, as this endpoint used to, added
-    nothing; source_ip alone is the real grouping key, further rolled up by
-    identified sending service)."""
-    await get_owned_domain(db, domain_id, user.organization_id)
-    services = await service_breakdown(db, domain_id)
-    await db.commit()  # persists any newly-resolved source_ip_identities cache rows
-    return services
-
-
 def _sender_review_out(review: SenderReview) -> dict:
     return {
         "status": review.status.value,
@@ -219,44 +205,6 @@ def _sender_review_out(review: SenderReview) -> dict:
     }
 
 
-@router.get("/domains/{domain_id}/dmarc/sender-inventory")
-async def sender_inventory(
-    domain_id: uuid.UUID,
-    days: int | None = Query(None, ge=1, le=365),
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-) -> list[dict]:
-    """Richer sibling of /dmarc/sources: the same per-service breakdown,
-    joined against sender_reviews for approval status/owner/notes. Any
-    service seen here with no existing review row gets one lazily
-    upserted with status=pending — this doubles as "new sender" detection
-    via the row's created_at, no separate first-seen tracking needed.
-
-    `days` windows to senders with traffic in the last N days, so retired
-    senders/IPs (a decommissioned host) drop out of the view; omitted = all-time.
-
-    Empty until the domain is verified, like its rating and DNS checks."""
-    domain = await get_owned_domain(db, domain_id, user.organization_id)
-    if domain.verification_status != DomainVerificationStatus.verified:
-        return []
-    since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
-    services = await service_breakdown(db, domain_id, since=since)
-    if not services:
-        return []
-
-    review_rows = await dmarc_reports_repo.list_sender_reviews_for_domain(db, domain_id)
-    reviews_by_label = {r.service_label: r for r in review_rows}
-
-    missing_labels = [s["service_label"] for s in services if s["service_label"] not in reviews_by_label]
-    if missing_labels:
-        await dmarc_reports_repo.upsert_missing_sender_reviews(db, user.organization_id, domain_id, missing_labels)
-        review_rows = await dmarc_reports_repo.list_sender_reviews_for_domain(db, domain_id)
-        reviews_by_label = {r.service_label: r for r in review_rows}
-    await db.commit()
-
-    return [{**s, **_sender_review_out(reviews_by_label[s["service_label"]])} for s in services]
-
-
 @router.get("/dmarc/sender-inventory")
 async def sender_inventory_multi(
     domain_ids: list[uuid.UUID] = Query(...),
@@ -264,8 +212,11 @@ async def sender_inventory_multi(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, list[dict]]:
-    """Batched sibling of GET /domains/{domain_id}/dmarc/sender-inventory for
-    the Overview page, which needs every domain's inventory on one page load.
+    """Per domain, its senders with their review (approval status, owner,
+    notes). A sender without a review row gets one with status=pending, whose
+    created_at doubles as "first seen". `days` leaves out senders without
+    traffic in the last N days; omitted = all-time. Batched for the Overview
+    page, which needs every domain's inventory on one page load.
     Firing that as N per-domain requests meant N concurrent DB connections
     each held for the duration of service_breakdown's DNS-bound identify_many
     call — see service_breakdown_multi's docstring for why that's the shape
@@ -648,36 +599,14 @@ async def dmarc_record_detail(
     }
 
 
-@router.get("/dmarc/unmatched")
-async def unmatched_reports(
-    limit: int = Query(50, ge=1, le=200),
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-) -> list[dict]:
-    """Aggregate reports whose policy_published domain didn't match any
-    registered Domain in this org — surfaced rather than silently dropped
-    (see domain_matcher.py)."""
-    reports = await dmarc_reports_repo.list_unmatched_aggregate_reports(db, user.organization_id, limit)
-    return [
-        {
-            "id": str(r.id),
-            "org_name": r.org_name,
-            "report_id": r.report_id,
-            "policy_published_domain": r.policy_published_domain,
-            "received_at": r.received_at.isoformat(),
-        }
-        for r in reports
-    ]
-
-
 @router.get("/dmarc/detected-domains")
 async def detected_domains(
     db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[dict]:
     """Distinct domain names seen in reports that didn't match anything
-    registered — the same unmatched bucket as /dmarc/unmatched, but grouped
-    by domain name (across aggregate, TLS-RPT, and forensic reports) so it
-    reads as "domains you could add" rather than a raw report list. Each
+    registered, grouped by domain name (across aggregate, TLS-RPT, and
+    forensic reports) so it reads as "domains you could add" rather than a
+    raw report list. Each
     entry is annotated with whether it looks like a subdomain of a domain
     you've already registered (in which case "Add" can create it correctly
     parented in one step) or of another *detected* domain (informational —

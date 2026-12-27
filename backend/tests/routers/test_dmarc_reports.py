@@ -185,18 +185,6 @@ async def test_domain_rating_verified_insufficient_data(api):
     assert body["score"] is None
 
 
-async def test_dmarc_sources_empty(api):
-    client, owner_factory = api
-    org, user = await seed_org_and_user(owner_factory)
-    await login_as(client, owner_factory, user)
-    domain = await _add_domain(owner_factory, org)
-
-    response = await client.get(f"/api/domains/{domain.id}/dmarc/sources")
-
-    assert response.status_code == 200
-    assert response.json() == []
-
-
 async def test_sender_inventory_lazily_creates_pending_reviews(api):
     client, owner_factory = api
     org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
@@ -205,10 +193,10 @@ async def test_sender_inventory_lazily_creates_pending_reviews(api):
     report = await _add_aggregate_report(owner_factory, org, domain)
     await _add_aggregate_record(owner_factory, org, domain, report, source_ip="203.0.113.10", count=5)
 
-    response = await client.get(f"/api/domains/{domain.id}/dmarc/sender-inventory")
+    response = await client.get("/api/dmarc/sender-inventory", params={"domain_ids": [str(domain.id)]})
 
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()[str(domain.id)]
     assert len(body) == 1
     assert body[0]["service_label"] == "203.0.113.10"  # ip_fallback label == the IP
     assert body[0]["status"] == "pending"
@@ -223,15 +211,17 @@ async def test_sender_inventory_second_call_reuses_existing_review(api):
     report = await _add_aggregate_report(owner_factory, org, domain)
     await _add_aggregate_record(owner_factory, org, domain, report, source_ip="203.0.113.10")
 
-    first = await client.get(f"/api/domains/{domain.id}/dmarc/sender-inventory")
+    query = {"domain_ids": [str(domain.id)]}
+    first = await client.get("/api/dmarc/sender-inventory", params=query)
     await client.patch(
         f"/api/domains/{domain.id}/dmarc/sender-inventory/203.0.113.10", json={"status": "approved", "owner": "IT"}
     )
-    second = await client.get(f"/api/domains/{domain.id}/dmarc/sender-inventory")
+    second = await client.get("/api/dmarc/sender-inventory", params=query)
 
     assert first.status_code == 200 and second.status_code == 200
-    assert second.json()[0]["status"] == "approved"
-    assert second.json()[0]["owner"] == "IT"
+    [sender] = second.json()[str(domain.id)]
+    assert sender["status"] == "approved"
+    assert sender["owner"] == "IT"
 
 
 async def test_sender_inventory_multi_batches_across_domains(api):
@@ -798,22 +788,6 @@ async def test_dmarc_reports_grouped_respects_date_range(api):
     body = response.json()
     assert {row["key"] for row in body} == {"203.0.113.2"}
     assert body[0]["message_count"] == 5
-
-
-async def test_unmatched_reports_lists_only_domainless_reports(api):
-    client, owner_factory = api
-    org, user = await seed_org_and_user(owner_factory)
-    await login_as(client, owner_factory, user)
-    domain = await _add_domain(owner_factory, org)
-    await _add_aggregate_report(owner_factory, org, domain, org_name="matched-reporter.com")
-    await _add_aggregate_report(owner_factory, org, None, org_name="unmatched-reporter.com")
-
-    response = await client.get("/api/dmarc/unmatched")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert len(body) == 1
-    assert body[0]["org_name"] == "unmatched-reporter.com"
 
 
 async def test_detected_domains_surfaces_unregistered_header_from(api):

@@ -1,9 +1,9 @@
 """Per-sending-service DMARC volume/alignment breakdown for a domain.
 Extracted out of the dmarc_reports router so it has a single implementation
-shared by /domains/{id}/dmarc/sources, /domains/{id}/dmarc/sender-inventory,
-and the action-queue's unknown_sender_above_threshold rule — all three need
-the exact same "aggregate per source_ip, identify via PTR, roll up by
-service" computation, not three copies of it."""
+shared by the senders list, the ratings, the policy and SPF builders, and the
+action-queue's unknown_sender_above_threshold rule — all of them need the
+exact same "aggregate per source_ip, identify via PTR, roll up by service"
+computation, not a copy each."""
 
 import uuid
 from datetime import datetime
@@ -181,7 +181,7 @@ async def service_breakdown(db: AsyncSession, domain_id: uuid.UUID, *, since: da
     uncommitted, deliberately. A commit here would end the calling request's
     SET LOCAL app.current_org_id scope (see app/db/rls.py), silently
     breaking RLS for any query the caller runs afterward — which several
-    callers do (sender_inventory queries sender_reviews right after this;
+    callers do (dmarc_policy_builder checks policy readiness right after this;
     the action-queue router calls this once per domain in a loop, and a
     mid-loop commit would drop RLS context for every later iteration).
     Callers must commit once, themselves, after all their own RLS-scoped

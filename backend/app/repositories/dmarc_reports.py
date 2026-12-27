@@ -531,41 +531,12 @@ async def list_reviewed_service_labels_for_domain(db: AsyncSession, domain_id: U
     return {row[0] for row in result.all()}
 
 
-async def upsert_missing_sender_reviews(
-    db: AsyncSession, organization_id: UUID, domain_id: UUID, service_labels: list[str]
-) -> None:
-    """Lazily creates a pending SenderReview row for every label in
-    `service_labels` that doesn't already have one. ON CONFLICT DO NOTHING
-    rather than get-then-insert — two orgs' (or two tabs') page-loads racing
-    on the same (domain_id, service_label) shouldn't 500 on the unique
-    constraint, same race-tolerant spirit as identify_many's cache upsert."""
-    if not service_labels:
-        return
-    stmt = pg_insert(SenderReview).values(
-        [
-            {
-                "id": uuid4(),
-                "organization_id": organization_id,
-                "domain_id": domain_id,
-                "service_label": label,
-                "status": SenderReviewStatus.pending.value,
-            }
-            for label in service_labels
-        ]
-    )
-    stmt = stmt.on_conflict_do_nothing(index_elements=["domain_id", "service_label"])
-    await db.execute(stmt)
-    await db.flush()
-
-
 async def upsert_missing_sender_reviews_multi(
     db: AsyncSession, organization_id: UUID, missing: list[tuple[UUID, str]]
 ) -> None:
-    """Same lazy-create as upsert_missing_sender_reviews, batched across
-    domains: one INSERT for every (domain_id, service_label) pair across
-    all requested domains that doesn't already have a review row, still
-    ON CONFLICT DO NOTHING for the same cross-tab/cross-request race
-    tolerance."""
+    """Creates a pending SenderReview row for every (domain_id, label) pair
+    without one. ON CONFLICT DO NOTHING, so two page loads racing on the
+    same pair don't fail on the unique constraint."""
     if not missing:
         return
     for start in range(0, len(missing), INSERT_CHUNK):
@@ -1050,8 +1021,8 @@ async def per_source_ip_volume_breakdown_multi(
 async def dismiss_detected_domain_name(db: AsyncSession, *, organization_id: UUID, name: str, dismissed_by: UUID) -> None:
     """ON CONFLICT DO NOTHING rather than add()-then-catch: dismissing an
     already-dismissed name (e.g. a retried click) is a no-op, not an
-    error — same race-tolerant idiom as sender_inventory's SenderReview
-    upsert."""
+    error — same race-tolerant idiom as
+    upsert_missing_sender_reviews_multi."""
     stmt = pg_insert(DismissedDetectedDomain).values(
         organization_id=organization_id, name=name, dismissed_by=dismissed_by
     )

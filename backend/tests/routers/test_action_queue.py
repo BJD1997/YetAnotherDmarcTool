@@ -462,7 +462,6 @@ async def test_unverified_domain_shows_no_senders_yet(api):
         disposition=Disposition.reject, dkim_result=AuthResult.fail, spf_result=AuthResult.fail,
     )
 
-    assert (await client.get(f"/api/domains/{domain.id}/dmarc/sender-inventory")).json() == []
     assert (await client.get("/api/dmarc/sender-inventory", params={"domain_ids": [str(domain.id)]})).json() == {}
     items = (await client.get("/api/action-queue")).json()
     assert not any("203.0.113.95" in (i["title"] + (i["link_path"] or "")) for i in items)

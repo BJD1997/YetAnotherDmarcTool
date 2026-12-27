@@ -219,7 +219,12 @@ async def test_list_organizations_requires_admin(api):
     assert response.status_code == 401
 
 
-async def test_create_and_get_organization(api):
+async def _listed_org(client, org_id) -> dict | None:
+    orgs = (await client.get("/api/admin/organizations")).json()["organizations"]
+    return next((o for o in orgs if o["id"] == str(org_id)), None)
+
+
+async def test_create_and_list_organization(api):
     client, owner_factory = api
     await login_as_platform_admin(client, owner_factory)
 
@@ -228,18 +233,7 @@ async def test_create_and_get_organization(api):
     org_id = create_response.json()["id"]
     assert create_response.json()["domain_count"] == 0
 
-    get_response = await client.get(f"/api/admin/organizations/{org_id}")
-    assert get_response.status_code == 200
-    assert get_response.json()["name"] == "Acme Corp"
-
-
-async def test_get_organization_not_found(api):
-    client, owner_factory = api
-    await login_as_platform_admin(client, owner_factory)
-
-    response = await client.get("/api/admin/organizations/00000000-0000-0000-0000-000000000000")
-
-    assert response.status_code == 404
+    assert (await _listed_org(client, org_id))["name"] == "Acme Corp"
 
 
 async def test_update_organization(api):
@@ -261,7 +255,7 @@ async def test_delete_organization(api):
     response = await client.delete(f"/api/admin/organizations/{org_id}")
 
     assert response.status_code == 204
-    assert (await client.get(f"/api/admin/organizations/{org_id}")).status_code == 404
+    assert await _listed_org(client, org_id) is None
 
 
 async def test_delete_operator_organization_blocked(api):
@@ -832,13 +826,12 @@ async def test_platform_admin_can_make_a_member_org_admin(api):
     await login_as_platform_admin(client, owner_factory)
     org, member = await seed_org_and_user(owner_factory, role=UserRole.member, entra=True)
 
-    org_before = (await client.get(f"/api/admin/organizations/{org.id}")).json()
-    assert org_before["has_org_admin"] is False
+    assert (await _listed_org(client, org.id))["has_org_admin"] is False
 
     response = await client.post(f"/api/admin/organizations/{org.id}/users/{member.id}/make-org-admin")
 
     assert response.status_code == 200 and response.json()["role"] == "org_admin"
-    assert (await client.get(f"/api/admin/organizations/{org.id}")).json()["has_org_admin"] is True
+    assert (await _listed_org(client, org.id))["has_org_admin"] is True
 
 
 async def test_domain_limits_and_sweep_budget_are_set_per_organization(api):

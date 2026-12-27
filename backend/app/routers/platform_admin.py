@@ -583,22 +583,9 @@ async def list_organization_names(
     db: AsyncSession = Depends(get_db), _admin: AdminPrincipal = Depends(get_current_platform_admin)
 ) -> list[dict]:
     """Unpaginated id+name pairs for picker/lookup UI — see
-    list_all_organization_names. Registered before /organizations/{org_id}
-    so "names" is never mistaken for an org_id path segment."""
+    list_all_organization_names."""
     rows = await list_all_organization_names(db)
     return [{"id": str(row.id), "name": row.name} for row in rows]
-
-
-@router.get("/organizations/{org_id}")
-async def get_organization_route(
-    org_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    _admin: AdminPrincipal = Depends(get_current_platform_admin),
-) -> dict:
-    org = await get_organization(db, org_id)
-    if org is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "organization not found")
-    return await _org_out(db, org)
 
 
 async def _is_callers_org(db: AsyncSession, admin: AdminPrincipal, org: Organization) -> bool:

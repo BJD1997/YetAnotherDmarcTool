@@ -114,8 +114,6 @@ def _cross_org_requests(b) -> list[tuple[str, str]]:
         ("GET", f"/api/domains/{d}/dmarc/rua-check"),
         ("GET", f"/api/domains/{d}/dmarc/summary"),
         ("GET", f"/api/domains/{d}/rating"),
-        ("GET", f"/api/domains/{d}/dmarc/sources"),
-        ("GET", f"/api/domains/{d}/dmarc/sender-inventory"),
         ("PATCH", f"/api/domains/{d}/dmarc/sender-inventory/some-label"),
         ("GET", f"/api/domains/{d}/dmarc/reports/by-day"),
         ("GET", f"/api/domains/{d}/dmarc/reports/summary"),
