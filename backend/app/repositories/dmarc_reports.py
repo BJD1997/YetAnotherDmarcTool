@@ -1,8 +1,9 @@
+import dataclasses
 from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, column, delete, exists, func, or_, select, true, update
+from sqlalchemy import BigInteger, and_, any_, case, cast, column, delete, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -11,12 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.dismissed_detected_domain import DismissedDetectedDomain
 from app.models.dmarc_aggregate import DmarcAggregateRecord, DmarcAggregateReport
 from app.models.dmarc_forensic import DmarcForensicReport
+from app.db.arrays import INSERT_CHUNK, inet_array
 from app.models.domain import Domain
 from app.models.enums import AuthResult, Disposition, DomainVerificationStatus, ReportSenderCheck, SenderReviewStatus
 from app.models.sender_review import SenderReview
 from app.models.source_ip_identity import SourceIpIdentity
 from app.models.tls_rpt import TlsRptReport
-from app.services.ingestion.sender_auth import decide_sql
+from app.models.trusted_reporter import TrustedReporter
+from app.services.ingestion.clean_values import policy as clean_policy
+from app.services.ingestion.sender_auth import PASSING_DMARC, decide_sql
 from app.services.pagination import keyset_paginate
 
 
@@ -259,6 +263,8 @@ async def recent_dkim_selectors_for_org(db: AsyncSession, organization_id: UUID,
             DmarcAggregateRecord.organization_id == organization_id,
             DmarcAggregateRecord.domain_id.is_not(None),
             DmarcAggregateReport.date_range_begin >= since,
+            # A failed signature can name any selector.
+            entries.c.value["result"].astext == "pass",
             # Mail from senders blocked for that domain doesn't suggest selectors.
             ~exists(
                 select(SourceIpIdentity.source_ip)
@@ -304,8 +310,16 @@ async def dmarc_disposition_breakdown(db: AsyncSession, domain_id: UUID) -> dict
     return {disposition.value: count for disposition, count in rows.all()}
 
 
-async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
-    """(total_count, dmarc_pass_count) over the window starting at `since`,
+@dataclasses.dataclass(frozen=True)
+class AuthCounts:
+    total: int
+    dmarc_pass: int
+    spf_pass: int
+    dkim_pass: int
+
+
+async def windowed_auth_counts_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> AuthCounts:
+    """Message counts (total, DMARC/SPF/DKIM pass) over the window starting at `since`,
     excluding traffic from senders explicitly marked blocked (SenderReview)
     — confirmed spoofing/abuse a domain owner has already dealt with
     shouldn't keep dragging the rating down forever. Pending/unreviewed
@@ -331,11 +345,13 @@ async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, s
         .join(SenderReview, SenderReview.service_label == SourceIpIdentity.service_label)
         .where(SenderReview.domain_id == domain_id, SenderReview.status == SenderReviewStatus.blocked)
     )
-    total_count, pass_count = (
+    total_count, pass_count, spf_count, dkim_count = (
         await db.execute(
             select(
                 func.coalesce(func.sum(DmarcAggregateRecord.count), 0),
                 func.coalesce(func.sum(case((dmarc_pass, DmarcAggregateRecord.count), else_=0)), 0),
+                func.coalesce(func.sum(case((DmarcAggregateRecord.spf_result == AuthResult.pass_, DmarcAggregateRecord.count), else_=0)), 0),
+                func.coalesce(func.sum(case((DmarcAggregateRecord.dkim_result == AuthResult.pass_, DmarcAggregateRecord.count), else_=0)), 0),
             )
             .select_from(DmarcAggregateRecord)
             .join(DmarcAggregateReport, DmarcAggregateReport.id == DmarcAggregateRecord.report_id)
@@ -346,7 +362,38 @@ async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, s
             )
         )
     ).one()
-    return int(total_count), int(pass_count)
+    return AuthCounts(int(total_count), int(pass_count), int(spf_count), int(dkim_count))
+
+
+async def report_spread_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
+    """(days with reports, reporting organizations) since `since`, blocked senders left out."""
+    blocked_source_ips = (
+        select(SourceIpIdentity.source_ip)
+        .join(SenderReview, SenderReview.service_label == SourceIpIdentity.service_label)
+        .where(SenderReview.domain_id == domain_id, SenderReview.status == SenderReviewStatus.blocked)
+    )
+    days, reporters = (
+        await db.execute(
+            select(
+                func.count(func.distinct(func.date(DmarcAggregateReport.date_range_begin))),
+                func.count(func.distinct(func.lower(DmarcAggregateReport.org_name))),
+            )
+            .select_from(DmarcAggregateRecord)
+            .join(DmarcAggregateReport, DmarcAggregateReport.id == DmarcAggregateRecord.report_id)
+            .where(
+                DmarcAggregateRecord.domain_id == domain_id,
+                DmarcAggregateReport.date_range_begin >= since,
+                DmarcAggregateRecord.source_ip.not_in(blocked_source_ips),
+            )
+        )
+    ).one()
+    return int(days), int(reporters)
+
+
+async def windowed_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> tuple[int, int]:
+    """(total_count, dmarc_pass_count): see windowed_auth_counts_excluding_blocked."""
+    counts = await windowed_auth_counts_excluding_blocked(db, domain_id, since)
+    return counts.total, counts.dmarc_pass
 
 
 async def daily_totals_excluding_blocked(db: AsyncSession, domain_id: UUID, since: datetime) -> list[tuple]:
@@ -392,7 +439,7 @@ async def sender_auth_details(db: AsyncSession, domain_id: UUID, ips: list[str],
         .join(DmarcAggregateReport, DmarcAggregateReport.id == DmarcAggregateRecord.report_id)
         .where(
             DmarcAggregateRecord.domain_id == domain_id,
-            DmarcAggregateRecord.source_ip.in_(ips),
+            DmarcAggregateRecord.source_ip == any_(inet_array(ips)),
             DmarcAggregateReport.date_range_begin >= since,
         )
     )
@@ -416,15 +463,23 @@ async def sender_auth_details(db: AsyncSession, domain_id: UUID, ips: list[str],
     return out
 
 
+def _about_the_domain_itself():
+    """Reports about the domain's own record: a report on a subdomain that
+    has none is matched to its parent, but its policy isn't the parent's."""
+    return func.lower(DmarcAggregateReport.policy_published_domain) == func.lower(Domain.name)
+
+
 async def latest_published_policy_for_domain(db: AsyncSession, domain_id: UUID) -> str | None:
-    return (
+    value = (
         await db.execute(
             select(DmarcAggregateReport.policy_p)
-            .where(DmarcAggregateReport.domain_id == domain_id)
+            .join(Domain, Domain.id == DmarcAggregateReport.domain_id)
+            .where(DmarcAggregateReport.domain_id == domain_id, _about_the_domain_itself())
             .order_by(DmarcAggregateReport.received_at.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
+    return clean_policy(value)
 
 
 async def policy_p_by_day_since(db: AsyncSession, domain_id: UUID, since: datetime) -> Sequence:
@@ -436,7 +491,12 @@ async def policy_p_by_day_since(db: AsyncSession, domain_id: UUID, since: dateti
     return (
         await db.execute(
             select(day_col, DmarcAggregateReport.policy_p)
-            .where(DmarcAggregateReport.domain_id == domain_id, DmarcAggregateReport.date_range_begin >= since)
+            .join(Domain, Domain.id == DmarcAggregateReport.domain_id)
+            .where(
+                DmarcAggregateReport.domain_id == domain_id,
+                DmarcAggregateReport.date_range_begin >= since,
+                _about_the_domain_itself(),
+            )
             .distinct()
             .order_by(day_col.desc())
         )
@@ -471,57 +531,29 @@ async def list_reviewed_service_labels_for_domain(db: AsyncSession, domain_id: U
     return {row[0] for row in result.all()}
 
 
-async def upsert_missing_sender_reviews(
-    db: AsyncSession, organization_id: UUID, domain_id: UUID, service_labels: list[str]
-) -> None:
-    """Lazily creates a pending SenderReview row for every label in
-    `service_labels` that doesn't already have one. ON CONFLICT DO NOTHING
-    rather than get-then-insert — two orgs' (or two tabs') page-loads racing
-    on the same (domain_id, service_label) shouldn't 500 on the unique
-    constraint, same race-tolerant spirit as identify_many's cache upsert."""
-    if not service_labels:
-        return
-    stmt = pg_insert(SenderReview).values(
-        [
-            {
-                "id": uuid4(),
-                "organization_id": organization_id,
-                "domain_id": domain_id,
-                "service_label": label,
-                "status": SenderReviewStatus.pending.value,
-            }
-            for label in service_labels
-        ]
-    )
-    stmt = stmt.on_conflict_do_nothing(index_elements=["domain_id", "service_label"])
-    await db.execute(stmt)
-    await db.flush()
-
-
 async def upsert_missing_sender_reviews_multi(
     db: AsyncSession, organization_id: UUID, missing: list[tuple[UUID, str]]
 ) -> None:
-    """Same lazy-create as upsert_missing_sender_reviews, batched across
-    domains: one INSERT for every (domain_id, service_label) pair across
-    all requested domains that doesn't already have a review row, still
-    ON CONFLICT DO NOTHING for the same cross-tab/cross-request race
-    tolerance."""
+    """Creates a pending SenderReview row for every (domain_id, label) pair
+    without one. ON CONFLICT DO NOTHING, so two page loads racing on the
+    same pair don't fail on the unique constraint."""
     if not missing:
         return
-    stmt = pg_insert(SenderReview).values(
-        [
-            {
-                "id": uuid4(),
-                "organization_id": organization_id,
-                "domain_id": domain_id,
-                "service_label": label,
-                "status": SenderReviewStatus.pending.value,
-            }
-            for domain_id, label in missing
-        ]
-    )
-    stmt = stmt.on_conflict_do_nothing(index_elements=["domain_id", "service_label"])
-    await db.execute(stmt)
+    for start in range(0, len(missing), INSERT_CHUNK):
+        stmt = pg_insert(SenderReview).values(
+            [
+                {
+                    "id": uuid4(),
+                    "organization_id": organization_id,
+                    "domain_id": domain_id,
+                    "service_label": label,
+                    "status": SenderReviewStatus.pending.value,
+                }
+                for domain_id, label in missing[start:start + INSERT_CHUNK]
+            ]
+        )
+        stmt = stmt.on_conflict_do_nothing(index_elements=["domain_id", "service_label"])
+        await db.execute(stmt)
     await db.flush()
 
 
@@ -863,7 +895,7 @@ async def unmatched_tls_rpt_domain_counts(db: AsyncSession, organization_id: UUI
         select(
             TlsRptReport.policy_domain,
             func.count(func.distinct(TlsRptReport.id)),
-            func.coalesce(func.sum(TlsRptReport.summary_success_count + TlsRptReport.summary_failure_count), 0),
+            func.coalesce(func.sum(cast(TlsRptReport.summary_success_count, BigInteger) + cast(TlsRptReport.summary_failure_count, BigInteger)), 0),
         )
         .where(TlsRptReport.organization_id == organization_id, TlsRptReport.domain_id.is_(None))
         .group_by(TlsRptReport.policy_domain)
@@ -989,8 +1021,8 @@ async def per_source_ip_volume_breakdown_multi(
 async def dismiss_detected_domain_name(db: AsyncSession, *, organization_id: UUID, name: str, dismissed_by: UUID) -> None:
     """ON CONFLICT DO NOTHING rather than add()-then-catch: dismissing an
     already-dismissed name (e.g. a retried click) is a no-op, not an
-    error — same race-tolerant idiom as sender_inventory's SenderReview
-    upsert."""
+    error — same race-tolerant idiom as
+    upsert_missing_sender_reviews_multi."""
     stmt = pg_insert(DismissedDetectedDomain).values(
         organization_id=organization_id, name=name, dismissed_by=dismissed_by
     )
@@ -1070,33 +1102,90 @@ async def apply_report_sender_check(db: AsyncSession, organization_id: UUID, mod
     )
 
 
-async def delete_unverified_aggregate_duplicate(db: AsyncSession, report: DmarcAggregateReport) -> None:
+async def trusted_reporter_domains(db: AsyncSession, organization_id: UUID) -> frozenset[str]:
+    rows = await db.execute(select(TrustedReporter.domain).where(TrustedReporter.organization_id == organization_id))
+    return frozenset(rows.scalars())
+
+
+async def trust_reporter(db: AsyncSession, organization_id: UUID, domain: str, user_id: UUID | None) -> None:
+    """Idempotent. Callers re-evaluate stored reports afterwards
+    (apply_report_sender_check)."""
+    await db.execute(
+        pg_insert(TrustedReporter)
+        .values(id=uuid4(), organization_id=organization_id, domain=domain, trusted_by=user_id)
+        .on_conflict_do_nothing(constraint="uq_trusted_reporters_org_domain")
+    )
+
+
+async def untrust_reporter(db: AsyncSession, organization_id: UUID, domain: str) -> bool:
+    result = await db.execute(
+        delete(TrustedReporter).where(TrustedReporter.organization_id == organization_id, TrustedReporter.domain == domain)
+    )
+    return result.rowcount > 0
+
+
+def _not_authentic(model):
+    """SQL form of not is_authentic_reporter."""
+    return ~and_(
+        model.sender_origin == "external",
+        model.sender_dmarc.in_(sorted(PASSING_DMARC)),
+        model.sender_matches_reporter.is_(True),
+    )
+
+
+async def delete_unverified_aggregate_duplicate(
+    db: AsyncSession, report: DmarcAggregateReport, *, inauthentic_only: bool = False
+) -> None:
     """Clears the way for a sender-verified report: an earlier copy with the
-    same natural key whose sender failed authentication was most likely
-    forged to squat that key (its records go with it via ON DELETE CASCADE)."""
-    await db.execute(
-        delete(DmarcAggregateReport).where(
-            DmarcAggregateReport.organization_id == report.organization_id,
-            DmarcAggregateReport.org_name == report.org_name,
-            DmarcAggregateReport.report_id == report.report_id,
-            DmarcAggregateReport.policy_published_domain == report.policy_published_domain,
-            DmarcAggregateReport.sender_verified.is_(False),
-        )
-    )
+    same natural key that isn't counted was most likely forged to squat that
+    key (its records go with it via ON DELETE CASCADE).
+    inauthentic_only: for an incoming report that is authentic but not
+    counted; it only replaces copies that failed authentication."""
+    conditions = [
+        DmarcAggregateReport.organization_id == report.organization_id,
+        DmarcAggregateReport.org_name == report.org_name,
+        DmarcAggregateReport.report_id == report.report_id,
+        DmarcAggregateReport.policy_published_domain == report.policy_published_domain,
+        DmarcAggregateReport.sender_verified.is_(False),
+    ]
+    if inauthentic_only:
+        conditions.append(_not_authentic(DmarcAggregateReport))
+    await db.execute(delete(DmarcAggregateReport).where(*conditions))
 
 
-async def delete_unverified_tls_rpt_duplicate(db: AsyncSession, report: TlsRptReport) -> None:
+async def delete_unverified_tls_rpt_duplicate(
+    db: AsyncSession, report: TlsRptReport, *, inauthentic_only: bool = False
+) -> None:
     """Same as delete_unverified_aggregate_duplicate, for TLS-RPT's key."""
-    await db.execute(
-        delete(TlsRptReport).where(
-            TlsRptReport.organization_id == report.organization_id,
-            TlsRptReport.policy_domain == report.policy_domain,
-            TlsRptReport.org_name == report.org_name,
-            TlsRptReport.date_range_begin == report.date_range_begin,
-            TlsRptReport.date_range_end == report.date_range_end,
-            TlsRptReport.sender_verified.is_(False),
+    conditions = [
+        TlsRptReport.organization_id == report.organization_id,
+        TlsRptReport.policy_domain == report.policy_domain,
+        TlsRptReport.org_name == report.org_name,
+        TlsRptReport.date_range_begin == report.date_range_begin,
+        TlsRptReport.date_range_end == report.date_range_end,
+        TlsRptReport.sender_verified.is_(False),
+    ]
+    if inauthentic_only:
+        conditions.append(_not_authentic(TlsRptReport))
+    await db.execute(delete(TlsRptReport).where(*conditions))
+
+
+async def delete_unverified_reports_older_than(db: AsyncSession, cutoff: datetime) -> int:
+    """Deletes reports whose sender check failed, received before `cutoff`.
+    Aggregate records go with their report (ON DELETE CASCADE)."""
+    deleted = 0
+    for model, received in (
+        (DmarcAggregateReport, DmarcAggregateReport.received_at),
+        (TlsRptReport, TlsRptReport.received_at),
+        (DmarcForensicReport, DmarcForensicReport.created_at),
+    ):
+        result = await db.execute(
+            delete(model)
+            .where(model.sender_verified.is_(False), received < cutoff)
+            .execution_options(include_unverified_reports=True)
         )
-    )
+        deleted += result.rowcount
+    return deleted
 
 
 async def insert_forensic_report_if_new(db: AsyncSession, report: DmarcForensicReport) -> bool:
@@ -1158,3 +1247,18 @@ async def update_record_domain_id_for_header_from(
         .values(domain_id=domain_id)
     )
     return result.rowcount
+
+
+async def count_left_out_reports_since(db: AsyncSession, organization_id: UUID, since: datetime) -> int:
+    """Aggregate and TLS-RPT reports left out by the sender check, received since `since`."""
+    total = 0
+    for model in (DmarcAggregateReport, TlsRptReport):
+        total += (
+            await db.execute(
+                select(func.count())
+                .select_from(model)
+                .where(model.organization_id == organization_id, model.sender_verified.is_(False), model.received_at >= since)
+                .execution_options(include_unverified_reports=True)
+            )
+        ).scalar_one()
+    return total

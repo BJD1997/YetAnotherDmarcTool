@@ -11,7 +11,7 @@ async def try_advisory_lock(key: int) -> AsyncIterator[bool]:
     """Yields whether a session-level Postgres advisory lock on `key` was
     acquired, releasing it on exit. Held on its own connection so the
     caller's ORM commits can't hand it to a different pooled connection."""
-    async with db_session.engine.connect() as conn:
+    async with (db_session.lock_engine or db_session.engine).connect() as conn:
         acquired = (await conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key})).scalar_one()
         await conn.commit()
         try:

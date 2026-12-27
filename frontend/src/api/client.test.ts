@@ -5,6 +5,16 @@ import { ApiError, api } from "./client";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("API client", () => {
+  it("refuses paths that walk up a level", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    for (const path of ["/domains/..", "/domains/../auth/oidc/start", "/domains/%2e%2E/x", "/domains/./x?a=1"]) {
+      await expect(api.get(path)).rejects.toBeInstanceOf(ApiError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("sends cookies and leaves safe GET requests without the CSRF header", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ status: "ok" }), {

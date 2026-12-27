@@ -9,11 +9,13 @@ import ipaddress
 import logging
 from urllib.parse import urlsplit
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.config import settings
+from app.models.organization import Organization
+from app.services.gmail.client import GmailError, load_service_account
 from app.repositories.platform_admin import count_platform_admins
 from app.services.auth.admin_access import admin_access_problem
 from app.services.crypto.secrets import fernet_key_problem
@@ -26,6 +28,8 @@ TIP_PREFIX = "SETUP TIP: "
 _CONFIG_DOCS = "https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Configuration-Reference"
 DEFAULT_PUBLIC_BASE_URL = "http://localhost:8000"
 UPDATER_TOKEN_MIN_CHARS = 32
+# UPDATE_CHECK_REPO's default (app/config.py), whose images the deployment files name.
+ORIGINAL_REPO = "BJD1997/YetAnotherDmarcTool"
 _ENV_HINT = "in the environment (the .env file, or the stack's environment variables in Portainer) and redeploy"
 # Requests from inside the stack (health checks, the updater) aren't judged.
 _UNJUDGED_PATHS = ("/api/health", "/api/update-request")
@@ -106,21 +110,42 @@ def config_problems() -> list[str]:
             "The mailbox app is half set up: ENTRA_MAIL_CLIENT_ID and ENTRA_MAIL_CLIENT_SECRET go together. "
             f"Set both, or neither, {_ENV_HINT}."
         )
-    if settings.hosted_reports_mailbox_address or settings.hosted_reports_tenant_id:
-        missing = [
-            name
-            for name, value in (
-                ("HOSTED_REPORTS_MAILBOX_ADDRESS", settings.hosted_reports_mailbox_address),
-                ("HOSTED_REPORTS_TENANT_ID", settings.hosted_reports_tenant_id),
-                ("ENTRA_MAIL_CLIENT_ID", settings.entra_mail_client_id),
-            )
-            if not value
-        ]
+    if settings.hosted_reports_source == "google":
+        hosted_needs = (
+            ("HOSTED_REPORTS_MAILBOX_ADDRESS", settings.hosted_reports_mailbox_address),
+            (
+                "GOOGLE_MAIL_SERVICE_ACCOUNT_FILE or GOOGLE_MAIL_SERVICE_ACCOUNT_JSON",
+                settings.google_mail_service_account_file or settings.google_mail_service_account_json,
+            ),
+        )
+        hosted_started = True
+    elif settings.hosted_reports_source == "imap":
+        hosted_needs = (
+            ("HOSTED_REPORTS_MAILBOX_ADDRESS", settings.hosted_reports_mailbox_address),
+            ("HOSTED_REPORTS_IMAP_HOST", settings.hosted_reports_imap_host),
+            ("HOSTED_REPORTS_IMAP_USERNAME", settings.hosted_reports_imap_username),
+            ("HOSTED_REPORTS_IMAP_PASSWORD", settings.hosted_reports_imap_password),
+        )
+        hosted_started = any(value for _name, value in hosted_needs)
+    else:
+        hosted_needs = (
+            ("HOSTED_REPORTS_MAILBOX_ADDRESS", settings.hosted_reports_mailbox_address),
+            ("HOSTED_REPORTS_TENANT_ID", settings.hosted_reports_tenant_id),
+            ("ENTRA_MAIL_CLIENT_ID", settings.entra_mail_client_id),
+        )
+        hosted_started = bool(settings.hosted_reports_mailbox_address or settings.hosted_reports_tenant_id)
+    if hosted_started:
+        missing = [name for name, value in hosted_needs if not value]
         if missing:
             found.append(
                 f"The hosted reporting mailbox is half set up: it also needs {', '.join(missing)}. "
                 f"Set them {_ENV_HINT}, or remove the hosted mailbox settings."
             )
+    if settings.google_mail_service_account_file or settings.google_mail_service_account_json:
+        try:
+            load_service_account()
+        except GmailError as exc:
+            found.append(f"{exc}. Fix GOOGLE_MAIL_SERVICE_ACCOUNT_FILE or GOOGLE_MAIL_SERVICE_ACCOUNT_JSON {_ENV_HINT}.")
     if settings.cloudflare_api_token or settings.cloudflare_zone_id:
         if not (settings.cloudflare_api_token and settings.cloudflare_zone_id):
             found.append(
@@ -157,6 +182,12 @@ def config_problems() -> list[str]:
             "api replace the app's containers, so it should be hard to guess: generate one with: "
             f"openssl rand -hex 32 — and set it {_ENV_HINT}."
         )
+    if settings.self_update_available and not settings.update_check_enabled:
+        found.append(
+            "UPDATE_CHECK_ENABLED=false also turns off Update now: without the check no newer version is ever found, "
+            "while the updater keeps running with its access. Turn the check back on, or remove the updater "
+            f"(leave UPDATER_SHARED_SECRET unset and stop the updater container) {_ENV_HINT}."
+        )
     return found
 
 
@@ -171,6 +202,13 @@ def config_tips() -> list[str]:
             "PORTAINER_URL, PORTAINER_API_KEY (a Portainer access token) and PORTAINER_STACK_ID (the id= in "
             "the stack's Portainer address). See https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Deploying-with-Portainer"
         )
+    if settings.self_update_available and settings.update_check_repo.strip().lower() != ORIGINAL_REPO.lower():
+        tips.append(
+            f"UPDATE_CHECK_REPO is {settings.update_check_repo}, so the admin console shows that repository's "
+            "releases, but Update now installs the images that your deployment files name (the image: lines in "
+            "docker-compose.yml). If those are still the original project's, change them too, or Update now "
+            "replaces your build with the original's."
+        )
     if not settings.entra_sso_client_id:
         tips.append(
             "Microsoft sign-in isn't set up, so organizations sign in with local accounts only. To let them "
@@ -181,11 +219,25 @@ def config_tips() -> list[str]:
             "Reading DMARC reports from an organization's own Microsoft 365 mailbox isn't set up. To offer it, "
             f"set ENTRA_MAIL_CLIENT_ID and ENTRA_MAIL_CLIENT_SECRET. See {_CONFIG_DOCS}"
         )
+    if not (settings.google_mail_service_account_file or settings.google_mail_service_account_json):
+        tips.append(
+            "Reading DMARC reports from Google Workspace mailboxes isn't set up. To offer it, create a service "
+            "account with domain-wide delegation and set GOOGLE_MAIL_SERVICE_ACCOUNT_FILE (its JSON key, mounted "
+            f"read-only) or GOOGLE_MAIL_SERVICE_ACCOUNT_JSON. See {_CONFIG_DOCS}"
+        )
     if not settings.hosted_reports_mailbox_address:
         tips.append(
             "There's no hosted reporting mailbox, so every organization needs a mailbox of its own for reports. "
             "To give each domain a ready-made reporting address instead, set HOSTED_REPORTS_MAILBOX_ADDRESS and "
-            f"HOSTED_REPORTS_TENANT_ID (it uses the mailbox app above). See {_CONFIG_DOCS}"
+            "either HOSTED_REPORTS_TENANT_ID (a Microsoft 365 mailbox, through the mailbox app above), "
+            "HOSTED_REPORTS_SOURCE=imap with the HOSTED_REPORTS_IMAP_* settings, or HOSTED_REPORTS_SOURCE=google "
+            f"(a Google Workspace mailbox, through the service account below). See {_CONFIG_DOCS}"
+        )
+    elif settings.hosted_reports_source == "imap" and not settings.hosted_reports_imap_authserv_id:
+        tips.append(
+            "The hosted mailbox is read over IMAP, but HOSTED_REPORTS_IMAP_AUTHSERV_ID isn't set, so no report is "
+            "read yet. Set it to your mail server's ID: the first word of the Authentication-Results header it "
+            f"adds to incoming mail (the hosted mailbox's sync error names the one it found). See {_CONFIG_DOCS}"
         )
     elif not (settings.cloudflare_api_token or settings.cloudflare_zone_id):
         tips.append(
@@ -207,6 +259,26 @@ async def database_problems(db: AsyncSession) -> list[str]:
             "anymore. Remove it (and PLATFORM_ADMIN_BOOTSTRAP_EMAIL) from the environment so the password "
             "isn't lying around."
         )
+    found.extend(await missing_provider_problems(db))
+    return found
+
+
+async def missing_provider_problems(db: AsyncSession) -> list[str]:
+    """Organizations whose sign-in provider this server has no app for: only
+    their break-glass account can still sign in."""
+    found: list[str] = []
+    for name, variable, client_id, column in (
+        ("Microsoft", "ENTRA_SSO_CLIENT_ID", settings.entra_sso_client_id, Organization.entra_tenant_id),
+        ("Google", "GOOGLE_SSO_CLIENT_ID", settings.google_sso_client_id, Organization.google_workspace_domain),
+    ):
+        if client_id:
+            continue
+        count = (await db.execute(select(func.count()).select_from(Organization).where(column.is_not(None)))).scalar_one()
+        if count:
+            found.append(
+                f"{count} organization(s) sign in with {name}, but {variable} isn't set, so only their break-glass "
+                f"account can sign in. Set up {name} sign-in {_ENV_HINT}, or clear the provider in the admin console."
+            )
     return found
 
 
@@ -222,6 +294,13 @@ async def dns_problem() -> str | None:
     return None
 
 
+def _is_private(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_private
+    except ValueError:
+        return False
+
+
 def request_problem(path: str, host: str, client: str | None, headers: dict, scheme: str) -> str | None:
     """A problem a single request shows: a reverse proxy that isn't trusted,
     or no reverse proxy at all while PUBLIC_BASE_URL is https."""
@@ -231,10 +310,18 @@ def request_problem(path: str, host: str, client: str | None, headers: dict, sch
     if forwarded_for:
         chain = [ip.strip() for ip in forwarded_for.split(",")]
         if client and client not in chain:
+            # The header can come from anyone: only a private address is
+            # likely to be the operator's own proxy.
+            if _is_private(client):
+                advice = f"If that's your reverse proxy, add it to FORWARDED_ALLOW_IPS (e.g. FORWARDED_ALLOW_IPS={client}) {_ENV_HINT}."
+            else:
+                advice = (
+                    "If it's your own reverse proxy, add its address to FORWARDED_ALLOW_IPS. If you don't know "
+                    "the address, leave the setting as it is: anyone can send this header."
+                )
             return (
-                f"Requests come through a reverse proxy at {client} that isn't trusted, so the sign-in log and "
-                "rate limits see the proxy's address instead of each visitor's. Add it to FORWARDED_ALLOW_IPS "
-                f"(e.g. FORWARDED_ALLOW_IPS={client}) {_ENV_HINT}."
+                f"A request with an X-Forwarded-For header came from {client}, which isn't a trusted proxy, so "
+                f"the sign-in log and rate limits use {client} for it. {advice}"
             )
         return None
     if scheme == "http" and not headers.get("x-forwarded-proto") and settings.public_base_url.startswith("https://"):

@@ -8,7 +8,7 @@ whole batch or erroring."""
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from app.models.enums import AuthResult, Disposition, TlsRptPolicyType
 from app.models.organization import Organization
 from app.models.tls_rpt import TlsRptReport
 from app.repositories.dmarc_reports import (
+    count_left_out_reports_since,
     delete_unverified_aggregate_duplicate,
     delete_unverified_tls_rpt_duplicate,
     distinct_header_froms_for_domain_or_descendants,
@@ -28,10 +29,12 @@ from app.repositories.dmarc_reports import (
     list_unmatched_aggregate_reports,
     list_unmatched_forensic_reports_for_org,
     list_unmatched_tls_rpt_reports_for_org,
+    trusted_reporter_domains,
     update_record_domain_id_for_header_from,
 )
+from app.services.ingestion import clean_values as clean
 from app.services.ingestion.domain_matcher import match_domain
-from app.services.ingestion.sender_auth import UNCHECKED, SenderAuth, claimed_domain, decide
+from app.services.ingestion.sender_auth import UNCHECKED, SenderAuth, claimed_domain, decide, is_authentic_reporter
 
 
 def _sender_columns(sender: SenderAuth, verified: bool | None) -> dict:
@@ -44,6 +47,16 @@ def _sender_columns(sender: SenderAuth, verified: bool | None) -> dict:
     }
 
 logger = logging.getLogger(__name__)
+
+# Reports the sender check leaves out are kept for review, but anyone can
+# send them: a limit per organization per day, and on what each one keeps.
+MAX_LEFT_OUT_PER_DAY = 200
+MAX_LEFT_OUT_RECORDS = 100
+
+
+async def _left_out_quota_used(db: AsyncSession, organization_id: uuid.UUID) -> bool:
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    return await count_left_out_reports_since(db, organization_id, since) >= MAX_LEFT_OUT_PER_DAY
 
 
 def _parse_agg_datetime(value: str) -> datetime:
@@ -72,8 +85,8 @@ def aggregate_report_row(
         date_range_begin=_parse_agg_datetime(metadata["begin_date"]),
         date_range_end=_parse_agg_datetime(metadata["end_date"]),
         policy_published_domain=policy["domain"],
-        policy_p=policy.get("p"),
-        policy_sp=policy.get("sp"),
+        policy_p=clean.policy(policy.get("p")),
+        policy_sp=clean.policy(policy.get("sp")),
         policy_pct=int(policy["pct"]) if policy.get("pct") not in (None, "") else None,
         policy_adkim=policy.get("adkim"),
         policy_aspf=policy.get("aspf"),
@@ -99,14 +112,14 @@ def aggregate_record_row(
         report_id=report_id,
         domain_id=domain_id,
         source_ip=record["source"]["ip_address"],
-        count=record["count"],
+        count=clean.count(record["count"]),
         disposition=Disposition(evaluated["disposition"]),
         dkim_result=AuthResult(evaluated["dkim"]),
         spf_result=AuthResult(evaluated["spf"]),
         header_from=identifiers["header_from"],
         envelope_from=identifiers.get("envelope_from"),
         envelope_to=identifiers.get("envelope_to"),
-        auth_results=record.get("auth_results") or {},
+        auth_results=clean.auth_results(record.get("auth_results")),
         policy_evaluated_reasons=evaluated.get("policy_override_reasons") or None,
         sender_verified=verified,
         created_at=created_at,
@@ -124,11 +137,14 @@ async def write_aggregate_report(
     """Returns True if newly written, False if this exact report was already
     ingested (natural key: organization + org_name + report_id + published domain,
     per RFC 7489's own dedup guidance)."""
+    if verified is False and await _left_out_quota_used(db, organization_id):
+        logger.info("left-out report limit reached for organization %s, skipping", organization_id)
+        return False
     domain_id = await match_domain(db, organization_id, parsed["policy_published"]["domain"])
     report = aggregate_report_row(organization_id, domain_id, parsed, source_message_id, sender, verified)
 
-    if verified:
-        await delete_unverified_aggregate_duplicate(db, report)
+    if verified or is_authentic_reporter(sender):
+        await delete_unverified_aggregate_duplicate(db, report, inauthentic_only=not verified)
     if not await insert_aggregate_report_if_new(db, report):
         metadata = parsed["report_metadata"]
         logger.debug("duplicate aggregate report %s from %s, skipping", metadata.get("report_id"), metadata.get("org_name"))
@@ -149,7 +165,8 @@ async def write_aggregate_report(
     header_from_domain_ids: dict[str, uuid.UUID | None] = {}
     now = datetime.now(timezone.utc)
     records = []
-    for rec in parsed["records"]:
+    kept = parsed["records"] if verified is not False else parsed["records"][:MAX_LEFT_OUT_RECORDS]
+    for rec in kept:
         header_from = rec["identifiers"]["header_from"]
         if header_from not in header_from_domain_ids:
             header_from_domain_ids[header_from] = await match_domain(db, organization_id, header_from)
@@ -216,8 +233,8 @@ def tls_rpt_row(
         policy_type=TlsRptPolicyType(policy["policy_type"]),
         policy_domain=policy["policy_domain"],
         policy_string={"policy_strings": policy.get("policy_strings")},
-        summary_success_count=policy.get("successful_session_count") or 0,
-        summary_failure_count=policy.get("failed_session_count") or 0,
+        summary_success_count=clean.count(policy.get("successful_session_count")),
+        summary_failure_count=clean.count(policy.get("failed_session_count")),
         failure_details=policy.get("failure_details") or None,
         source_message_id=source_message_id,
         received_at=now,
@@ -238,11 +255,14 @@ async def write_smtp_tls_report(
     is written per policy entry. Returns the count of newly-written rows
     (policies already ingested are skipped, not counted)."""
     written = 0
-    for policy in parsed.get("policies", []):
+    if verified is False and await _left_out_quota_used(db, organization_id):
+        logger.info("left-out report limit reached for organization %s, skipping", organization_id)
+        return 0
+    for policy in parsed.get("policies", [])[:MAX_LEFT_OUT_RECORDS if verified is False else None]:
         domain_id = await match_domain(db, organization_id, policy["policy_domain"])
         report = tls_rpt_row(organization_id, domain_id, parsed, policy, source_message_id, sender, verified)
-        if verified:
-            await delete_unverified_tls_rpt_duplicate(db, report)
+        if verified or is_authentic_reporter(sender):
+            await delete_unverified_tls_rpt_duplicate(db, report, inauthentic_only=not verified)
         if await insert_tls_rpt_report_if_new(db, report):
             written += 1
         else:
@@ -281,7 +301,7 @@ async def write_report(
     report = parsed_email["report"]
     sender = sender.for_reporter(_claimed_reporter_domains(report_type, report))
     org = await db.get(Organization, organization_id)
-    verified = decide(org.report_sender_check, sender)
+    verified = decide(org.report_sender_check, sender, await trusted_reporter_domains(db, organization_id))
     counts: dict[str, int] = {}
     if report_type == "aggregate":
         counts["aggregate_reports"] = int(

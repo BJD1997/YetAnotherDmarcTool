@@ -70,3 +70,21 @@ async def test_upsert_on_conflict_updates_existing_row(api):
         result = await get_cached_identities(db, ["192.0.2.20"])
 
     assert result["192.0.2.20"].service_label == "New Label"
+
+
+async def test_an_ipv4_mapped_address_is_found_under_the_callers_spelling(api):
+    _client, owner_factory = api
+    row = {
+        "source_ip": "::ffff:192.0.2.77",
+        "ptr_hostname": None,
+        "service_label": "::ffff:192.0.2.77",
+        "match_method": SourceMatchMethod.ip_fallback.value,
+        "fcrdns_valid": None,
+        "resolved_at": datetime.now(timezone.utc),
+    }
+    async with owner_factory() as db:
+        await upsert_resolved_identities(db, [row])
+        await db.commit()
+    async with owner_factory() as db:
+        result = await get_cached_identities(db, ["::ffff:192.0.2.77"])
+    assert list(result) == ["::ffff:192.0.2.77"]

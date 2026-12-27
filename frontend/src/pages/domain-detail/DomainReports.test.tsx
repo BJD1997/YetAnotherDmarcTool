@@ -26,10 +26,12 @@ const DOMAIN: Domain = {
   created_at: "2026-01-01T00:00:00Z",
   verification_status: "verified",
   verified_at: "2026-01-01T00:00:00Z",
+  ownership_recheck_deadline: null,
   verification_token: "token",
   verification_record_name: "_dmarc-verify.example.com",
   mail_profile: "sends_mail",
   hosted_report_address: null,
+  min_messages_to_enforce: null,
 };
 
 function renderReportsPage() {

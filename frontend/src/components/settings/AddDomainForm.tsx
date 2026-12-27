@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { ApiError } from "../../api/client";
 import type { Domain, DomainMailProfile } from "../../api/types";
 import { MailProfileSelect } from "../domain/shared";
+import DomainUsageNote from "./DomainUsageNote";
 import { useCreateDomain, useDomains } from "../../hooks/useDomains";
 
 // Shared between Settings.tsx and the onboarding wizard — one implementation
@@ -85,6 +86,7 @@ export default function AddDomainForm({ onAdded }: { onAdded?: (domain: Domain) 
           Add
         </button>
       </form>
+      <DomainUsageNote style={{ marginTop: "0.6rem" }} />
       {formError && (
         <div className="alert alert--critical" style={{ marginTop: "0.75rem", marginBottom: 0 }}>
           {formError}

@@ -18,7 +18,7 @@ export function useDomains(options: DomainsOptions = {}) {
 export function useDomain(domainId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.domains.detail(domainId ?? ""),
-    queryFn: () => api.get<Domain>(`/domains/${domainId}`),
+    queryFn: () => api.get<Domain>(`/domains/${encodeURIComponent(domainId ?? "")}`),
     enabled: !!domainId,
   });
 }
@@ -63,7 +63,7 @@ export function useUpdateDomain(
 ) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: Partial<Pick<Domain, "is_active" | "mail_profile">>) => api.patch<Domain>(`/domains/${domainId}`, body),
+    mutationFn: (body: Partial<Pick<Domain, "is_active" | "mail_profile" | "min_messages_to_enforce">>) => api.patch<Domain>(`/domains/${domainId}`, body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.domains.detail(domainId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.domains.all });
@@ -90,4 +90,15 @@ export function useCreateDomain(onSuccess?: (domain: Domain & { reattributed_rep
     },
     onError,
   });
+}
+
+export interface DomainUsage {
+  domains: number;
+  pending: number;
+  max_domains: number;
+  max_pending: number;
+}
+
+export function useDomainUsage() {
+  return useQuery({ queryKey: queryKeys.domains.usage, queryFn: () => api.get<DomainUsage>("/domains/usage") });
 }

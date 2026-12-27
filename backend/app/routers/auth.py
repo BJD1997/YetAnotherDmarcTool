@@ -1,27 +1,29 @@
 import secrets
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.rls import set_org_context, set_platform_admin_context
 from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user
-from app.models.enums import AuthMethod, OrganizationStatus, SignInResult, UserRole, UserStatus
+from app.models.enums import AuthMethod, OrganizationStatus, SignInResult, UserStatus
 from app.models.mfa_pending_challenge import MfaPendingChallenge
+from app.models.organization import Organization
+from app.models.password_setup_token import PasswordSetupToken
 from app.models.user import User
 from app.models.user_recovery_code import UserRecoveryCode
 from app.repositories.auth import (
-    count_users_for_org,
     get_local_user_by_email,
     get_mfa_pending_challenge,
     get_organization_by_entra_tenant_id,
     get_password_setup_token,
     get_unused_recovery_code,
-    get_user_by_org_and_entra_object_id,
 )
 from app.repositories.organizations import get_organization
 from app.schemas.auth import (
@@ -33,11 +35,19 @@ from app.schemas.auth import (
     SetPasswordRequest,
     VerifyOtpRequest,
 )
-from app.services.auth import account_reset, entra_oidc, pkce, session_manager, totp
-from app.services.auth.password import dummy_verify, hash_password, verify_password
-from app.services.auth.rate_limit import login_limiter, otp_account_limiter, otp_limiter, rate_limiter
+from app.services.auth import account_reset, entra_oidc, known_browser, oauth_cookies, pkce, session_manager, single_use, totp
+from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
+from app.services.auth.rate_limit import (
+    check_account_otp,
+    enforce_password_account,
+    login_limiter,
+    otp_limiter,
+    rate_limiter,
+    sign_in_lookup_limiter,
+)
 from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
+from app.services.auth.sign_in_flow import complete_sign_in, session_redirect
 from app.services.auth.tokens import hash_token, new_opaque_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -49,14 +59,32 @@ _MFA_PENDING_COOKIE = settings.mfa_pending_cookie_name
 
 
 @router.get("/config")
-async def auth_config() -> dict:
+async def auth_config(db: AsyncSession = Depends(get_db)) -> dict:
     """Unauthenticated — the login page calls this before a user exists to
-    decide whether to show the "Sign in with Microsoft" option at all."""
-    return {"entra_sso_enabled": bool(settings.entra_sso_client_id)}
+    decide which sign-in options to show. company_sign_in_enabled: some
+    organization has a provider that works here, so asking for a work
+    email address makes sense."""
+    has_provider = [Organization.oidc_issuer.is_not(None)]
+    if settings.google_sso_client_id:
+        has_provider.append(Organization.google_workspace_domain.is_not(None))
+    if settings.entra_sso_client_id:
+        has_provider.append(Organization.entra_tenant_id.is_not(None))
+    company = (
+        await db.execute(
+            select(Organization.id)
+            .where(Organization.status == OrganizationStatus.active, or_(*has_provider))
+            .limit(1)
+        )
+    ).first()
+    return {
+        "entra_sso_enabled": bool(settings.entra_sso_client_id),
+        "google_sso_enabled": bool(settings.google_sso_client_id),
+        "company_sign_in_enabled": company is not None,
+    }
 
 
-@router.get("/login")
-async def login() -> RedirectResponse:
+@router.get("/login", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
+async def login(login_hint: str | None = Query(default=None, max_length=320)) -> RedirectResponse:
     if not settings.entra_sso_client_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
 
@@ -66,35 +94,51 @@ async def login() -> RedirectResponse:
     challenge = pkce.derive_challenge(verifier)
 
     auth_url = entra_oidc.build_authorization_url(
-        state=state, nonce=nonce, code_challenge=challenge, redirect_uri=settings.entra_sso_redirect_uri
+        state=state, nonce=nonce, code_challenge=challenge, redirect_uri=settings.entra_sso_redirect_uri,
+        login_hint=login_hint,
     )
     response = RedirectResponse(auth_url, status_code=302)
     short_lived = {**cookie_kwargs(), "max_age": 600}
     response.set_cookie(_OAUTH_STATE_COOKIE, state, **short_lived)
     response.set_cookie(_OAUTH_VERIFIER_COOKIE, verifier, **short_lived)
     response.set_cookie(_OAUTH_NONCE_COOKIE, nonce, **short_lived)
+    # A real sign-in, not a leftover Settings test.
+    response.set_cookie(oauth_cookies.MODE, "sign_in", **short_lived)
+    response.delete_cookie(oauth_cookies.ORG, path="/")
     return response
 
 
-@router.get("/callback")
-async def callback(request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
-    ip_address, user_agent = client_network_info(request)
+@router.get("/callback", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
+async def callback(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    # Same as /login: nothing below runs on a server without Microsoft sign-in.
+    if not settings.entra_sso_client_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    if request.cookies.get(oauth_cookies.MODE) == "test":
+        # Settings → Sign-in testing Microsoft before saving it.
+        from app.routers.sign_in_settings import finish_test
 
-    if request.query_params.get("error"):
-        await record_sign_in_event(
-            db, result=SignInResult.failure, auth_method=AuthMethod.entra,
-            failure_reason="entra_error", ip_address=ip_address, user_agent=user_agent,
-        )
-        await db.commit()
-        return RedirectResponse(f"/login?error={request.query_params['error']}", status_code=302)
+        cookies = oauth_cookies.read(request)
+        if cookies is not None and cookies.org_id:
+            return await finish_test(request, db, cookies)
+    ip_address, user_agent = client_network_info(request)
 
     code = request.query_params.get("code")
     state = request.query_params.get("state")
     cookie_state = request.cookies.get(_OAUTH_STATE_COOKIE)
     verifier = request.cookies.get(_OAUTH_VERIFIER_COOKIE)
     nonce = request.cookies.get(_OAUTH_NONCE_COOKIE)
+    state_matches = bool(state and cookie_state and secrets.compare_digest(state, cookie_state))
 
-    if not code or not state or not cookie_state or not secrets.compare_digest(state, cookie_state) or not verifier or not nonce:
+    # Microsoft's error answer only counts for a sign-in this browser started.
+    if state_matches and request.query_params.get("error"):
+        await record_sign_in_event(
+            db, result=SignInResult.failure, auth_method=AuthMethod.entra,
+            failure_reason="entra_error", ip_address=ip_address, user_agent=user_agent,
+        )
+        await db.commit()
+        return RedirectResponse(f"/login?{urlencode({'error': request.query_params['error'][:100]})}", status_code=302)
+
+    if not code or not state_matches or not verifier or not nonce:
         await record_sign_in_event(
             db, result=SignInResult.failure, auth_method=AuthMethod.entra,
             failure_reason="invalid_state", ip_address=ip_address, user_agent=user_agent,
@@ -136,70 +180,11 @@ async def callback(request: Request, db: AsyncSession = Depends(get_db)) -> Redi
         await db.commit()
         return RedirectResponse("/login?error=organization_not_provisioned", status_code=302)
 
-    # Moved up from after the suspended check below, so that branch gets
-    # correct RLS context for free (real org.id already known here).
-    await set_org_context(db, org.id)
-    if org.status == OrganizationStatus.suspended:
-        await record_sign_in_event(
-            db, result=SignInResult.failure, auth_method=AuthMethod.entra,
-            organization_id=org.id, attempted_email=email, failure_reason="organization_suspended",
-            ip_address=ip_address, user_agent=user_agent,
-        )
-        await db.commit()
-        return RedirectResponse("/login?error=organization_suspended", status_code=302)
-
-    user = await get_user_by_org_and_entra_object_id(db, org.id, object_id)
-
-    if user is None:
-        is_first_user = await count_users_for_org(db, org.id) == 0
-        user = User(
-            organization_id=org.id,
-            entra_object_id=object_id,
-            email=email,
-            display_name=display_name,
-            role=UserRole.org_admin if is_first_user else UserRole.member,
-        )
-        db.add(user)
-        await db.flush()
-    else:
-        if user.status != UserStatus.active:
-            await record_sign_in_event(
-                db, result=SignInResult.failure, auth_method=AuthMethod.entra,
-                organization_id=org.id, user_id=user.id, attempted_email=email, failure_reason="user_disabled",
-                ip_address=ip_address, user_agent=user_agent,
-            )
-            await db.commit()
-            return RedirectResponse("/login?error=user_disabled", status_code=302)
-        user.email = email
-        user.display_name = display_name
-
-    user.last_login_at = datetime.now(timezone.utc)
-
-    _, raw_token = await session_manager.create_user_session(
-        db,
-        user_id=user.id,
-        organization_id=org.id,
-        ip_address=ip_address,
-        user_agent=user_agent,
-    )
-    await record_sign_in_event(
-        db, result=SignInResult.success, auth_method=AuthMethod.entra,
-        organization_id=org.id, user_id=user.id, attempted_email=email,
+    outcome = await complete_sign_in(
+        db, org=org, method=AuthMethod.entra, subject=object_id, email=email, display_name=display_name,
         ip_address=ip_address, user_agent=user_agent,
     )
-    await db.commit()
-
-    response = RedirectResponse("/", status_code=302)
-    response.delete_cookie(_OAUTH_STATE_COOKIE, path="/")
-    response.delete_cookie(_OAUTH_VERIFIER_COOKIE, path="/")
-    response.delete_cookie(_OAUTH_NONCE_COOKIE, path="/")
-    response.set_cookie(
-        settings.session_cookie_name,
-        raw_token,
-        max_age=settings.session_idle_timeout_hours * 3600,
-        **cookie_kwargs(),
-    )
-    return response
+    return session_redirect(outcome, clear_cookies=(_OAUTH_STATE_COOKIE, _OAUTH_VERIFIER_COOKIE, _OAUTH_NONCE_COOKIE))
 
 
 @router.post("/logout")
@@ -223,6 +208,7 @@ async def me(user: User = Depends(get_current_user)) -> dict:
         "display_name": user.display_name,
         "role": user.role.value,
         "auth_method": user.auth_method.value,
+        "is_break_glass": user.is_break_glass,
         "organization_id": str(user.organization_id),
     }
 
@@ -284,17 +270,20 @@ async def _get_pending_user(request: Request, db: AsyncSession) -> tuple[User, M
     user = await _lookup_across_orgs(db, lambda: db.get(User, challenge.user_id))
     if user is None or user.status != UserStatus.active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "no pending login")
+    if not account_reset.password_sign_in_allowed(user, await get_organization(db, user.organization_id)):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "no pending login")
     return user, challenge
 
 
 @router.post("/local-login", dependencies=[Depends(rate_limiter(login_limiter))])
 async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    await enforce_password_account(known_browser.limiter_key(request, known_browser.account_key(body.email)))
     ip_address, user_agent = client_network_info(request)
     user = await _lookup_across_orgs(db, lambda: get_local_user_by_email(db, body.email))
     if user is None:
         # Spend the same Argon2 cost as a real verify so response timing
         # doesn't reveal whether this email exists (user enumeration).
-        dummy_verify()
+        await dummy_verify_async()
         # No user matched at all — nothing to attribute this to beyond the
         # attempted email itself, so organization_id stays unset.
         await record_sign_in_event(
@@ -305,12 +294,16 @@ async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSessio
         await db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong email or password.")
 
-    password_ok = user.password_hash is not None and verify_password(body.password, user.password_hash)
+    password_ok = user.password_hash is not None and await verify_password_async(body.password, user.password_hash)
     if user.password_hash is None:
         # No local password set yet — still burn a verify so this branch is
         # indistinguishable, timing-wise, from a wrong password for an
         # enrolled user (the status check below short-circuits otherwise).
-        dummy_verify()
+        await dummy_verify_async()
+    if user.status == UserStatus.active and not account_reset.password_sign_in_allowed(
+        user, await get_organization(db, user.organization_id)
+    ):
+        password_ok = False
     if not password_ok or user.status != UserStatus.active:
         # Same generic 401 as the "no user" case above — deliberately not
         # distinguishing the response, only the logged detail, to avoid
@@ -393,7 +386,7 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
         await db.commit()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "TOTP not enrolled yet")
 
-    allowed, retry_after = await otp_account_limiter.check(f"user:{user.id}")
+    allowed, retry_after = await check_account_otp(f"user:{user.id}")
     if not allowed:
         # Too many code guesses on this account, from however many IPs:
         # end the pending login so the password has to be proven again.
@@ -413,19 +406,19 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
     code = body.code.strip()
     step = totp.accept_code(user.otp_secret, code, user.otp_last_used_step)
     if step is not None:
-        user.otp_last_used_step = step
+        accepted = await single_use.claim_totp_step(db, User, user.id, step)
     else:
         code_hash = totp.hash_recovery_code_for_lookup(code)
         recovery = await get_unused_recovery_code(db, user.id, code_hash)
-        if recovery is None:
-            await record_sign_in_event(
-                db, result=SignInResult.failure, auth_method=AuthMethod.local,
-                organization_id=user.organization_id, user_id=user.id, attempted_email=user.email,
-                failure_reason="invalid_totp_or_recovery_code", ip_address=ip_address, user_agent=user_agent,
-            )
-            await db.commit()
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
-        recovery.used_at = datetime.now(timezone.utc)
+        accepted = recovery is not None and await single_use.claim_unused(db, UserRecoveryCode, recovery.id)
+    if not accepted:
+        await record_sign_in_event(
+            db, result=SignInResult.failure, auth_method=AuthMethod.local,
+            organization_id=user.organization_id, user_id=user.id, attempted_email=user.email,
+            failure_reason="invalid_totp_or_recovery_code", ip_address=ip_address, user_agent=user_agent,
+        )
+        await db.commit()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
 
     _, raw_session_token = await session_manager.create_user_session(
         db,
@@ -445,6 +438,7 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
 
     response = Response(status_code=204)
     response.delete_cookie(_MFA_PENDING_COOKIE, path="/")
+    known_browser.remember(response, known_browser.account_key(user.email))
     response.set_cookie(
         settings.session_cookie_name,
         raw_session_token,
@@ -454,7 +448,7 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
     return response
 
 
-@router.post("/set-password")
+@router.post("/set-password", dependencies=[Depends(rate_limiter(login_limiter))])
 async def set_password(body: SetPasswordRequest, db: AsyncSession = Depends(get_db)) -> JSONResponse:
     token_hash = hash_token(body.token)
     setup_token = await get_password_setup_token(db, token_hash)
@@ -468,11 +462,16 @@ async def set_password(body: SetPasswordRequest, db: AsyncSession = Depends(get_
     user = await _lookup_across_orgs(db, lambda: db.get(User, setup_token.user_id))
     if user is None or user.status != UserStatus.active:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "this link is invalid or has expired")
+    if not account_reset.password_sign_in_allowed(user, await get_organization(db, user.organization_id)):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "your organization signs in through its provider: sign in there instead"
+        )
     if len(body.new_password) < 12:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "password must be at least 12 characters")
+    if not await single_use.claim_unused(db, PasswordSetupToken, setup_token.id):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "this link is invalid or has expired")
 
-    user.password_hash = hash_password(body.new_password)
-    setup_token.used_at = now
+    user.password_hash = await hash_password_async(body.new_password)
 
     # An admin password reset leaves MFA in place, so that user signs in
     # with their existing authenticator rather than enrolling a new one.
@@ -485,7 +484,7 @@ async def set_password(body: SetPasswordRequest, db: AsyncSession = Depends(get_
 _ALREADY_ENROLLED = "two-factor authentication is already set up — sign in with your authenticator code"
 
 
-@router.post("/enroll-otp")
+@router.post("/enroll-otp", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def enroll_otp(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     user, _challenge = await _get_pending_user(request, db)
     if user.otp_enrolled_at is not None:
@@ -495,7 +494,7 @@ async def enroll_otp(request: Request, db: AsyncSession = Depends(get_db)) -> di
     return {"secret": secret, "qr_code_data_uri": totp.qr_code_data_uri(uri)}
 
 
-@router.post("/enroll-otp/confirm")
+@router.post("/enroll-otp/confirm", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def enroll_otp_confirm(
     body: EnrollOtpConfirmRequest, request: Request, db: AsyncSession = Depends(get_db)
 ) -> JSONResponse:
@@ -558,6 +557,7 @@ async def enroll_otp_confirm(
 
     response = JSONResponse({"recovery_codes": [plaintext for plaintext, _hash in codes]})
     response.delete_cookie(_MFA_PENDING_COOKIE, path="/")
+    known_browser.remember(response, known_browser.account_key(user.email))
     response.set_cookie(
         settings.session_cookie_name,
         raw_session_token,
@@ -572,7 +572,7 @@ async def enroll_otp_confirm(
 # change re-checks the current password so a hijacked session alone can't
 # lock the real owner out, and signs out every other session.
 
-_SSO_MANAGED = "your password and two-factor authentication are managed by your organization's Microsoft sign-in"
+_SSO_MANAGED = "your password and two-factor authentication are managed by your organization's sign-in provider"
 
 
 async def _require_current_password(
@@ -580,7 +580,7 @@ async def _require_current_password(
 ) -> None:
     if user.auth_method != AuthMethod.local:
         raise HTTPException(status.HTTP_409_CONFLICT, _SSO_MANAGED)
-    if user.password_hash is None or not verify_password(password, user.password_hash):
+    if user.password_hash is None or not await verify_password_async(password, user.password_hash):
         ip_address, user_agent = client_network_info(request)
         await record_sign_in_event(
             db, result=SignInResult.failure, auth_method=AuthMethod.local,
@@ -603,10 +603,11 @@ async def change_password(
     user: User = Depends(get_current_user),
 ) -> None:
     await _require_current_password(db, request, user, body.current_password)
-    user.password_hash = hash_password(body.new_password)
+    user.password_hash = await hash_password_async(body.new_password)
     await session_manager.revoke_user_sessions(
         db, user.id, keep_raw_token=request.cookies.get(settings.session_cookie_name)
     )
+    await account_reset.cancel_pending_logins(db, user)
     await account_reset.log_account_change(db, request, user, "password_changed")
     await db.commit()
 
@@ -644,6 +645,7 @@ async def mfa_reset_confirm(
     await session_manager.revoke_user_sessions(
         db, user.id, keep_raw_token=request.cookies.get(settings.session_cookie_name)
     )
+    await account_reset.cancel_pending_logins(db, user)
     await account_reset.log_account_change(db, request, user, "authenticator_replaced")
     await db.commit()
     return {"recovery_codes": recovery_codes}

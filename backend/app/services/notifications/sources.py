@@ -17,6 +17,8 @@ from app.services.dmarc_narrative import describe_alignment
 from app.services.source_identification.service_identifier import identify_many
 
 SELECTOR_WINDOW_DAYS = 30
+# Names from reports are the senders' choice: only the busiest are listed.
+MAX_DETECTED_NAMES = 500
 
 
 async def detected_domain_items(db: AsyncSession, organization_id: uuid.UUID) -> list[dict]:
@@ -66,8 +68,11 @@ async def detected_domain_items(db: AsyncSession, organization_id: uuid.UUID) ->
 
     for name in dismissed_names:
         detected.pop(name, None)
+    if len(detected) > MAX_DETECTED_NAMES:
+        busiest = sorted(detected.items(), key=lambda kv: -kv[1]["message_volume"])[:MAX_DETECTED_NAMES]
+        detected = dict(busiest)
 
-    apex_registered = await dmarc_reports_repo.apex_domains_by_name(db, organization_id)
+    apex_registered = {name.lower(): (name, reg_id) for name, reg_id in (await dmarc_reports_repo.apex_domains_by_name(db, organization_id)).items()}
     detected_names = set(detected.keys())
 
     items = []
@@ -75,23 +80,23 @@ async def detected_domain_items(db: AsyncSession, organization_id: uuid.UUID) ->
         suggested_parent_id: str | None = None
         suggested_parent_name: str | None = None
         relationship = "apex"
+        labels = name.split(".")
+        ancestors = [".".join(labels[i:]) for i in range(1, len(labels))]  # nearest first
 
         # The parent is the registered top-level domain it falls under:
         # domains nest one level only, so a registered subdomain (say
         # web02.example.com for x.web02.example.com) can't be the parent.
-        for reg_name, reg_id in sorted(apex_registered.items(), key=lambda kv: -len(kv[0])):
-            if name.endswith(f".{reg_name}"):
-                suggested_parent_id = str(reg_id)
-                suggested_parent_name = reg_name
-                relationship = "subdomain_of_registered"
-                break
-
-        if suggested_parent_id is None:
-            for other in sorted(detected_names, key=len):
-                if other != name and name.endswith(f".{other}"):
-                    relationship = "subdomain_of_detected"
-                    suggested_parent_name = other
-                    break
+        registered_parent = next((apex_registered[a] for a in ancestors if a in apex_registered), None)
+        if registered_parent is not None:
+            suggested_parent_name, reg_id = registered_parent
+            suggested_parent_id = str(reg_id)
+            relationship = "subdomain_of_registered"
+        else:
+            # The top-most detected ancestor.
+            detected_parent = next((a for a in reversed(ancestors) if a in detected_names), None)
+            if detected_parent is not None:
+                relationship = "subdomain_of_detected"
+                suggested_parent_name = detected_parent
 
         items.append(
             {

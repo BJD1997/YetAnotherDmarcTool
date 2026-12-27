@@ -107,6 +107,27 @@ async def test_reclaim_stalled_jobs_returns_running_to_pending(api):
     assert reclaimed.id == job.id
 
 
+async def test_a_job_that_keeps_killing_the_worker_stops_being_retried(api):
+    _client, owner_factory = api
+    await _truncate_background_jobs(owner_factory)
+    async with owner_factory() as db:
+        await enqueue_job(db, "noop", max_attempts=2)
+        await db.commit()
+        for worker in ("w1", "w2"):
+            job = await claim_one_job(db, worker)
+            await db.commit()
+            assert job is not None
+            await db.execute(
+                text("UPDATE background_jobs SET locked_at = now() - make_interval(secs => 3600) WHERE id = :id"),
+                {"id": job.id},
+            )
+            await reclaim_stalled_jobs(db, stale_seconds=1800)
+            await db.commit()
+        assert await claim_one_job(db, "w3") is None
+        status = (await db.execute(text("SELECT status FROM background_jobs WHERE id = :id"), {"id": job.id})).scalar_one()
+    assert status == "failed"
+
+
 async def test_prune_finished_jobs_removes_old_done_and_failed_leaves_others(api):
     _client, owner_factory = api
     await _truncate_background_jobs(owner_factory)

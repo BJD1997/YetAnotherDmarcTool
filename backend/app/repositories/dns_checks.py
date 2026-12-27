@@ -2,13 +2,15 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.dns_check import DnsCheckResult
 from app.models.domain import Domain
-from app.models.enums import CheckType, DomainVerificationStatus
+from app.models.enums import CheckType, DomainVerificationStatus, OrganizationStatus
+from app.models.organization import Organization
 from app.models.tls_rpt import TlsRptReport
+from app.repositories.domains import take_turns
 from app.services.pagination import keyset_paginate
 
 
@@ -162,20 +164,44 @@ async def list_tls_rpt_reports_for_domain_page(
 
 async def list_domains_due_for_check(db: AsyncSession, cutoff: datetime) -> Sequence[UUID]:
     """Verified, active domains whose latest DnsCheckResult is older than
-    `cutoff`, or that have never been checked at all. See
-    app/services/dns_checks/scheduled_recheck.py's run_dns_check_sweep."""
+    `cutoff`, or that have never been checked at all, and whose last failed
+    check is older than `cutoff` too, in active organizations. Longest
+    waiting first, organizations taking turns. See app/services/dns_checks/scheduled_recheck.py's
+    run_dns_check_sweep."""
     latest_checked = (
         select(DnsCheckResult.domain_id, func.max(DnsCheckResult.checked_at).label("latest"))
         .group_by(DnsCheckResult.domain_id)
         .subquery()
     )
-    result = await db.execute(
-        select(Domain.id)
+    rows = await db.execute(
+        select(Domain.id, Domain.organization_id)
         .outerjoin(latest_checked, latest_checked.c.domain_id == Domain.id)
+        .join(Organization, Organization.id == Domain.organization_id)
         .where(
+            Organization.status == OrganizationStatus.active,
             Domain.verification_status == DomainVerificationStatus.verified,
             Domain.is_active.is_(True),
             (latest_checked.c.latest.is_(None)) | (latest_checked.c.latest < cutoff),
+            Domain.dns_check_failed_at.is_(None) | (Domain.dns_check_failed_at < cutoff),
         )
+        .order_by(latest_checked.c.latest.asc().nulls_first())
     )
-    return list(result.scalars().all())
+    return [domain_id for domain_id, _org in take_turns(rows.all(), key=lambda row: row[1])]
+
+
+async def prune_old_runs(db: AsyncSession, domain_id: UUID, keep: int) -> None:
+    """Deletes the domain's check results older than its `keep` latest runs."""
+    oldest_kept = (
+        await db.execute(
+            select(DnsCheckResult.checked_at)
+            .where(DnsCheckResult.domain_id == domain_id)
+            .distinct()
+            .order_by(DnsCheckResult.checked_at.desc())
+            .offset(keep - 1)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if oldest_kept is not None:
+        await db.execute(
+            delete(DnsCheckResult).where(DnsCheckResult.domain_id == domain_id, DnsCheckResult.checked_at < oldest_kept)
+        )

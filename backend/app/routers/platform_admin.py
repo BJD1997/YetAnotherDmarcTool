@@ -4,10 +4,12 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.db.rls import set_platform_admin_context
 from app.db.session import get_db
 from app.middleware.tenant_context import (
     AdminPrincipal,
@@ -15,17 +17,19 @@ from app.middleware.tenant_context import (
     get_current_platform_admin,
     get_current_platform_admin_local,
 )
-from app.models.enums import AuthMethod, ConsentStatus, JobStatus, JobType, OrganizationStatus, SignInResult
+from app.models.enums import AuthMethod, ConsentStatus, JobStatus, JobType, OrganizationStatus, SignInResult, UserRole, UserStatus
 from app.models.mailbox_connection import MailboxConnection
 from app.models.organization import Organization
 from app.models.platform_admin import PlatformAdmin
 from app.models.platform_admin_mfa_pending_challenge import PlatformAdminMfaPendingChallenge
 from app.models.platform_admin_recovery_code import PlatformAdminRecoveryCode
-from app.models.user import User
+from app.models.user import DISABLED_BY_SWITCH, User
+from app.repositories.auth import get_organization_by_google_domain, get_organization_by_slug
 from app.repositories.domains import list_hosted_domain_names_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
 from app.repositories.platform_admin import (
+    dns_sweep_seconds_since,
     get_admin_mfa_pending_challenge,
     get_platform_admin_by_email,
     get_unused_admin_recovery_code,
@@ -37,7 +41,7 @@ from app.repositories.platform_admin import (
     org_summary_stats,
 )
 from app.repositories.sign_in_events import list_platform_admin_sign_in_events
-from app.repositories.users import get_user_in_org, list_users_for_org
+from app.repositories.users import count_org_admins, get_break_glass_user, get_user_in_org, list_users_for_org
 from app.schemas.platform_admin import (
     AdminEnrollOtpConfirmRequest,
     AdminLoginRequest,
@@ -49,14 +53,24 @@ from app.schemas.platform_admin import (
     OrganizationCreateRequest,
     OrganizationUpdateRequest,
 )
-from app.services.auth import account_reset, session_manager, totp
-from app.services.auth.rate_limit import login_limiter, otp_account_limiter, otp_limiter, rate_limiter
+from app.services.auth import account_reset, known_browser, oidc, session_manager, single_use, totp
+from app.services.auth.sign_in_flow import unlink_oidc_accounts
+from app.services.auth.account_removal import removal_blocker
+from app.services.auth.rate_limit import (
+    check_account_otp,
+    enforce_password_account,
+    login_limiter,
+    otp_limiter,
+    rate_limiter,
+)
 from app.services.auth.entra_links import entra_consent_urls
-from app.services.auth.password import dummy_verify, hash_password, verify_password
+from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
 from app.routers.sign_in_events import sign_in_event_out
 from app.services.auth.tokens import hash_token, new_opaque_token
+from app.services.dns_checks.sweep_stats import DEFAULT_SWEEP_BUDGET_MINUTES
+from app.services.domain_setup import domain_limits
 from app.services.cloudflare.dns_provisioner import release_authorization_records
 
 router = APIRouter(prefix="/admin", tags=["platform-admin"])
@@ -70,6 +84,7 @@ async def _mailbox_out(db: AsyncSession, org_id: uuid.UUID) -> dict | None:
         return None
     return {
         "id": str(connection.id),
+        "kind": connection.kind.value,
         "mailbox_address": connection.mailbox_address,
         "consent_status": connection.consent_status.value,
         "consent_granted_at": connection.consent_granted_at.isoformat() if connection.consent_granted_at else None,
@@ -87,14 +102,41 @@ async def _org_out(db: AsyncSession, org: Organization, aggregates: dict | None 
         "id": str(org.id),
         "name": org.name,
         "entra_tenant_id": str(org.entra_tenant_id) if org.entra_tenant_id else None,
+        "sign_in_provider": org.sign_in_provider,
+        "slug": org.slug,
+        "google_workspace_domain": org.google_workspace_domain,
+        "oidc_issuer": org.oidc_issuer,
+        "oidc_client_id": org.oidc_client_id,
+        "oidc_secret_set": bool(org.oidc_client_secret),
         "status": org.status.value,
         "is_operator": org.is_operator,
+        "expected_admin_email": org.expected_admin_email,
+        "has_org_admin": await count_org_admins(db, org.id) > 0,
+        "has_break_glass": await get_break_glass_user(db, org.id) is not None,
         "created_at": org.created_at.isoformat(),
         "mailbox_connection": await _mailbox_out(db, org.id),
         "entra_consent_urls": entra_consent_urls(org),
         "domain_count": agg["domain_count"],
         "job_error_count_7d": agg["job_error_count_7d"],
         "last_report_at": agg["last_report_at"],
+        "limits": _limits_out(org),
+        "dns_sweep_stats": org.dns_sweep_stats,
+        "verify_sweep_stats": org.verify_sweep_stats,
+    }
+
+
+def _limits_out(org: Organization) -> dict:
+    """Set values (None: the default) and what applies."""
+    max_domains, max_pending = domain_limits(org)
+    return {
+        "max_domains": org.max_domains,
+        "max_pending_domains": org.max_pending_domains,
+        "sweep_budget_minutes": org.sweep_budget_minutes,
+        "effective": {
+            "max_domains": max_domains,
+            "max_pending_domains": max_pending,
+            "sweep_budget_minutes": org.sweep_budget_minutes or DEFAULT_SWEEP_BUDGET_MINUTES,
+        },
     }
 
 
@@ -128,6 +170,9 @@ async def entra_consent_callback(request: Request) -> HTMLResponse:
     set_mailbox_connection's docstring), not derived from this redirect,
     and whoever lands here (often a Global Admin, not necessarily someone
     with a dashboard login at all) has nothing to authenticate as anyway."""
+    # Without the mail app there's no consent link that leads here.
+    if not settings.entra_mail_client_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     error = request.query_params.get("error")
     if error:
         # error/error_description are attacker-controllable query params
@@ -189,13 +234,14 @@ def _forget_admin_choice(response: Response) -> None:
     )
 
 
-def _set_admin_session_cookies(response: Response, raw_token: str) -> None:
+def _set_admin_session_cookies(response: Response, raw_token: str, email: str) -> None:
     """Signing in to the break-glass account is an explicit choice to use it,
     so record that too — no "which sign-in?" prompt straight after logging in
     when the browser also holds an operator org session."""
     max_age = session_manager.admin_cookie_max_age()
     response.set_cookie(settings.platform_admin_session_cookie_name, raw_token, max_age=max_age, **cookie_kwargs())
     response.set_cookie(settings.platform_admin_choice_cookie_name, "local", max_age=max_age, **cookie_kwargs())
+    known_browser.remember(response, known_browser.account_key(email, admin=True))
 
 
 async def _get_pending_admin(request: Request, db: AsyncSession) -> tuple[PlatformAdmin, PlatformAdminMfaPendingChallenge]:
@@ -217,12 +263,15 @@ async def _get_pending_admin(request: Request, db: AsyncSession) -> tuple[Platfo
 
 @router.post("/login", dependencies=[Depends(rate_limiter(login_limiter))])
 async def admin_login(body: AdminLoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    await enforce_password_account(
+        known_browser.limiter_key(request, known_browser.account_key(body.email, admin=True))
+    )
     admin = await get_platform_admin_by_email(db, body.email)
-    password_ok = admin is not None and verify_password(body.password, admin.password_hash)
+    password_ok = admin is not None and await verify_password_async(body.password, admin.password_hash)
     if admin is None:
         # Constant-work verify so a missing admin email isn't faster to
         # reject than an existing one (user enumeration).
-        dummy_verify()
+        await dummy_verify_async()
     if not password_ok or not admin.is_active:
         await _log_admin_sign_in(db, request, SignInResult.failure, body.email, "invalid_credentials")
         await db.commit()
@@ -241,7 +290,7 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
     if admin.otp_enrolled_at is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "TOTP not enrolled yet")
 
-    allowed, retry_after = await otp_account_limiter.check(f"admin:{admin.id}")
+    allowed, retry_after = await check_account_otp(f"admin:{admin.id}")
     if not allowed:
         # Too many code guesses on this account, from however many IPs:
         # end the pending login so the password has to be proven again.
@@ -257,15 +306,15 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
     code = body.code.strip()
     step = totp.accept_code(admin.otp_secret, code, admin.otp_last_used_step)
     if step is not None:
-        admin.otp_last_used_step = step
+        accepted = await single_use.claim_totp_step(db, PlatformAdmin, admin.id, step)
     else:
         code_hash = totp.hash_recovery_code_for_lookup(code)
         recovery = await get_unused_admin_recovery_code(db, admin.id, code_hash)
-        if recovery is None:
-            await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_totp_or_recovery_code")
-            await db.commit()
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
-        recovery.used_at = datetime.now(timezone.utc)
+        accepted = recovery is not None and await single_use.claim_unused(db, PlatformAdminRecoveryCode, recovery.id)
+    if not accepted:
+        await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_totp_or_recovery_code")
+        await db.commit()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
 
     _, raw_token = await session_manager.create_platform_admin_session(
         db,
@@ -279,14 +328,14 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
 
     response = Response(status_code=204)
     response.delete_cookie(_ADMIN_MFA_PENDING_COOKIE, path="/")
-    _set_admin_session_cookies(response, raw_token)
+    _set_admin_session_cookies(response, raw_token, admin.email)
     return response
 
 
 _ALREADY_ENROLLED = "two-factor authentication is already set up — sign in with your authenticator code"
 
 
-@router.post("/enroll-otp")
+@router.post("/enroll-otp", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def admin_enroll_otp(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     admin, _challenge = await _get_pending_admin(request, db)
     if admin.otp_enrolled_at is not None:
@@ -296,7 +345,7 @@ async def admin_enroll_otp(request: Request, db: AsyncSession = Depends(get_db))
     return {"secret": secret, "qr_code_data_uri": totp.qr_code_data_uri(uri)}
 
 
-@router.post("/enroll-otp/confirm")
+@router.post("/enroll-otp/confirm", dependencies=[Depends(rate_limiter(otp_limiter))])
 async def admin_enroll_otp_confirm(
     body: AdminEnrollOtpConfirmRequest, request: Request, db: AsyncSession = Depends(get_db)
 ) -> JSONResponse:
@@ -333,7 +382,7 @@ async def admin_enroll_otp_confirm(
 
     response = JSONResponse({"recovery_codes": [plaintext for plaintext, _hash in codes]})
     response.delete_cookie(_ADMIN_MFA_PENDING_COOKIE, path="/")
-    _set_admin_session_cookies(response, raw_token)
+    _set_admin_session_cookies(response, raw_token, admin.email)
     return response
 
 
@@ -405,23 +454,25 @@ async def admin_session_choice(
     return response
 
 
-@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(rate_limiter(login_limiter))])
 async def change_password(
     body: ChangePasswordRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
     admin: PlatformAdmin = Depends(get_current_platform_admin_local),
 ) -> None:
-    if not verify_password(body.current_password, admin.password_hash):
+    await enforce_password_account(f"admin-change-password:{admin.id}")
+    if not await verify_password_async(body.current_password, admin.password_hash):
         await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_current_password")
         await db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "current password is incorrect")
-    admin.password_hash = hash_password(body.new_password)
+    admin.password_hash = await hash_password_async(body.new_password)
     # Sign out every other break-glass session — the point of changing a
     # password is usually that someone else might have it.
     await session_manager.revoke_platform_admin_sessions(
         db, admin.id, keep_raw_token=request.cookies.get(settings.platform_admin_session_cookie_name)
     )
+    await db.execute(delete(PlatformAdminMfaPendingChallenge).where(PlatformAdminMfaPendingChallenge.platform_admin_id == admin.id))
     await _log_admin_sign_in(db, request, SignInResult.account_change, admin.email, "password_changed")
     await db.commit()
 
@@ -461,17 +512,73 @@ async def _commit_org(db: AsyncSession) -> None:
         raise HTTPException(status.HTTP_409_CONFLICT, "that Microsoft tenant ID is already used by another organization")
 
 
+async def _apply_sign_in_fields(db: AsyncSession, org: Organization, body, *, creating: bool) -> None:
+    """Applies the sign-in provider and link fields that were sent (null
+    clears one) and refuses combinations that can't work: at most one
+    provider, complete OIDC settings, unique Workspace domains and links."""
+    sent = body.model_fields_set
+    if "entra_tenant_id" in sent:
+        org.entra_tenant_id = body.entra_tenant_id
+    if "google_workspace_domain" in sent:
+        domain = body.google_workspace_domain
+        if domain is not None:
+            other = await get_organization_by_google_domain(db, domain)
+            if other is not None and other.id != org.id:
+                raise HTTPException(status.HTTP_409_CONFLICT, "another organization already uses this Google Workspace")
+        org.google_workspace_domain = domain
+    if "oidc_issuer" in sent:
+        old_issuer = org.oidc_issuer
+        if body.oidc_issuer is None:
+            org.oidc_issuer = org.oidc_client_id = org.oidc_client_secret = None
+        else:
+            try:
+                issuer = oidc.normalize_issuer(body.oidc_issuer, allow_private=settings.oidc_allow_private_issuers)
+            except oidc.OidcError as exc:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+            client_id = (body.oidc_client_id or org.oidc_client_id or "").strip()
+            # Without a new secret, the stored one stays only for the same provider and app.
+            same_app = issuer == org.oidc_issuer and client_id == org.oidc_client_id
+            secret = body.oidc_client_secret or (org.oidc_client_secret if same_app else None)
+            if not client_id or not secret:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "enter the issuer, client ID and client secret")
+            org.oidc_issuer, org.oidc_client_id, org.oidc_client_secret = issuer, client_id, secret
+        if old_issuer and old_issuer != org.oidc_issuer:
+            await unlink_oidc_accounts(db, org.id)
+    if sum(1 for v in (org.entra_tenant_id, org.google_workspace_domain, org.oidc_issuer) if v) > 1:
+        raise HTTPException(status.HTTP_409_CONFLICT, "an organization signs in with one provider: clear the other first")
+
+    if body.slug is not None and body.slug != org.slug:
+        other = await get_organization_by_slug(db, body.slug)
+        if other is not None and other.id != org.id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "that sign-in link name is taken")
+        org.slug = body.slug
+    # Left out on create: the model's random default.
+
+
 @router.post("/organizations", status_code=status.HTTP_201_CREATED)
 async def create_organization(
     body: OrganizationCreateRequest,
     db: AsyncSession = Depends(get_db),
     _admin: AdminPrincipal = Depends(get_current_platform_admin),
 ) -> dict:
-    org = Organization(name=body.name, entra_tenant_id=body.entra_tenant_id, status=OrganizationStatus.active)
+    org = Organization(
+        name=body.name,
+        expected_admin_email=str(body.expected_admin_email).lower() if body.expected_admin_email else None,
+        status=OrganizationStatus.active,
+    )
+    await _apply_sign_in_fields(db, org, body, creating=True)
     db.add(org)
     await _commit_org(db)
     await db.refresh(org)
-    return await _org_out(db, org)
+    out = await _org_out(db, org)
+    if body.break_glass_email is not None:
+        # The commit above ended the transaction, and with it the
+        # platform-admin context users' row-level security needs.
+        await set_platform_admin_context(db, is_admin=True)
+        user, setup_link = await _add_local_user(db, org, LocalUserCreateRequest(email=body.break_glass_email))
+        await db.commit()
+        out = {**out, "has_break_glass": True, "break_glass_setup_link": setup_link}
+    return out
 
 
 @router.get("/organizations/names")
@@ -479,22 +586,9 @@ async def list_organization_names(
     db: AsyncSession = Depends(get_db), _admin: AdminPrincipal = Depends(get_current_platform_admin)
 ) -> list[dict]:
     """Unpaginated id+name pairs for picker/lookup UI — see
-    list_all_organization_names. Registered before /organizations/{org_id}
-    so "names" is never mistaken for an org_id path segment."""
+    list_all_organization_names."""
     rows = await list_all_organization_names(db)
     return [{"id": str(row.id), "name": row.name} for row in rows]
-
-
-@router.get("/organizations/{org_id}")
-async def get_organization_route(
-    org_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    _admin: AdminPrincipal = Depends(get_current_platform_admin),
-) -> dict:
-    org = await get_organization(db, org_id)
-    if org is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "organization not found")
-    return await _org_out(db, org)
 
 
 async def _is_callers_org(db: AsyncSession, admin: AdminPrincipal, org: Organization) -> bool:
@@ -520,15 +614,33 @@ async def update_organization(
                 status.HTTP_400_BAD_REQUEST,
                 "you can't remove admin console access from your own organization — ask another operator or use the break-glass login",
             )
+        # The demo login's password is public and has no second factor.
+        if body.is_operator and org.is_demo_read_only:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "this is the public demo organization: anyone can sign in to it, so it can't get admin console access",
+            )
         org.is_operator = body.is_operator
     if body.name is not None:
         org.name = body.name
-    # Sent as null means "clear it" (the org goes back to local sign-in);
-    # left out means "leave it alone".
-    if "entra_tenant_id" in body.model_fields_set:
-        org.entra_tenant_id = body.entra_tenant_id
+    # Sent as null means "clear it" (the org goes back to local sign-in
+    # only); left out means "leave it alone".
+    provider_before = (org.entra_tenant_id, org.google_workspace_domain, org.oidc_issuer)
+    await _apply_sign_in_fields(db, org, body, creating=False)
+    if (org.entra_tenant_id, org.google_workspace_domain, org.oidc_issuer) != provider_before:
+        try:
+            await db.flush()
+        except IntegrityError:
+            await db.rollback()
+            raise HTTPException(status.HTTP_409_CONFLICT, "that Microsoft tenant ID is already used by another organization")
+        await account_reset.end_provider_sessions(db, org)
     if body.status is not None:
         org.status = body.status
+    if "expected_admin_email" in body.model_fields_set:
+        org.expected_admin_email = str(body.expected_admin_email).lower() if body.expected_admin_email else None
+    for field in ("max_domains", "max_pending_domains", "sweep_budget_minutes"):
+        if field in body.model_fields_set:
+            setattr(org, field, getattr(body, field))
     await _commit_org(db)
     await db.refresh(org)
     return await _org_out(db, org)
@@ -576,6 +688,7 @@ def _local_user_out(user: User) -> dict:
         "display_name": user.display_name,
         "role": user.role.value,
         "auth_method": user.auth_method.value,
+        "is_break_glass": user.is_break_glass,
     }
 
 
@@ -585,7 +698,8 @@ async def list_org_users(
     db: AsyncSession = Depends(get_db),
     _admin: AdminPrincipal = Depends(get_current_platform_admin),
 ) -> list[dict]:
-    if await get_organization(db, org_id) is None:
+    org = await get_organization(db, org_id)
+    if org is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "organization not found")
     return [
         {
@@ -593,9 +707,34 @@ async def list_org_users(
             "status": user.status.value,
             "mfa_enrolled": user.otp_enrolled_at is not None,
             "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
+            "removable": removal_blocker(org, user) is None,
         }
         for user in await list_users_for_org(db, org_id)
     ]
+
+
+@router.delete("/organizations/{org_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_remove_user(
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminPrincipal = Depends(get_current_platform_admin),
+) -> None:
+    """Same rule as an org admin's removal (account_removal): only accounts
+    nobody can sign in with any more."""
+    org = await get_organization(db, org_id)
+    target = await get_user_in_org(db, user_id, org_id) if org is not None else None
+    if target is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    if admin.auth_type == "operator_org" and target.id == admin.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "you can't remove yourself")
+    blocker = removal_blocker(org, target)
+    if blocker is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, blocker)
+    await account_reset.log_account_change(db, request, target, "account_removed_by_platform_admin", actor_email=admin.email)
+    await db.delete(target)
+    await db.commit()
 
 
 async def _resettable_user(db: AsyncSession, admin: AdminPrincipal, org_id: uuid.UUID, user_id: uuid.UUID) -> User:
@@ -607,7 +746,7 @@ async def _resettable_user(db: AsyncSession, admin: AdminPrincipal, org_id: uuid
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
     if target.auth_method != AuthMethod.local:
-        raise HTTPException(status.HTTP_409_CONFLICT, "this user signs in with Microsoft — reset it in Entra instead")
+        raise HTTPException(status.HTTP_409_CONFLICT, "this user signs in through the organization's provider — reset it there instead")
     if admin.auth_type == "operator_org" and target.id == admin.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "use Settings → Account to change your own sign-in")
     return target
@@ -646,6 +785,29 @@ async def admin_reset_user_mfa(
     await db.commit()
 
 
+@router.post("/organizations/{org_id}/users/{user_id}/make-org-admin")
+async def admin_make_org_admin(
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminPrincipal = Depends(get_current_platform_admin),
+) -> dict:
+    """For an organization without an admin, or when the wrong person signed
+    in first: makes a member org admin. Logged in the organization's
+    Sign-in activity. Demoting stays with the organization's own admins."""
+    target = await get_user_in_org(db, user_id, org_id)
+    if target is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    if target.role != UserRole.org_admin:
+        target.role = UserRole.org_admin
+        await account_reset.log_account_change(
+            db, request, target, "made_org_admin_by_platform_admin", actor_email=admin.email
+        )
+    await db.commit()
+    return {**_local_user_out(target), "status": target.status.value}
+
+
 @router.post("/organizations/{org_id}/users", status_code=status.HTTP_201_CREATED)
 async def create_local_user(
     org_id: uuid.UUID,
@@ -654,25 +816,35 @@ async def create_local_user(
     _admin: AdminPrincipal = Depends(get_current_platform_admin),
 ) -> dict:
     """Bootstraps a local-auth org's first user — mirrors provisioning the
-    organization itself today. Entra orgs keep auto-provisioning their
-    users on first SSO login (see /auth/callback) and don't get a parallel
-    manual path here. Returns a one-time "set your password" link for the
+    organization itself today. Works next to any sign-in provider, whose
+    users are still created on their first sign-in. Returns a one-time "set your password" link for the
     admin to share out-of-band (same manual-share philosophy as Team.tsx's
     ShareSignInLink — no outbound email sending in this app)."""
     org = await get_organization(db, org_id)
     if org is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "organization not found")
-    if org.entra_tenant_id is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "this organization uses Entra SSO — users join by signing in, not manual creation"
-        )
+    user, setup_link = await _add_local_user(db, org, body)
+    await db.commit()
+    return {**_local_user_out(user), "setup_link": setup_link}
 
+
+async def _add_local_user(db: AsyncSession, org: Organization, body: LocalUserCreateRequest) -> tuple[User, str]:
+    """The organization's first local account becomes its break-glass
+    account (org admin). More local accounts only while the organization
+    has no sign-in provider."""
+    is_break_glass = await get_break_glass_user(db, org.id) is None
+    if not is_break_glass and org.sign_in_provider != "none":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "this organization signs in through its provider and already has its break-glass account",
+        )
     user = User(
-        organization_id=org_id,
+        organization_id=org.id,
         auth_method=AuthMethod.local,
         email=body.email,
         display_name=body.display_name,
-        role=body.role,
+        role=UserRole.org_admin if is_break_glass else body.role,
+        is_break_glass=is_break_glass,
     )
     db.add(user)
     try:
@@ -688,9 +860,42 @@ async def create_local_user(
     # (see app/db/rls.py's own docstring on this exact gotcha).
     await db.flush()
     await db.refresh(user)
-    await db.commit()
+    return user, setup_link
 
-    return {**_local_user_out(user), "setup_link": setup_link}
+
+@router.post("/organizations/{org_id}/users/{user_id}/make-break-glass")
+async def make_break_glass(
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminPrincipal = Depends(get_current_platform_admin),
+) -> dict:
+    """Lockout help: another local account of the organization becomes its
+    break-glass account (an active org admin). The previous one is signed
+    out; with a provider it's also disabled, like other local accounts."""
+    target = await _resettable_user(db, admin, org_id, user_id)
+    current = await get_break_glass_user(db, org_id)
+    if current is not None and current.id != target.id:
+        current.is_break_glass = False
+        org = await get_organization(db, org_id)
+        if org is not None and org.sign_in_provider != "none":
+            current.status = UserStatus.disabled
+            current.disabled_reason = DISABLED_BY_SWITCH
+        await account_reset.end_access(db, current)
+        await db.flush()
+    target.is_break_glass = True
+    target.role = UserRole.org_admin
+    target.status = UserStatus.active
+    target.disabled_reason = None
+    if current is not None and current.id != target.id:
+        await account_reset.log_account_change(db, request, current, "break_glass_moved_by_platform_admin", actor_email=admin.email)
+    await account_reset.log_account_change(db, request, target, "made_break_glass_by_platform_admin", actor_email=admin.email)
+    await db.flush()
+    await db.refresh(target)
+    out = _local_user_out(target)
+    await db.commit()
+    return out
 
 
 @router.patch("/organizations/{org_id}/mailbox-connection")
@@ -781,6 +986,40 @@ async def list_job_runs_route(
     }
 
 
+# More DNS sweep time than this in a day means the server is short of time
+# to check every domain every 6 hours.
+SLOW_SWEEP_HOURS_PER_DAY = 6
+
+
+@router.get("/sweeps")
+async def sweeps_overview(
+    db: AsyncSession = Depends(get_db), _admin: AdminPrincipal = Depends(get_current_platform_admin)
+) -> dict:
+    """Time the shared sweeps spend, in total and per organization, slowest first."""
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    dns_seconds = await dns_sweep_seconds_since(db, since)
+    orgs = (await db.execute(select(Organization))).scalars().all()
+
+    def _seconds(org: Organization) -> float:
+        return (org.dns_sweep_stats or {}).get("seconds", 0) + (org.verify_sweep_stats or {}).get("seconds", 0)
+
+    return {
+        "dns_seconds_24h": round(dns_seconds),
+        "slow_threshold_hours": SLOW_SWEEP_HOURS_PER_DAY,
+        "slow": dns_seconds > SLOW_SWEEP_HOURS_PER_DAY * 3600,
+        "organizations": [
+            {
+                "id": str(org.id),
+                "name": org.name,
+                "dns_sweep_stats": org.dns_sweep_stats,
+                "verify_sweep_stats": org.verify_sweep_stats,
+                "limits": _limits_out(org),
+            }
+            for org in sorted(orgs, key=_seconds, reverse=True)
+        ],
+    }
+
+
 @router.get("/job-runs/summary")
 async def job_runs_summary(
     db: AsyncSession = Depends(get_db), _admin: AdminPrincipal = Depends(get_current_platform_admin)
@@ -801,6 +1040,7 @@ async def job_runs_summary(
                 "organization_id": str(last_failure.organization_id) if last_failure.organization_id else None,
                 "started_at": last_failure.started_at.isoformat(),
                 "error_message": last_failure.error_message,
+                "recovered": stats["last_failure_recovered"],
             }
             if last_failure is not None
             else None

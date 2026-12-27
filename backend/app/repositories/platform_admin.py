@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.dmarc_aggregate import DmarcAggregateReport
@@ -207,6 +207,18 @@ async def count_platform_admins(db: AsyncSession) -> int:
     return result.scalar_one()
 
 
+async def dns_sweep_seconds_since(db: AsyncSession, since: datetime) -> float:
+    """Time the DNS check sweep ran since `since`, all runs together."""
+    seconds = (
+        await db.execute(
+            select(func.coalesce(func.sum(func.extract("epoch", JobRun.finished_at - JobRun.started_at)), 0)).where(
+                JobRun.job_type == JobType.dns_check, JobRun.started_at >= since, JobRun.finished_at.is_not(None)
+            )
+        )
+    ).scalar_one()
+    return float(seconds)
+
+
 async def job_runs_summary_stats(db: AsyncSession) -> dict:
     """Bundles the /job-runs/summary dashboard-card stats in one call,
     matching this codebase's existing pattern of bundling multi-stat
@@ -218,6 +230,23 @@ async def job_runs_summary_stats(db: AsyncSession) -> dict:
             select(JobRun).where(JobRun.status == JobStatus.failure).order_by(JobRun.started_at.desc()).limit(1)
         )
     ).scalar_one_or_none()
+
+    # Recovered: a later run of the same job (org, domain) succeeded.
+    last_failure_recovered = False
+    if last_failure is not None:
+        last_failure_recovered = (
+            await db.execute(
+                select(
+                    exists().where(
+                        JobRun.job_type == last_failure.job_type,
+                        JobRun.organization_id.is_not_distinct_from(last_failure.organization_id),
+                        JobRun.domain_id.is_not_distinct_from(last_failure.domain_id),
+                        JobRun.status == JobStatus.success,
+                        JobRun.started_at > last_failure.started_at,
+                    )
+                )
+            )
+        ).scalar_one()
 
     since_24h = datetime.now(timezone.utc) - timedelta(hours=24)
     total_24h, success_24h = (
@@ -242,6 +271,7 @@ async def job_runs_summary_stats(db: AsyncSession) -> dict:
 
     return {
         "last_failure": last_failure,
+        "last_failure_recovered": last_failure_recovered,
         "total_24h": total_24h,
         "success_24h": success_24h,
         "latest_mailbox_poll_at": latest_mailbox_poll_at,

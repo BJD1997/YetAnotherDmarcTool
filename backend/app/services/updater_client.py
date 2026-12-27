@@ -1,9 +1,9 @@
 """Asks the updater to install a release. Docker Compose: the `updater`
 companion container's internal-only HTTP endpoint (updater/server.py) —
 this module never touches the Docker socket itself. Azure Container Apps:
-starts the updater job (updater/azure_update.py) through Azure Resource
-Manager, with an identity that may only start that one job. Either way the
-privileged part lives in the updater, not here."""
+nothing to do here, the updater job (updater/azure_update.py) reads the
+request every UPDATE_CHECK_MINUTES. Either way the privileged part lives in the
+updater, not here."""
 
 import os
 
@@ -23,7 +23,10 @@ async def trigger_update(version: str) -> None:
     covers one fixed value (usually unset, i.e. :latest). See
     updater/server.py's _run_update for how this gets applied."""
     if settings.azure_self_update_available:
-        await _start_azure_updater_job(version)
+        # Templates from before v0.3.0-beta29 still give the api a start
+        # permission; use it, so that job gets switched to the schedule.
+        if settings.azure_update_client_id:
+            await _start_azure_updater_job(version)
         return
     if not settings.updater_url or not settings.updater_shared_secret:
         raise UpdaterUnavailableError("updater isn't configured (UPDATER_URL/UPDATER_SHARED_SECRET unset)")
@@ -67,9 +70,7 @@ async def _managed_identity_token(client: httpx.AsyncClient) -> str:
 
 
 async def _start_azure_updater_job(version: str) -> None:
-    """Starts one execution of the updater job — nothing else: no overrides,
-    so this identity (allowed only to start that one job) can't change what
-    the job runs. The job reads the requested version back from
+    """Starts one execution of the updater job, without overrides. The job reads the requested version back from
     GET /api/update-request and checks it itself (release tag, newer than
     running). `version` is only used for the error message."""
     job_url = f"{_ARM}{settings.azure_updater_job_id}"

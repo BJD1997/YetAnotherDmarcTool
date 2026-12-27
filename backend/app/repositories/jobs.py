@@ -73,7 +73,7 @@ async def claim_one_job(db: AsyncSession, worker_id: str) -> ClaimedJob | None:
                     attempts = attempts + 1, updated_at = now()
                 WHERE id = (
                     SELECT id FROM background_jobs
-                    WHERE status = 'pending' AND run_after <= now()
+                    WHERE status = 'pending' AND run_after <= now() AND attempts < max_attempts
                     ORDER BY run_after
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -126,14 +126,17 @@ async def fail_job(db: AsyncSession, job: ClaimedJob, error: str) -> None:
 
 async def reclaim_stalled_jobs(db: AsyncSession, stale_seconds: int) -> int:
     """Return jobs stuck in 'running' past `stale_seconds` (their worker died
-    mid-run) back to 'pending' so another worker retries them. Returns the
-    count reset. `attempts` was already bumped at claim time, so a
-    repeatedly-crashing job still fails out eventually."""
+    mid-run) back to 'pending' so another worker retries them, or to
+    'failed' once they've used their attempts: a job that kills the worker
+    stops being retried. Returns the count changed."""
     result = await db.execute(
         text(
             """
             UPDATE background_jobs
-            SET status = 'pending', locked_by = NULL, locked_at = NULL, updated_at = now()
+            SET status = (CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END)::background_job_status,
+                last_error = CASE WHEN attempts >= max_attempts
+                    THEN 'the worker stopped while running this job' ELSE last_error END,
+                locked_by = NULL, locked_at = NULL, updated_at = now()
             WHERE status = 'running' AND locked_at < now() - make_interval(secs => :secs)
             """
         ),

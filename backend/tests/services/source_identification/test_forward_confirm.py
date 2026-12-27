@@ -71,5 +71,56 @@ async def test_resolve_one_ptr_domain_records_failed_forward_confirm(monkeypatch
     monkeypatch.setattr(si, "resolve_address", _aret(["198.51.100.9"]))  # doesn't point back
     monkeypatch.setattr(si, "match_known_service", lambda hostname: None)
     _ip, identity = await si._resolve_one("203.0.113.5", asyncio.Semaphore(1))
-    assert identity.match_method == SourceMatchMethod.ptr_domain
-    assert identity.fcrdns_valid is False
+    # An unconfirmed PTR doesn't name a service.
+    assert identity.match_method == SourceMatchMethod.ip_fallback
+    assert identity.service_label == "203.0.113.5"
+    assert (identity.ptr_hostname, identity.fcrdns_valid) == ("host.unknown-esp.example", False)
+
+
+async def test_a_spoofed_ptr_cannot_claim_a_known_service(monkeypatch):
+    monkeypatch.setattr(si, "resolve_ptr", _aret("x.mail.protection.outlook.com"))
+    monkeypatch.setattr(si, "resolve_address", _aret([]))
+    _ip, identity = await si._resolve_one("203.0.113.5", asyncio.Semaphore(1))
+    assert identity.service_label == "203.0.113.5"
+
+
+async def test_an_overlong_ptr_label_falls_back_to_the_ip(monkeypatch):
+    host = "a" * 63 + "." + "b" * 63
+    monkeypatch.setattr(si, "resolve_ptr", _aret(host))
+    monkeypatch.setattr(si, "resolve_address", _aret(["203.0.113.5"]))
+    monkeypatch.setattr(si, "match_known_service", lambda hostname: None)
+    _ip, identity = await si._resolve_one("203.0.113.5", asyncio.Semaphore(1))
+    assert identity.service_label == "203.0.113.5"
+
+
+async def test_an_unexpected_dns_error_falls_back_and_is_cached(monkeypatch):
+    async def _boom(ip, semaphore):
+        raise RuntimeError("YXDOMAIN")
+
+    stored = []
+
+    async def _cached(db, ips):
+        return {}
+
+    async def _write(db, rows):
+        stored.extend(rows)
+
+    monkeypatch.setattr(si, "_resolve_one", _boom)
+    monkeypatch.setattr(si, "get_cached_identities", _cached)
+    monkeypatch.setattr(si, "_write_cache", _write)
+    result = await si.identify_many(None, ["203.0.113.5"])
+    assert result["203.0.113.5"].match_method == SourceMatchMethod.ip_fallback
+    assert [r["source_ip"] for r in stored] == ["203.0.113.5"]
+
+
+async def test_a_rented_cloud_server_is_named_by_its_full_host_name(monkeypatch):
+    host = "ec2-203-0-113-5.eu-west-1.compute.amazonaws.com"
+    monkeypatch.setattr(si, "resolve_ptr", _aret(host))
+    monkeypatch.setattr(si, "resolve_address", _aret(["203.0.113.5"]))
+    _ip, identity = await si._resolve_one("203.0.113.5", asyncio.Semaphore(1))
+    assert identity.service_label == host
+
+
+async def test_a_failed_reverse_lookup_tells_nothing(monkeypatch):
+    monkeypatch.setattr(si, "resolve_ptr", _araise(DnsLookupError("SERVFAIL")))
+    assert await si._resolve_one("203.0.113.5", asyncio.Semaphore(1)) == ("203.0.113.5", None)

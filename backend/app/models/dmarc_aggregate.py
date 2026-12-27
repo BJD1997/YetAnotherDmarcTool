@@ -31,7 +31,7 @@ class DmarcAggregateReport(UUIDPkMixin, TimestampMixin, Base):
     )
     # Nullable: a report whose policy_published_domain didn't match any
     # registered Domain is still persisted (see domain_matcher, Phase 2) and
-    # surfaced in an "unmatched reports" admin view rather than dropped.
+    # its domain name shows up under detected domains, rather than dropped.
     domain_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("domains.id", ondelete="SET NULL"), nullable=True
     )

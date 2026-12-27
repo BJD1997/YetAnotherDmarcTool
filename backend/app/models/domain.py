@@ -2,7 +2,7 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -51,6 +51,14 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
         String(64), unique=True, nullable=False, default=_generate_verification_token
     )
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Ownership is checked again when the MX records change (see
+    # domain_verification.recheck_ownership): the MX hosts seen while
+    # verified, and since when the verification record has been missing.
+    verified_mx: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ownership_recheck_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the daily DNS check failed or timed out: the sweep waits as
+    # long as after a check that worked.
+    dns_check_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Drives the DMARC policy recommendation: sends_mail (default) waits for
     # report volume/pass-rate like today; receive_only/parked skip straight
@@ -61,6 +69,8 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
         nullable=False,
         default=DomainMailProfile.sends_mail,
     )
+    # Overrides the organization's min_messages_to_enforce; None = use it.
+    min_messages_to_enforce: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # <random>+reports@<hosted domain> — an operator-hosted rua= address for
     # customers with no mailbox of their own to dedicate. Generated on

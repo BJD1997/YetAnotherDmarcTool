@@ -13,13 +13,61 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from parsedmarc.utils import get_base_domain
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
+from app.models.organization import Organization
 from app.models.enums import DomainMailProfile, DomainVerificationStatus
 from app.repositories.domains import count_subdomains, list_domains_for_org
 from app.services.ingestion.report_writer import resweep_domain_records, resweep_unmatched_reports
 from app.services.notifications.sources import detected_domain_items
+
+
+# Every domain is checked every 6 hours and every pending one every few
+# minutes, in sweeps all organizations share. Per organization, the admin
+# console can set other limits.
+MAX_DOMAINS_PER_ORG = 250
+MAX_PENDING_DOMAINS_PER_ORG = 25
+
+
+def domain_limits(org: Organization | None) -> tuple[int, int]:
+    """(domains, pending domains) this organization may have."""
+    if org is None:
+        return MAX_DOMAINS_PER_ORG, MAX_PENDING_DOMAINS_PER_ORG
+    return org.max_domains or MAX_DOMAINS_PER_ORG, org.max_pending_domains or MAX_PENDING_DOMAINS_PER_ORG
+
+
+async def domain_usage(db: AsyncSession, organization_id: uuid.UUID) -> tuple[int, int]:
+    """(domains, pending domains) the organization has now."""
+    total, pending = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(Domain.verification_status != DomainVerificationStatus.verified),
+            ).where(Domain.organization_id == organization_id)
+        )
+    ).one()
+    return total, pending
+
+
+class DomainLimitReached(ValueError):
+    pass
+
+
+async def _check_domain_limits(db: AsyncSession, organization_id: uuid.UUID, *, verified: bool) -> None:
+    # One add at a time per organization, so parallel adds can't pass the limit.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"domain-add:{organization_id}"}
+    )
+    max_domains, max_pending = domain_limits(await db.get(Organization, organization_id))
+    total, pending = await domain_usage(db, organization_id)
+    if total >= max_domains:
+        raise DomainLimitReached(f"this organization can have at most {max_domains} domains")
+    if not verified and pending >= max_pending:
+        raise DomainLimitReached(
+            f"at most {max_pending} domains can wait for verification: verify or remove some first"
+        )
 
 
 def root_domain_name(name: str) -> str:
@@ -39,6 +87,8 @@ async def add_domain(
 ) -> Domain:
     """Inserts the domain (flushes; an existing name raises IntegrityError).
     A subdomain of a verified root is verified straight away."""
+    verified = parent is not None and parent.verification_status == DomainVerificationStatus.verified
+    await _check_domain_limits(db, organization_id, verified=verified)
     domain = Domain(
         organization_id=organization_id,
         parent_domain_id=parent.id if parent is not None else None,
@@ -46,7 +96,7 @@ async def add_domain(
         notes=notes,
         mail_profile=mail_profile or DomainMailProfile.sends_mail,
     )
-    if parent is not None and parent.verification_status == DomainVerificationStatus.verified:
+    if verified:
         domain.verification_status = DomainVerificationStatus.verified
         domain.verified_at = datetime.now(timezone.utc)
     db.add(domain)
@@ -63,12 +113,17 @@ async def attribute_reports(db: AsyncSession, organization_id: uuid.UUID, domain
     return {"reports": counts["aggregate_reports"], "records": records}
 
 
+# Detected subdomains added with their root in one go.
+MAX_FAMILY = 25
+
+
 async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name: str) -> dict:
     """Adds a domain from Detected domains together with its family:
     - a subdomain goes under its root domain: an added one, or a detected one
       that's added first (the root is then the one to verify); with neither,
       the subdomain is added on its own;
-    - other detected subdomains of that root are added under it as well;
+    - other detected subdomains of that root are added under it as well,
+      the MAX_FAMILY busiest (names in reports are the senders' choice);
     - root-level domains that are really subdomains of it move under it,
       keeping their verification.
     Returns the names added and moved, root first."""
@@ -81,7 +136,8 @@ async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name
     root = next(
         (d for d in sorted(registered_roots, key=lambda d: -len(d.name)) if name.endswith(f".{d.name}")), None
     )
-    detected = [item["name"] for item in await detected_domain_items(db, organization_id)]
+    items = sorted(await detected_domain_items(db, organization_id), key=lambda item: -item["message_volume"])
+    detected = [item["name"] for item in items]
     added: list[Domain] = []
     if root is None:
         root_name = root_domain_name(name)
@@ -97,9 +153,12 @@ async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name
     if name != root.name:
         added.append(await add_domain(db, organization_id, name, parent=root))
 
-    for other in detected:
-        if other.endswith(f".{root.name}") and other not in existing and all(d.name != other for d in added):
-            added.append(await add_domain(db, organization_id, other, parent=root))
+    siblings = [
+        other for other in detected
+        if other.endswith(f".{root.name}") and other not in existing and all(d.name != other for d in added)
+    ]
+    for other in siblings[:MAX_FAMILY]:
+        added.append(await add_domain(db, organization_id, other, parent=root))
 
     moved: list[str] = []
     for other in registered_roots:
@@ -117,6 +176,6 @@ async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name
         moved.append(other.name)
     await db.flush()
 
-    for domain in added:
-        await attribute_reports(db, organization_id, domain.name)
+    # The root's re-match covers everything under it.
+    await attribute_reports(db, organization_id, root.name)
     return {"added": [d.name for d in added], "moved": moved, "root": root.name}

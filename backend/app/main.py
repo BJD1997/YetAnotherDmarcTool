@@ -13,6 +13,7 @@ from sqlalchemy.exc import StatementError
 from app.config import settings
 from app.db.rls import set_platform_admin_context
 from app.db.session import assert_rls_enforced, async_session_factory
+from app.middleware.body_limit import BodyLimit
 from app.middleware.csrf import enforce_csrf_header
 from app.middleware.demo_read_only import enforce_demo_read_only
 from app.middleware.mta_sts_routing import restrict_mta_sts_hostname
@@ -23,6 +24,7 @@ from app.routers import (
     ask_ai,
     admin_updates,
     auth,
+    auth_providers,
     dmarc_reports,
     dns_checks,
     domains,
@@ -33,6 +35,7 @@ from app.routers import (
     platform_admin,
     selectors,
     sign_in_events,
+    sign_in_settings,
     users,
 )
 from app.services import setup_checks
@@ -139,6 +142,8 @@ app.middleware("http")(add_security_headers)
 app.middleware("http")(enforce_csrf_header)
 app.middleware("http")(enforce_demo_read_only)
 app.middleware("http")(restrict_mta_sts_hostname)
+# Added last, so it runs first.
+app.add_middleware(BodyLimit)
 
 api_router = APIRouter(prefix="/api")
 
@@ -149,6 +154,8 @@ async def health() -> dict[str, str]:
 
 
 api_router.include_router(auth.router)
+api_router.include_router(auth_providers.router)
+api_router.include_router(sign_in_settings.router)
 api_router.include_router(platform_admin.router)
 api_router.include_router(organizations.router)
 api_router.include_router(domains.router)

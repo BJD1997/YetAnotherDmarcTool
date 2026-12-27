@@ -13,6 +13,7 @@ ENV = {
     "API_APP": "yadt-api", "WORKER_APP": "yadt-worker", "MIGRATE_JOB": "yadt-migrate", "UPDATER_JOB": "yadt-updater",
     "SUBSCRIPTION_ID": "sub", "RESOURCE_GROUP": "rg", "AZURE_CLIENT_ID": "client",
 }
+SCHEDULED = {k: v for k, v in ENV.items() if k != "TARGET_VERSION"}
 
 
 class FakeArm:
@@ -24,6 +25,12 @@ class FakeArm:
 
     def run_job(self, job):
         self.calls.append(("run", job))
+
+    def set_env(self, path, name, value):
+        self.calls.append(("env", path, name, value))
+
+    def ensure_schedule(self, path, minutes=15):
+        self.calls.append(("schedule", path))
 
 
 def _running(monkeypatch, version):
@@ -42,12 +49,13 @@ def test_runs_migrations_first_then_worker_api_and_itself(monkeypatch):
         ("retag", "containerApps/yadt-worker", "v0.1.5-rc2"),
         ("retag", "containerApps/yadt-api", "v0.1.5-rc2"),
         ("retag", "jobs/yadt-updater", "v0.1.5-rc2"),
+        ("schedule", "jobs/yadt-updater"),
     ]
 
 
 @pytest.mark.parametrize(
     ("target", "running"),
-    [("v0.1.5-rc1", "v0.1.5-rc1"), ("v0.1.4", "v0.1.5-rc1"), ("latest", "v0.1.5-rc1"), ("v0.1.5-rc2", None), ("", "v0.1.5-rc1")],
+    [("v0.1.5-rc1", "v0.1.5-rc1"), ("v0.1.4", "v0.1.5-rc1"), ("latest", "v0.1.5-rc1"), ("v0.1.5-rc2", None)],
 )
 def test_refuses_anything_but_a_newer_release(monkeypatch, target, running):
     _running(monkeypatch, running)
@@ -134,37 +142,53 @@ def test_run_job_waits_for_success_and_reports_failure(monkeypatch):
 
 def test_reads_the_requested_version_from_the_app(monkeypatch):
     _running(monkeypatch, "v0.1.5-rc1")
-    monkeypatch.setattr(azure_update, "requested_update", lambda url: ("v0.1.5-rc2", False) if url.endswith("/api/update-request") else ("", False))
+    monkeypatch.setattr(azure_update, "requested_update", lambda url: ("req-1", "v0.1.5-rc2", False) if url.endswith("/api/update-request") else ("", "", False))
     arm = FakeArm()
 
-    update({k: v for k, v in ENV.items() if k != "TARGET_VERSION"}, arm)
+    update(SCHEDULED, arm)
 
-    assert arm.calls[0] == ("retag", "jobs/yadt-migrate", "v0.1.5-rc2")
+    assert arm.calls[:2] == [
+        ("env", "jobs/yadt-updater", "LAST_REQUEST_ID", "req-1"),
+        ("retag", "jobs/yadt-migrate", "v0.1.5-rc2"),
+    ]
 
 
-def test_no_request_means_no_update(monkeypatch):
+@pytest.mark.parametrize("request_id", ["", "req-1"])
+def test_no_new_request_means_no_update(monkeypatch, request_id):
     _running(monkeypatch, "v0.1.5-rc1")
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("", False))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url: (request_id, "v0.1.5-rc2", False))
+    arm = FakeArm()
+
+    update({**SCHEDULED, "LAST_REQUEST_ID": "req-1"}, arm)
+
+    assert arm.calls == []
+
+
+def test_a_refused_request_is_not_tried_again(monkeypatch):
+    _running(monkeypatch, "v0.1.5-rc2")
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-2", "v0.1.5-rc1", False))
     arm = FakeArm()
 
     with pytest.raises(UpdateError, match="refusing update"):
-        update({k: v for k, v in ENV.items() if k != "TARGET_VERSION"}, arm)
-    assert arm.calls == []
+        update(SCHEDULED, arm)
+    assert arm.calls == [("env", "jobs/yadt-updater", "LAST_REQUEST_ID", "req-2")]
 
 
 def test_rehearsal_runs_every_step_on_the_running_version(monkeypatch):
     _running(monkeypatch, "v0.1.5-rc2")
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("v0.1.5-rc2", True))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-3", "v0.1.5-rc2", True))
     arm = FakeArm()
 
-    update({k: v for k, v in ENV.items() if k != "TARGET_VERSION"}, arm)
+    update(SCHEDULED, arm)
 
     assert arm.calls == [
+        ("env", "jobs/yadt-updater", "LAST_REQUEST_ID", "req-3"),
         ("retag", "jobs/yadt-migrate", "v0.1.5-rc2"),
         ("run", "yadt-migrate"),
         ("retag", "containerApps/yadt-worker", "v0.1.5-rc2"),
         ("retag", "containerApps/yadt-api", "v0.1.5-rc2"),
         ("retag", "jobs/yadt-updater", "v0.1.5-rc2"),
+        ("schedule", "jobs/yadt-updater"),
     ]
 
 
@@ -176,9 +200,69 @@ def test_rehearsal_cannot_switch_versions(monkeypatch, requested, running):
     """A rehearsal of anything but the exact running release is refused, so
     it can't be used to install (or downgrade to) another version."""
     _running(monkeypatch, running)
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: (requested, True))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-4", requested, True))
     arm = FakeArm()
 
     with pytest.raises(UpdateError, match="refusing test update"):
-        update({k: v for k, v in ENV.items() if k != "TARGET_VERSION"}, arm)
+        update(SCHEDULED, arm)
+    assert [c[0] for c in arm.calls] == ["env"]
+
+
+def test_switches_an_api_started_job_to_the_schedule(monkeypatch):
+    requests = []
+
+    def fake_http(method, url, *, headers=None, body=None):
+        requests.append((method, body))
+        if method == "GET" and len(requests) == 1:
+            return 200, {"properties": {"configuration": {
+                "triggerType": "Manual", "replicaTimeout": 3600,
+                "manualTriggerConfig": {"parallelism": 1, "replicaCompletionCount": 1},
+            }}}
+        if method == "GET":
+            return 200, {"properties": {"provisioningState": "Succeeded"}}
+        return 200, {}
+
+    monkeypatch.setattr(azure_update, "_http", fake_http)
+    azure_update.Arm("token", "sub", "rg", sleep=lambda _s: None).ensure_schedule("jobs/yadt-updater")
+
+    patch = [body for method, body in requests if method == "PATCH"][0]
+    assert patch == {"properties": {"configuration": {
+        "triggerType": "Schedule", "replicaTimeout": 3600, "scheduleTriggerConfig": azure_update.schedule(15),
+    }}}
+
+
+def test_set_env_replaces_the_value(monkeypatch):
+    requests = []
+
+    def fake_http(method, url, *, headers=None, body=None):
+        requests.append((method, body))
+        if method == "GET" and len(requests) == 1:
+            return 200, {"properties": {"template": {"containers": [
+                {"name": "updater", "env": [{"name": "LAST_REQUEST_ID", "value": "old"}, {"name": "A", "value": "1"}]},
+            ]}}}
+        if method == "GET":
+            return 200, {"properties": {"provisioningState": "Succeeded"}}
+        return 200, {}
+
+    monkeypatch.setattr(azure_update, "_http", fake_http)
+    azure_update.Arm("token", "sub", "rg", sleep=lambda _s: None).set_env("jobs/yadt-updater", "LAST_REQUEST_ID", "new")
+
+    patch = [body for method, body in requests if method == "PATCH"][0]
+    assert patch["properties"]["template"]["containers"][0]["env"] == [
+        {"name": "A", "value": "1"}, {"name": "LAST_REQUEST_ID", "value": "new"},
+    ]
+
+
+def test_a_request_already_installed_is_not_an_error(monkeypatch):
+    _running(monkeypatch, "v0.1.5-rc2")
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-5", "v0.1.5-rc2", False))
+    arm = FakeArm()
+
+    update(SCHEDULED, arm)
+
     assert arm.calls == []
+
+
+@pytest.mark.parametrize(("minutes", "cron"), [(5, "*/5 * * * *"), (15, "*/15 * * * *"), (60, "0 * * * *")])
+def test_schedule_cron(minutes, cron):
+    assert azure_update.schedule(minutes)["cronExpression"] == cron

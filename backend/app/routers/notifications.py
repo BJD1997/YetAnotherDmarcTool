@@ -16,8 +16,8 @@ from app.models.enums import SenderReviewStatus
 from app.models.notification import Notification
 from app.models.sender_review import SenderReview
 from app.models.user import User
-from app.repositories.notifications import get_notification, open_notifications, recently_resolved, resolve
-from app.services.notifications.refresh import DOMAIN_DETECTED, resolve_handled
+from app.repositories.notifications import count_open, get_notification, open_notifications, recently_resolved, resolve
+from app.services.notifications.refresh import DOMAIN_DETECTED, MAX_OPEN_NOTIFICATIONS, resolve_handled
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
@@ -64,7 +64,10 @@ async def list_notifications(db: AsyncSession = Depends(get_db), user: User = De
     """Open ones first (newest first), then the most recently resolved."""
     await resolve_handled(db, user.organization_id)
     approved = await _approved_senders(db, user.organization_id)
-    rows = [*await open_notifications(db, user.organization_id), *await recently_resolved(db, user.organization_id)]
+    rows = [
+        *await open_notifications(db, user.organization_id, limit=MAX_OPEN_NOTIFICATIONS),
+        *await recently_resolved(db, user.organization_id),
+    ]
     out = [_out(n, approved) for n in rows]
     # Last: committing ends the transaction-local RLS context.
     await db.commit()
@@ -74,7 +77,7 @@ async def list_notifications(db: AsyncSession = Depends(get_db), user: User = De
 @router.get("/count")
 async def count_notifications(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
     await resolve_handled(db, user.organization_id)
-    count = len(await open_notifications(db, user.organization_id))
+    count = await count_open(db, user.organization_id)
     await db.commit()
     return {"open": count}
 

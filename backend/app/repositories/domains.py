@@ -7,7 +7,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
-from app.models.enums import DomainVerificationStatus
+from app.models.enums import DomainVerificationStatus, OrganizationStatus
+from app.models.organization import Organization
 
 
 async def get_owned_domain(db: AsyncSession, domain_id: UUID, organization_id: UUID) -> Domain:
@@ -41,6 +42,15 @@ async def count_verified_domains_for_org(db: AsyncSession, organization_id: UUID
     return result.scalar_one()
 
 
+async def count_hosted_domains_for_org(db: AsyncSession, organization_id: UUID) -> int:
+    result = await db.execute(
+        select(func.count()).select_from(Domain).where(
+            Domain.organization_id == organization_id, Domain.hosted_report_address.is_not(None)
+        )
+    )
+    return result.scalar_one()
+
+
 async def count_subdomains(db: AsyncSession, domain_id: UUID) -> int:
     result = await db.execute(
         select(func.count()).select_from(Domain).where(Domain.parent_domain_id == domain_id)
@@ -63,8 +73,30 @@ async def list_domains_with_hosted_report_address(db: AsyncSession) -> Sequence[
     return result.scalars().all()
 
 
-async def list_pending_domains(db: AsyncSession) -> Sequence[Domain]:
-    result = await db.execute(select(Domain).where(Domain.verification_status == DomainVerificationStatus.pending))
+def take_turns(items, key) -> list:
+    """Items grouped by key(item), then one from each group in turn: no
+    organization goes first with all of its domains."""
+    groups: dict = {}
+    for item in items:
+        groups.setdefault(key(item), []).append(item)
+    queues = list(groups.values())
+    ordered = []
+    while queues:
+        ordered += [queue.pop(0) for queue in queues]
+        queues = [queue for queue in queues if queue]
+    return ordered
+
+
+async def list_pending_domains(db: AsyncSession, changed_since: datetime | None = None) -> Sequence[Domain]:
+    """Pending domains in active organizations."""
+    query = (
+        select(Domain)
+        .join(Organization, Organization.id == Domain.organization_id)
+        .where(Domain.verification_status == DomainVerificationStatus.pending, Organization.status == OrganizationStatus.active)
+    )
+    if changed_since is not None:
+        query = query.where(Domain.updated_at >= changed_since)
+    result = await db.execute(query.order_by(Domain.created_at))
     return result.scalars().all()
 
 
@@ -79,8 +111,32 @@ async def mark_pending_subdomains_verified(db: AsyncSession, parent_domain_id: U
     )
 
 
+async def mark_subdomains_pending(db: AsyncSession, parent_domain_id: UUID) -> None:
+    await db.execute(
+        Domain.__table__.update()
+        .where(Domain.parent_domain_id == parent_domain_id, Domain.verification_status == DomainVerificationStatus.verified)
+        .values(verification_status=DomainVerificationStatus.pending, verified_at=None)
+    )
+
+
 async def list_hosted_domain_names_for_org(db: AsyncSession, organization_id: UUID) -> set[str]:
     result = await db.execute(
         select(Domain.name).where(Domain.organization_id == organization_id, Domain.hosted_report_address.is_not(None))
     )
     return set(result.scalars())
+
+
+async def verified_domain_names(db: AsyncSession, organization_id: UUID) -> list[str]:
+    result = await db.execute(
+        select(Domain.name).where(
+            Domain.organization_id == organization_id,
+            Domain.verification_status == DomainVerificationStatus.verified,
+        )
+    )
+    return [name.lower() for name in result.scalars()]
+
+
+def email_on_domains(email: str, domains: list[str]) -> bool:
+    """Whether the address is on one of `domains` or a subdomain of one."""
+    domain = email.rpartition("@")[2].strip().lower().rstrip(".")
+    return bool(domain) and any(domain == d or domain.endswith("." + d) for d in domains)

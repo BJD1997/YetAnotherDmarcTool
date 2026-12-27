@@ -10,6 +10,8 @@ decided in one tested place:
   covers rua=/ruf= values and check summaries quoting them), raw reports.
 """
 
+import asyncio
+import dataclasses
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -22,9 +24,14 @@ from app.repositories import dmarc_reports as dmarc_reports_repo
 from app.repositories.trends import get_trend
 from app.services.dmarc_analytics import service_breakdown
 from app.services.dns_checks.dmarc_record import fetch_current_dmarc_record
-from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve_txt
+from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve_txt_strict
+from app.services.dns_checks.spf_providers import KNOWN_MAIL_SERVICES, service_for_host
 from app.services.dns_checks.tls_rpt_check import fetch_current_tls_rpt_record
-from app.services.rating.domain_rating import latest_findings_by_type, rating_window_days
+from app.services.rating.domain_rating import (
+    domain_policy_readiness,
+    latest_findings_by_type,
+    rating_window_days,
+)
 
 KINDS = ("dns_check", "sender", "compliance")
 MAX_PROMPT_CHARS = 6000
@@ -51,32 +58,13 @@ DATA_START = (
 DATA_END = "----- end of data -----"
 _NAME_CHARS = re.compile(r"[^A-Za-z0-9 ._:@+\-]")
 MAX_NAME_CHARS = 64
+_ISSUE_CHARS = re.compile(r"[^\w .,:;'\"()%/@+\-?!&—…]")
 
 
 def _name(value: object, limit: int = MAX_NAME_CHARS) -> str:
     """A name from a report or DNS, safe to put in the prompt."""
     cleaned = " ".join(_NAME_CHARS.sub("", str(value)).split())
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
-
-# Mail services recognized from MX hosts and SPF includes, so the answer can
-# give steps for the right admin portal.
-_PROVIDERS: list[tuple[tuple[str, ...], str]] = [
-    (("protection.outlook.com", "outlook.com", "mx.microsoft"), "Microsoft 365"),
-    (("google.com", "googlemail.com"), "Google Workspace"),
-    (("smtp2go",), "SMTP2GO"),
-    (("sendgrid",), "SendGrid"),
-    (("mailgun",), "Mailgun"),
-    (("amazonses",), "Amazon SES"),
-    (("mcsv.net", "mandrillapp", "mailchimp"), "Mailchimp"),
-    (("zoho",), "Zoho Mail"),
-    (("protonmail", "proton.me"), "Proton Mail"),
-    (("mimecast",), "Mimecast"),
-    (("pphosted",), "Proofpoint"),
-    (("sendinblue", "brevo"), "Brevo"),
-    (("postmarkapp",), "Postmark"),
-    (("sparkpostmail",), "SparkPost"),
-    (("messagelabs",), "Broadcom Email Security"),
-]
 
 # Bounded, and can't start inside a run of address characters: a long run
 # without an "@" would otherwise be rescanned from every position.
@@ -109,20 +97,18 @@ def cap(text: str) -> str:
 
 
 async def current_record(kind: str, domain_name: str) -> str | None:
-    """The record as published right now, or None (absent or lookup failed)."""
-    try:
-        if kind == "spf":
-            return next((r for r in await resolve_txt(domain_name) if r.lower().startswith("v=spf1")), None)
-        if kind == "dmarc":
-            record = await fetch_current_dmarc_record(domain_name)
-            return record.raw if record else None
-        if kind == "tls_rpt":
-            record = await fetch_current_tls_rpt_record(domain_name)
-            return record.raw if record else None
-        if kind == "mta_sts":
-            return next((r for r in await resolve_txt(f"_mta-sts.{domain_name}") if r.startswith("v=STSv1")), None)
-    except DnsLookupError:
-        return None
+    """The record as published right now, or None when there is none.
+    Raises DnsLookupError when the lookup itself failed."""
+    if kind == "spf":
+        return next((r for r in await resolve_txt_strict(domain_name) if r.lower().startswith("v=spf1")), None)
+    if kind == "dmarc":
+        record = await fetch_current_dmarc_record(domain_name)
+        return record.raw if record else None
+    if kind == "tls_rpt":
+        record = await fetch_current_tls_rpt_record(domain_name)
+        return record.raw if record else None
+    if kind == "mta_sts":
+        return next((r for r in await resolve_txt_strict(f"_mta-sts.{domain_name}") if r.startswith("v=STSv1")), None)
     return None
 
 
@@ -133,41 +119,72 @@ async def mx_hosts(domain_name: str) -> list[str]:
         return []
 
 
+@dataclasses.dataclass
+class LiveDns:
+    """What the prompt shows from DNS, looked up before the database work.
+    A record is None when there is none, a DnsLookupError when the lookup failed."""
+    mx: list[str]
+    records: dict[str, str | None | DnsLookupError]
+
+
+LIVE_KINDS = ("spf", "dmarc", "tls_rpt", "mta_sts")
+
+
+async def fetch_live_dns(domain_name: str) -> LiveDns:
+    async def _record(kind: str):
+        try:
+            return await current_record(kind, domain_name)
+        except DnsLookupError as exc:
+            return exc
+
+    mx, *records = await asyncio.gather(mx_hosts(domain_name), *(_record(k) for k in LIVE_KINDS))
+    return LiveDns(mx=mx, records=dict(zip(LIVE_KINDS, records)))
+
+
 def _providers(hosts: list[str]) -> list[str]:
     found: list[str] = []
     for host in hosts:
-        for patterns, name in _PROVIDERS:
+        for patterns, name in KNOWN_MAIL_SERVICES:
             if any(p in host for p in patterns) and name not in found:
                 found.append(name)
     return found
 
 
-async def _mail_setup(domain_name: str) -> str | None:
-    """e.g. "receives mail via Microsoft 365; SPF allows Microsoft 365, SMTP2GO"."""
+def _mail_setup(live: LiveDns) -> str | None:
+    """e.g. "receives mail via Microsoft 365; SPF includes
+    spf.protection.outlook.com (Microsoft 365), spf.example.net". Every
+    include is listed, named where the service is known: one the app
+    doesn't know is still something the domain allows."""
     parts = []
-    mx = await mx_hosts(domain_name)
+    mx = live.mx
     inbound = _providers(mx)
     if inbound:
         parts.append(f"receives mail via {', '.join(inbound)}")
     elif mx:
         parts.append(f"MX: {', '.join(mx[:3])}")
-    spf = await current_record("spf", domain_name) or ""
-    includes = [
-        t.split(":", 1)[1] if t.lower().startswith("include:") else t.split("=", 1)[1]
-        for t in spf.split()
-        if t.lower().startswith(("include:", "redirect="))
-    ]
-    allowed = _providers([i.lower() for i in includes])
-    if allowed:
-        parts.append(f"SPF allows {', '.join(allowed)}")
+    spf = live.records.get("spf")
+    spf = spf if isinstance(spf, str) else ""
+    includes: list[str] = []
+    for token in spf.split():
+        if token.lower().startswith(("include:", "redirect=")):
+            target = _name(re.split(r"[:=]", token, maxsplit=1)[1].lower())
+            service = service_for_host(target)
+            includes.append(f"{target} ({service})" if service else target)
+    if includes:
+        parts.append(f"SPF includes {', '.join(includes)}")
     return f"Mail setup: {'; '.join(parts)}." if parts else None
 
 
-def _record_line(label: str, record: str | None) -> str:
+def _record_line(label: str, kind: str, live: LiveDns) -> str:
+    record = live.records.get(kind)
+    if isinstance(record, DnsLookupError):
+        return f"Current {label} record: couldn't be looked up just now"
     return f"Current {label} record: {record}" if record else f"Current {label} record: none published"
 
 
-async def _dns_check(db: AsyncSession, domain: Domain, subject: str | None, _period: "Period" = None) -> list[str]:
+async def _dns_check(
+    db: AsyncSession, domain: Domain, subject: str | None, _period: "Period", live: LiveDns
+) -> list[str]:
     try:
         check_type = CheckType(subject)
     except ValueError as exc:
@@ -184,7 +201,7 @@ async def _dns_check(db: AsyncSession, domain: Domain, subject: str | None, _per
             if recommendation:
                 lines.append(f"  Suggested: {recommendation}")
     if check_type.value in ("spf", "dmarc", "tls_rpt", "mta_sts"):
-        lines.append(_record_line(name, await current_record(check_type.value, domain.name)))
+        lines.append(_record_line(name, check_type.value, live))
     return lines
 
 
@@ -249,7 +266,7 @@ def _pct(value) -> str:
     return "—" if value is None else f"{value}%"
 
 
-async def _sender(db: AsyncSession, domain: Domain, subject: str | None, period: Period = None) -> list[str]:
+async def _sender(db: AsyncSession, domain: Domain, subject: str | None, period: Period, live: LiveDns) -> list[str]:
     since, window = await _since(db, domain, period)
     sender = next((s for s in await service_breakdown(db, domain.id, since=since) if s["service_label"] == subject), None)
     if sender is None:
@@ -267,7 +284,13 @@ async def _sender(db: AsyncSession, domain: Domain, subject: str | None, period:
         "Sending IPs:",
     ]
     for ip in ips:
-        ptr = _name(ip["ptr_hostname"]) if ip["ptr_hostname"] else "no reverse DNS"
+        if not ip["ptr_hostname"]:
+            ptr = "no reverse DNS"
+        elif ip.get("fcrdns_valid") is True:
+            ptr = _name(ip["ptr_hostname"])
+        else:
+            # Set by whoever owns the IP; without a forward match it proves nothing.
+            ptr = f"unconfirmed reverse DNS {_name(ip['ptr_hostname'])}"
         lines.append(f'- {ip["source_ip"]} ({ptr}): {_messages(ip["volume"])}')
     if len(sender["source_ips"]) > MAX_IPS:
         lines.append(f'- and {len(sender["source_ips"]) - MAX_IPS} more')
@@ -288,8 +311,8 @@ async def _sender(db: AsyncSession, domain: Domain, subject: str | None, period:
     if details["reporters"]:
         top = sorted(details["reporters"].items(), key=lambda kv: -kv[1])[:5]
         lines.append("Reported by: " + ", ".join(f"{_name(name, 40)} ({count:,})" for name, count in top))
-    lines.append(_record_line("SPF", await current_record("spf", domain.name)))
-    lines.append(_record_line("DMARC", await current_record("dmarc", domain.name)))
+    lines.append(_record_line("SPF", "spf", live))
+    lines.append(_record_line("DMARC", "dmarc", live))
     lines.append("For DMARC to pass, SPF or DKIM must pass with a domain that aligns with the From domain.")
     # Right under the sender line: the verdict decides what kind of help fits.
     review = await dmarc_reports_repo.get_sender_review(db, domain.id, sender["service_label"])
@@ -297,7 +320,9 @@ async def _sender(db: AsyncSession, domain: Domain, subject: str | None, period:
     return lines
 
 
-async def _compliance(db: AsyncSession, domain: Domain, _subject: str | None, period: Period = None) -> list[str]:
+async def _compliance(
+    db: AsyncSession, domain: Domain, _subject: str | None, period: Period, live: LiveDns
+) -> list[str]:
     since, window = await _since(db, domain, period)
     total, passed = await dmarc_reports_repo.windowed_totals_excluding_blocked(db, domain.id, since)
     policy = await dmarc_reports_repo.latest_published_policy_for_domain(db, domain.id)
@@ -329,7 +354,22 @@ async def _compliance(db: AsyncSession, domain: Domain, _subject: str | None, pe
         lines.append(
             "Senders I blocked or that look spoofed should keep failing: only suggest fixes for legitimate senders."
         )
-    lines.append(_record_line("DMARC", await current_record("dmarc", domain.name)))
+    readiness = await domain_policy_readiness(db, domain)
+    if readiness.blocker_kind == "too_little_data":
+        # Too few messages to judge: the issue is waiting, not something
+        # to fix, and an AI left to guess tends to suggest changes anyway.
+        nothing_failing = "Nothing is failing. " if total and passed == total else ""
+        lines.append(
+            f"{nothing_failing}Too little data yet before the app recommends p={readiness.next_rung}: "
+            f"{readiness.blocker}."
+        )
+    elif readiness.ready and readiness.basis == "steady":
+        lines.append(
+            f"The app considers this domain ready for p={readiness.next_rung}: few messages, but reports on "
+            f"{readiness.report_days} days from {readiness.reporters} receivers and every sender passes DMARC."
+        )
+    lines.append(_record_line("SPF", "spf", live))
+    lines.append(_record_line("DMARC", "dmarc", live))
     return lines
 
 
@@ -337,7 +377,14 @@ _BUILDERS = {"dns_check": _dns_check, "sender": _sender, "compliance": _complian
 
 
 async def build_prompt(
-    db: AsyncSession, domain: Domain, kind: str, subject: str | None, issue: str | None = None, period: Period = None
+    db: AsyncSession,
+    domain: Domain,
+    kind: str,
+    subject: str | None,
+    issue: str | None = None,
+    period: Period = None,
+    *,
+    live: LiveDns,
 ) -> str:
     """`issue` is the issue as the user saw it (an Action queue item's title
     and hint, a check's summary), so the question says what's being asked
@@ -345,12 +392,13 @@ async def build_prompt(
     builder = _BUILDERS.get(kind)
     if builder is None:
         raise ValueError(f"unknown kind {kind!r}")
-    head = [INTRO]
-    if issue and issue.strip():
-        head.append(f"The issue: {' '.join(issue.split())[:MAX_ISSUE_CHARS]}")
-    head.append(DATA_START)
-    body = await builder(db, domain, subject, period)
-    setup = await _mail_setup(domain.name)
+    head = [INTRO, DATA_START]
+    # Can carry sender names from reports, so it goes inside the data block.
+    issue = " ".join(_ISSUE_CHARS.sub("", issue or "").split())
+    if issue:
+        head.append(f"The issue: {issue[:MAX_ISSUE_CHARS]}")
+    body = await builder(db, domain, subject, period, live)
+    setup = _mail_setup(live)
     if setup:
         body.insert(1, setup)
     body.append(DATA_END)

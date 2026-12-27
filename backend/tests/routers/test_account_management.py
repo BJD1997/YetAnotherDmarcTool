@@ -264,3 +264,19 @@ async def test_operator_admin_cannot_revoke_own_orgs_access(api):
     other = await client.patch(f"/api/admin/organizations/{org_b.id}", json={"is_operator": False})
     assert other.status_code == 200
     assert other.json()["is_operator"] is False
+
+
+async def test_the_demo_org_never_gets_admin_console_access(api):
+    client, owner_factory = api
+    demo, demo_admin = await seed_org_and_user(owner_factory, is_demo_read_only=True)
+    await login_as_platform_admin(client, owner_factory)
+    refused = await client.patch(f"/api/admin/organizations/{demo.id}", json={"is_operator": True})
+    assert refused.status_code == 409
+
+    # Set directly in the database: the guard still refuses it.
+    async with owner_factory() as db:
+        (await db.get(Organization, demo.id)).is_operator = True
+        await db.commit()
+    client.cookies.clear()
+    await login_as(client, owner_factory, demo_admin)
+    assert (await client.get("/api/admin/me")).status_code in (401, 403)

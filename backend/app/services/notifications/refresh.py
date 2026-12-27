@@ -15,7 +15,8 @@ from app.models.enums import OrganizationStatus, SenderReviewStatus
 from app.models.organization import Organization
 from app.models.sender_review import SenderReview
 from app.repositories import dmarc_reports as dmarc_reports_repo
-from app.repositories.notifications import insert_if_new, open_notifications, resolve
+from app.repositories.notifications import count_open, insert_if_new, open_notifications, resolve
+from app.services.ingestion.clean_values import valid_selector
 from app.repositories.selectors import known_selector_names_for_org
 from app.services.jobs.advisory_lock import try_advisory_lock
 from app.services.notifications.sources import detected_domain_items, new_selectors
@@ -27,6 +28,8 @@ _NOTIFICATIONS_LOCK_KEY = 0x4E4F5446  # "NOTF"
 
 DOMAIN_DETECTED = "domain_detected"
 DKIM_SELECTOR_DETECTED = "dkim_selector_detected"
+# Names come from reports, which anyone can send.
+MAX_OPEN_NOTIFICATIONS = 100
 
 
 async def _blocked_senders(db: AsyncSession, organization_id: uuid.UUID) -> set[tuple[uuid.UUID, str]]:
@@ -42,8 +45,14 @@ async def refresh_org_notifications(db: AsyncSession, organization_id: uuid.UUID
     """(created, resolved) for one organization."""
     blocked = await _blocked_senders(db, organization_id)
     created = 0
+    room = MAX_OPEN_NOTIFICATIONS - await count_open(db, organization_id)
 
     for item in await detected_domain_items(db, organization_id):
+        if created >= room:
+            break
+        # A subdomain of a detected domain is added with it.
+        if item["relationship"] == "subdomain_of_detected":
+            continue
         if await insert_if_new(
             db, organization_id, DOMAIN_DETECTED, item["name"], None,
             {"message_volume": item["message_volume"], "relationship": item["relationship"]},
@@ -51,8 +60,12 @@ async def refresh_org_notifications(db: AsyncSession, organization_id: uuid.UUID
             created += 1
 
     for finding in await new_selectors(db, organization_id):
+        if created >= room:
+            break
         if (finding.domain_id, finding.sender_label) in blocked:
             continue  # a rejected sender's selector isn't worth adding
+        if not valid_selector(finding.selector):
+            continue
         if await insert_if_new(
             db, organization_id, DKIM_SELECTOR_DETECTED, f"{finding.domain_id}:{finding.selector}", finding.domain_id,
             {

@@ -18,6 +18,18 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("bootstrap_platform_admin")
 
 
+MIN_PASSWORD_LENGTH = 12
+_EXAMPLE_PASSWORDS = {"change-me", "changeme", "password", "admin"}
+
+
+def bootstrap_password_problem(password: str) -> str | None:
+    if password.strip().lower() in _EXAMPLE_PASSWORDS:
+        return "PLATFORM_ADMIN_BOOTSTRAP_PASSWORD is still the example value."
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return f"PLATFORM_ADMIN_BOOTSTRAP_PASSWORD needs at least {MIN_PASSWORD_LENGTH} characters."
+    return None
+
+
 async def main() -> None:
     # Runs with the database owner's connection, the one password the api
     # never sees: warn here if it's still the example default.
@@ -34,6 +46,11 @@ async def main() -> None:
             problem = await admin_access_problem(db)
             if problem:
                 logger.warning("SETUP PROBLEM: %s", problem)
+            return
+
+        password_problem = bootstrap_password_problem(settings.platform_admin_bootstrap_password)
+        if password_problem:
+            logger.warning("SETUP PROBLEM: %s No platform admin was created.", password_problem)
             return
 
         admin = PlatformAdmin(

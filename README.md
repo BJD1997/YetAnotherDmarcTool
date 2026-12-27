@@ -5,8 +5,9 @@
 [![Docs: Wiki](https://img.shields.io/badge/docs-wiki-blue.svg)](https://github.com/BJD1997/YetAnotherDmarcTool/wiki)
 [![Live Demo](https://img.shields.io/badge/demo-live-brightgreen.svg)](https://demo.yetanotherdmarctool.com)
 
-**Self-hosted, multi-tenant DMARC & TLS-RPT reporting dashboard.** DNS
-best-practice checks, a 0–100 domain rating, and a guided path to
+**Yet Another DMARC Tool** (YADT) is a **self-hosted, multi-tenant DMARC & TLS-RPT
+reporting dashboard.** DNS
+best-practice checks, a domain rating, and a guided path to
 `p=reject` — read-only and advisory toward every domain it watches.
 
 ## Live demo
@@ -19,15 +20,16 @@ password: lantern-maple-falcon-willow-989
 
 ## ✨ Why YADT
 
-- 🔍 DMARC aggregate/forensic + TLS-RPT reports, day-grouped, per-record drill-down
+- 🔍 DMARC aggregate + TLS-RPT reports, day-grouped, per-record drill-down (forensic reports optional)
 - ✅ SPF · DKIM · DMARC · DMARCbis · MX · MTA-STS · DANE · STARTTLS · TLS-RPT, checked continuously
-- 📊 One 0–100 rating synthesizing every check + observed pass rate
+- 📊 A rating per domain: Setup (DNS records), Delivery (how mail fares at receivers) and an overall grade
 - 🧭 Guided policy builder — only recommends tightening `p=` once it's safe
 - 🕵️ Surfaces unregistered subdomains & DKIM selectors seen in real traffic, with a notifications bell
 - 📈 A trend per domain that flags a falling pass rate before the grade drops
 - 🤖 Ask AI (opt-in): a ready-made question about an issue for Claude, ChatGPT or any assistant, shown before anything is sent
 - 🏢 Multi-tenant enforced at the database layer (Postgres RLS)
-- 🔑 Microsoft Entra SSO or local email + password + TOTP, chosen per organization
+- 🔑 Sign in with Microsoft, Google Workspace or any OpenID Connect provider, or local email + password + TOTP; a break-glass account always works
+- 📬 Reports from your own mailbox (Microsoft 365, Google Workspace or IMAP) or a hosted reporting address
 - ⬆️ Updates itself from the admin console, on Docker Compose, Portainer and Azure
 
 → **[Core Concepts](https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Core-Concepts)** for how each of these works.
@@ -37,10 +39,28 @@ password: lantern-maple-falcon-willow-989
 ```bash
 git clone https://github.com/BJD1997/YetAnotherDmarcTool.git && cd YetAnotherDmarcTool
 cp .env.example .env   # fill in PUBLIC_BASE_URL, 2 passwords, FERNET_KEY
+python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"   # a FERNET_KEY
 docker compose up -d
 ```
 
-Open `https://<your-domain>/admin`, log in with your bootstrap credentials, create your first org.
+The app listens on port **8000**. Put an HTTPS reverse proxy in front, for example Caddy:
+
+```
+dmarc.example.com {
+    reverse_proxy 10.0.0.5:8000
+}
+```
+
+Set `FORWARDED_ALLOW_IPS` in `.env` to the proxy's address as this host sees it, so the sign-in log and rate limits see each visitor's address. Then open `https://<your-domain>/admin`, log in with your bootstrap credentials and create your first org.
+
+### How reports reach YADT
+
+Receivers send DMARC reports to the address in your domain's `rua=` tag. Point it at one of:
+
+- **Your own mailbox** in Microsoft 365, Google Workspace or any IMAP server, which YADT reads, or
+- **A hosted reporting address** on the server's shared mailbox, if the operator set one up.
+
+The setup wizard shows the `rua=` value to publish.
 
 → **[Getting Started](https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Getting-Started)** (Portainer, Azure, full config reference) · **[Onboarding](https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Onboarding-Your-First-Organization)**
 

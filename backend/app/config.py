@@ -1,5 +1,7 @@
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +12,19 @@ class Settings(BaseSettings):
 
     # Public HTTPS URL this app is reachable at through NPM, e.g. https://dmarc.example.com
     public_base_url: str = "http://localhost:8000"
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _lowercase_scheme_and_host(cls, value: str) -> str:
+        parts = urlsplit(value.strip())
+        if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+            raise ValueError("PUBLIC_BASE_URL must start with https:// (or http:// for local use)")
+        return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), parts.query, parts.fragment))
+
+    @field_validator("rate_limit_backend", mode="before")
+    @classmethod
+    def _lowercase_backend(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     database_url: str = "postgresql+asyncpg://dmarc:dmarc@db:5432/dmarc"
 
@@ -81,6 +96,22 @@ class Settings(BaseSettings):
     # until both are configured (see app/workers/scheduler.py).
     hosted_reports_tenant_id: str | None = None
     hosted_reports_mailbox_address: str | None = None
+    # How the hosted mailbox is read: Microsoft 365 (HOSTED_REPORTS_TENANT_ID
+    # and the mail app), IMAP (the HOSTED_REPORTS_IMAP_* settings below) or
+    # Google Workspace (the Google service account, see GOOGLE_MAIL_*).
+    hosted_reports_source: Literal["microsoft", "imap", "google"] = "microsoft"
+    # IMAP: set by the platform admin, so a private address is allowed here.
+    hosted_reports_imap_host: str | None = None
+    hosted_reports_imap_port: int = 993
+    hosted_reports_imap_security: Literal["ssl", "starttls"] = "ssl"
+    hosted_reports_imap_username: str | None = None
+    hosted_reports_imap_password: str | None = None
+    hosted_reports_imap_folder: str = "INBOX"
+    hosted_reports_imap_processed_folder: str = "DMARC processed"
+    # The mail server's Authentication-Results ID (RFC 8601): only its checks
+    # count for the report sender check. Nothing is read until it's set; the
+    # poll's error names the ID it found.
+    hosted_reports_imap_authserv_id: str | None = None
     # Optional, and normally left unset: the domain new addresses are
     # generated under defaults to the mailbox address's own domain — which it
     # has to be anyway, since plus-addressing only delivers <local>+<tag>@domain
@@ -96,6 +127,10 @@ class Settings(BaseSettings):
     cloudflare_api_token: str | None = None
     cloudflare_zone_id: str | None = None
 
+    # Forensic (ruf=) reports hold a copy of the message they're about, and
+    # the app shows nothing from inside them. Skipped unless this is on.
+    forensic_reports_enabled: bool = False
+
     # Encrypts TOTP secrets at rest (app/services/auth/totp_secret.py). To
     # rotate, list the new key first and keep the old one after it,
     # comma-separated — new writes use the first, reads accept any.
@@ -108,6 +143,27 @@ class Settings(BaseSettings):
     # Entra App B — Dashboard SSO (delegated, OIDC) (Phase 1)
     entra_sso_client_id: str | None = None
     entra_sso_client_secret: str | None = None
+
+    # OpenID Connect providers on a private address (10.x, 192.168.x, ...)
+    # are refused unless this is on: an org admin could otherwise make the
+    # server contact internal addresses. Turn on only when every
+    # organization on this server is trusted. Also allows http:// issuers.
+    oidc_allow_private_issuers: bool = False
+
+    # "Sign in with Google": one Google OAuth client for the whole server
+    # (Google Cloud console → APIs & Services → Credentials → OAuth client
+    # ID, type "Web application", redirect URI
+    # <PUBLIC_BASE_URL>/api/auth/google/callback).
+    google_sso_client_id: str | None = None
+    google_sso_client_secret: str | None = None
+
+    # Reading report mailboxes in Google Workspace (organizations' and the
+    # hosted one): a service account with domain-wide delegation, granted by
+    # each customer's Workspace admin for scope gmail.modify. Its JSON key,
+    # as a file path (mounted read-only) or the JSON itself (e.g. from Key
+    # Vault); the file wins when both are set.
+    google_mail_service_account_file: str | None = None
+    google_mail_service_account_json: str | None = None
 
     # Bootstraps the first platform_admins row if the table is empty
     # (see app/scripts/bootstrap_platform_admin.py, run by the `migrate` container).
@@ -173,11 +229,13 @@ class Settings(BaseSettings):
     # socket to give one). Set by the Azure template; unset = Docker Compose.
     deployment_platform: str | None = None  # "azure-container-apps"
     azure_resource_group: str | None = None
-    # In-app updates on Azure: the updater job to start (full resource id) and
-    # the client id of the api's managed identity allowed to start it — see
-    # updater/azure_update.py and deploy/azure/modules/updater.bicep.
+    # In-app updates on Azure: the updater job (full resource id), which
+    # picks up requests on a schedule. azure_update_client_id is only set by
+    # templates from before v0.3.0-beta29, where the api started the job.
     azure_updater_job_id: str | None = None
     azure_update_client_id: str | None = None
+    # How often that job looks for a request (the Azure wizard's choice).
+    update_check_minutes: int = 15
 
     # Worker (app/workers/scheduler.py): the Postgres advisory-lock key the
     # leader is elected on. leader_database_url is the connection the leader's
@@ -202,7 +260,7 @@ class Settings(BaseSettings):
     # Auth rate-limiter backend: "memory" (per-process, correct for a single api
     # container — the default) or "postgres" (shared across replicas). See
     # app/services/auth/rate_limit.py. Switch to "postgres" when running >1 api replica.
-    rate_limit_backend: str = "memory"
+    rate_limit_backend: Literal["memory", "postgres"] = "memory"
 
     # Optional read-replica connection for report/analytics queries (see
     # app/db/session.py's get_read_db). Unset by default — every read goes to
@@ -217,6 +275,15 @@ class Settings(BaseSettings):
         return f"{self.public_base_url}/api/auth/callback"
 
     @property
+    def google_sso_redirect_uri(self) -> str:
+        return f"{self.public_base_url}/api/auth/google/callback"
+
+    def oidc_redirect_uri(self, organization_id) -> str:
+        """Each organization's own provider returns to its own address, so a
+        code can't be redeemed for a different organization (OIDC mix-up)."""
+        return f"{self.public_base_url}/api/auth/oidc/callback/{organization_id}"
+
+    @property
     def self_update_available(self) -> bool:
         return bool(self.updater_url and self.updater_shared_secret) or self.azure_self_update_available
 
@@ -227,7 +294,7 @@ class Settings(BaseSettings):
 
     @property
     def azure_self_update_available(self) -> bool:
-        return bool(self.azure_updater_job_id and self.azure_update_client_id)
+        return bool(self.azure_updater_job_id)
 
     @property
     def hosted_mailbox_ready(self) -> bool:
@@ -235,12 +302,16 @@ class Settings(BaseSettings):
         it, organizations that sign in without Microsoft can't receive
         reports at all. Only that it's filled in, not that it works: a
         failing poll shows under Job runs."""
-        return bool(
-            self.hosted_reports_mailbox_address
-            and self.hosted_reports_tenant_id
-            and self.entra_mail_client_id
-            and self.entra_mail_client_secret
-        )
+        if not self.hosted_reports_mailbox_address:
+            return False
+        if self.hosted_reports_source == "imap":
+            return bool(self.hosted_reports_imap_host and self.hosted_reports_imap_username and self.hosted_reports_imap_password)
+        if self.hosted_reports_source == "google":
+            return bool(self.google_mail_service_account_file or self.google_mail_service_account_json)
+        # On Azure the api never gets the mail app's secret: only the worker
+        # does, and it reads the mailbox (see deploy/azure/modules/apps.bicep).
+        has_secret = bool(self.entra_mail_client_secret) or self.deployment_platform == "azure-container-apps"
+        return bool(self.hosted_reports_tenant_id and self.entra_mail_client_id and has_secret)
 
     @property
     def hosted_reports_domain(self) -> str | None:
@@ -251,6 +322,28 @@ class Settings(BaseSettings):
         if self.hosted_reports_mailbox_address and "@" in self.hosted_reports_mailbox_address:
             return self.hosted_reports_mailbox_address.rpartition("@")[2].strip().lower() or None
         return None
+
+    def is_hosted_mailbox(self, address: str | None, imap_host: str | None = None, imap_username: str | None = None) -> bool:
+        """Whether this is the server's shared hosted mailbox, by its address
+        (with or without a +tag) or by its IMAP sign-in. It holds every
+        organization's reports, so no organization may read it as its own:
+        only the hosted poll sorts them by recipient."""
+
+        def mailbox(value: str | None) -> tuple[str, str]:
+            local, _, domain = (value or "").strip().lower().rpartition("@")
+            return local.split("+", 1)[0], domain.rstrip(".")
+
+        if not self.hosted_reports_mailbox_address:
+            return False
+        if address and mailbox(address) == mailbox(self.hosted_reports_mailbox_address):
+            return True
+        return bool(
+            self.hosted_reports_source == "imap"
+            and imap_host
+            and imap_username
+            and imap_host.strip().lower() == (self.hosted_reports_imap_host or "").strip().lower()
+            and imap_username.strip().lower() == (self.hosted_reports_imap_username or "").strip().lower()
+        )
 
 
 settings = Settings()

@@ -4,11 +4,15 @@ export const queryKeys = {
   domains: {
     all: ["domains"] as const,
     ranked: ["domains-ranked"] as const,
+    // Under "domains", so adding or removing a domain refreshes it too.
+    usage: ["domains", "usage"] as const,
     detail: (domainId: string) => ["domains", domainId] as const,
     leftOutReports: (domainId: string) => ["domains", domainId, "left-out-reports"] as const,
   },
   organization: {
     current: ["organization", "current"] as const,
+    trustedReporters: ["organization", "trusted-reporters"] as const,
+    signIn: ["organization", "sign-in"] as const,
   },
   mailboxConnection: {
     current: ["mailbox-connection"] as const,
@@ -28,6 +32,7 @@ export const queryKeys = {
     organizationUsers: (orgId: string) => ["admin-organization-users", orgId] as const,
     updates: ["admin-updates"] as const,
     jobRunsSummary: ["admin-job-runs-summary"] as const,
+    sweeps: ["admin-sweeps"] as const,
     jobRuns: (filters: string) => ["admin-job-runs", filters] as const,
   },
   currentUser: ["me"] as const,
@@ -65,4 +70,6 @@ export const queryKeys = {
   policyBuilder: (domainId: string) => ["policy-builder", domainId] as const,
   tlsRptBuilder: (domainId: string) => ["tls-rpt-builder", domainId] as const,
   mtaStsBuilder: (domainId: string) => ["mta-sts-builder", domainId] as const,
+  spfBuilder: (domainId: string) => ["spf-builder", domainId] as const,
+  spfEvaluation: (domainId: string, record: string) => ["spf-evaluation", domainId, record] as const,
 } as const;

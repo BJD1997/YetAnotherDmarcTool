@@ -14,7 +14,9 @@ from app.models.enums import DomainVerificationStatus
 from app.models.user import User
 from app.repositories.domains import get_owned_domain
 from app.repositories.organizations import get_organization
-from app.services.ask_ai.prompts import build_prompt
+from app.services.ask_ai.prompts import build_prompt, fetch_live_dns
+from app.services.auth.rate_limit import live_dns_limiter
+from app.services.outbound import outside_transaction
 
 router = APIRouter(prefix="/ask-ai", tags=["ask-ai"])
 
@@ -37,9 +39,17 @@ async def ask_ai_prompt(
     domain = await get_owned_domain(db, domain_id, user.organization_id)
     if domain.verification_status != DomainVerificationStatus.verified:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "domain isn't verified yet")
+    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
+        live = await fetch_live_dns(domain.name)
     try:
         prompt = await build_prompt(
-            db, domain, kind, subject, issue, period=None if period is None else "all" if period == "all" else int(period)
+            db,
+            domain,
+            kind,
+            subject,
+            issue,
+            period=None if period is None else "all" if period == "all" else int(period),
+            live=live,
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

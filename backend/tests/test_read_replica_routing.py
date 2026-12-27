@@ -34,27 +34,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
-async def test_get_read_db_falls_back_to_primary_when_unset(migrated_db, monkeypatch, app_db_url):
+async def test_get_read_db_reuses_the_request_session_when_unset():
     from app.db import session as session_module
 
     assert session_module._read_engine is None
-
-    # Stand in for "a reachable primary" — session_module.async_session_factory
-    # itself points at settings.database_url's unreachable default in this
-    # environment (see module docstring), so route the fallback through a real
-    # working sessionmaker instead, same as the app.dependency_overrides swap
-    # tests/conftest.py's `api` fixture does for the same underlying reason.
-    engine = create_async_engine(app_db_url, pool_pre_ping=True)
-    try:
-        factory = async_sessionmaker(engine, expire_on_commit=False)
-        monkeypatch.setattr(session_module, "_read_session_factory", factory)
-
-        async for db in session_module.get_read_db():
-            result = await db.execute(text("SELECT 1"))
-            assert result.scalar_one() == 1
-            break
-    finally:
-        await engine.dispose()
+    request_session = object()
+    async for db in session_module.get_read_db(request_session):
+        assert db is request_session
 
 
 async def test_get_read_db_uses_configured_replica_engine(migrated_db, monkeypatch, app_db_url):
@@ -67,7 +53,7 @@ async def test_get_read_db_uses_configured_replica_engine(migrated_db, monkeypat
         monkeypatch.setattr(session_module, "_read_session_factory", factory)
 
         assert session_module._read_engine is not None
-        async for db in session_module.get_read_db():
+        async for db in session_module.get_read_db(None):
             result = await db.execute(text("SELECT 1"))
             assert result.scalar_one() == 1
             break

@@ -42,13 +42,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
-from app.db.session import get_db, get_read_db
+from app.db.session import get_db
 from app.main import app
 from app.models.enums import AuthMethod, OrganizationStatus, UserRole, UserStatus
 from app.models.organization import Organization
 from app.models.user import User
 from app.services.auth import session_manager
-from app.services.auth.rate_limit import login_limiter, otp_account_limiter, otp_limiter
+from app.services.auth.rate_limit import ALL_LIMITERS
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 _APP_ROLE = "dmarc_app"
@@ -174,9 +174,8 @@ async def api(migrated_db):
     without this reset the 11th test in a session hitting any rate-limited
     auth endpoint from the same simulated client IP gets a spurious 429.
     """
-    login_limiter._memory._hits.clear()
-    otp_limiter._memory._hits.clear()
-    otp_account_limiter._memory._hits.clear()
+    for limiter in ALL_LIMITERS:
+        limiter._memory._hits.clear()
 
     owner_engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
     app_engine = create_async_engine(_app_url(), poolclass=NullPool)
@@ -199,19 +198,9 @@ async def api(migrated_db):
     # imported it directly. mailbox_poll_job also imports `engine` directly (for its
     # advisory-lock connection), so that needs patching here too.
     #
-    # get_read_db is overridden the same way, to the same app_factory: FastAPI's
-    # dependency_overrides is keyed by the exact callable, so overriding get_db alone
-    # would leave the report/analytics endpoints on Depends(get_read_db) untouched by
-    # it. In every test environment DATABASE_READ_URL is unset, so get_read_db falls
-    # back to the primary connection just like get_db does — this override just makes
-    # that fallback go through the same dmarc_app-role, test-DB session as everything
-    # else here, rather than the real get_read_db()'s module-level _read_session_factory,
-    # which was bound to the pre-override primary sessionmaker at import time and
-    # wouldn't see this monkeypatch (it isn't the app.db.session module attribute
-    # session_module.async_session_factory being reassigned below, it's a separate name
-    # already pointing at the old object).
+    # DATABASE_READ_URL is unset in tests, so get_read_db hands out this same
+    # get_db session.
     app.dependency_overrides[get_db] = _override_get_db
-    app.dependency_overrides[get_read_db] = _override_get_db
     original_session_factory = session_module.async_session_factory
     original_demo_read_only_factory = demo_read_only_module.async_session_factory
     original_mailbox_poll_job_factory = mailbox_poll_job_module.async_session_factory
@@ -226,7 +215,6 @@ async def api(migrated_db):
         yield client, owner_factory
 
     app.dependency_overrides.pop(get_db, None)
-    app.dependency_overrides.pop(get_read_db, None)
     session_module.async_session_factory = original_session_factory
     demo_read_only_module.async_session_factory = original_demo_read_only_factory
     mailbox_poll_job_module.async_session_factory = original_mailbox_poll_job_factory
@@ -241,6 +229,7 @@ async def seed_org_and_user(
     role: UserRole = UserRole.org_admin,
     entra: bool = False,
     is_demo_read_only: bool = False,
+    break_glass: bool = False,
 ) -> tuple[Organization, User]:
     """Inserts an Organization + User directly via the RLS-bypassing owner
     role — same idea as _seed_two_orgs in test_rls.py."""
@@ -259,7 +248,8 @@ async def seed_org_and_user(
             display_name="Test Admin",
             role=role,
             status=UserStatus.active,
-            auth_method=AuthMethod.entra if entra else AuthMethod.local,
+            auth_method=AuthMethod.entra if entra and not break_glass else AuthMethod.local,
+            is_break_glass=break_glass,
         )
         db.add(user)
         await db.flush()

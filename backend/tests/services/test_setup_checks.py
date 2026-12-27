@@ -21,7 +21,8 @@ def clean_settings(monkeypatch):
         "public_base_url": "https://dmarc.example.com",
         "entra_sso_client_id": None, "entra_sso_client_secret": None,
         "entra_mail_client_id": None, "entra_mail_client_secret": None,
-        "hosted_reports_mailbox_address": None, "hosted_reports_tenant_id": None,
+        "hosted_reports_mailbox_address": None, "hosted_reports_tenant_id": None, "hosted_reports_source": "microsoft",
+        "google_mail_service_account_file": None, "google_mail_service_account_json": None,
         "cloudflare_api_token": None, "cloudflare_zone_id": None,
         "deployment_platform": None,
         "updater_url": None, "updater_shared_secret": None, "starttls_check_mode": "tls_rpt",
@@ -76,6 +77,8 @@ def test_half_set_integrations(clean_settings):
     [
         # proxy in front but not trusted: visitor IP lost
         ("/api/auth/me", "dmarc.example.com", "172.18.0.5", {"x-forwarded-for": "203.0.113.9"}, "http", "FORWARDED_ALLOW_IPS"),
+        # a public address sending the header: no ready-made setting
+        ("/api/auth/me", "dmarc.example.com", "93.184.216.34", {"x-forwarded-for": "10.0.0.1"}, "http", "anyone can send this header"),
         # trusted proxy: uvicorn already took the visitor's IP from the header
         ("/api/auth/me", "dmarc.example.com", "203.0.113.9", {"x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https"}, "https", None),
         # no proxy at all, plain http, while PUBLIC_BASE_URL is https
@@ -141,7 +144,7 @@ def test_updater_secret(clean_settings):
 
 def test_tips_for_optional_integrations(clean_settings):
     tips = "\n".join(setup_checks.config_tips())
-    for name in ("ENTRA_SSO_CLIENT_ID", "ENTRA_MAIL_CLIENT_ID", "HOSTED_REPORTS_MAILBOX_ADDRESS"):
+    for name in ("ENTRA_SSO_CLIENT_ID", "ENTRA_MAIL_CLIENT_ID", "HOSTED_REPORTS_MAILBOX_ADDRESS", "GOOGLE_MAIL_SERVICE_ACCOUNT_FILE"):
         assert name in tips
     assert "CLOUDFLARE" not in tips  # only useful with the hosted mailbox
 
@@ -149,6 +152,7 @@ def test_tips_for_optional_integrations(clean_settings):
         "entra_sso_client_id": "a", "entra_sso_client_secret": "b",
         "entra_mail_client_id": "c", "entra_mail_client_secret": "d",
         "hosted_reports_mailbox_address": "reports@hosted.example", "hosted_reports_tenant_id": "t",
+        "google_mail_service_account_file": "/run/secrets/google-mail.json",
     }.items():
         clean_settings.setattr(settings, name, value)
     assert "CLOUDFLARE_API_TOKEN" in "\n".join(setup_checks.config_tips())
@@ -192,3 +196,34 @@ def test_example_database_passwords_are_flagged(url, variable):
 
 def test_own_database_password_is_fine():
     assert setup_checks.example_database_login_problem("postgresql+asyncpg://dmarc_app:Str0ng-Pw@db:5432/dmarc") is None
+
+
+def test_a_half_set_up_hosted_imap_mailbox(clean_settings):
+    clean_settings.setattr(settings, "hosted_reports_source", "imap")
+    clean_settings.setattr(settings, "hosted_reports_mailbox_address", "rua@hosted.example")
+    clean_settings.setattr(settings, "hosted_reports_imap_host", "mail.hosted.example")
+    assert "HOSTED_REPORTS_IMAP_USERNAME, HOSTED_REPORTS_IMAP_PASSWORD" in problems()
+    assert "HOSTED_REPORTS_TENANT_ID" not in problems()
+
+    clean_settings.setattr(settings, "hosted_reports_imap_username", "rua")
+    clean_settings.setattr(settings, "hosted_reports_imap_password", "pw")
+    assert "hosted reporting mailbox" not in problems()
+    assert any("HOSTED_REPORTS_IMAP_AUTHSERV_ID" in tip for tip in setup_checks.config_tips())
+
+
+def test_hosted_mailbox_from_google_needs_the_service_account(clean_settings):
+    clean_settings.setattr(settings, "hosted_reports_source", "google")
+    clean_settings.setattr(settings, "hosted_reports_mailbox_address", "rua@hosted.example")
+    assert "GOOGLE_MAIL_SERVICE_ACCOUNT_FILE or GOOGLE_MAIL_SERVICE_ACCOUNT_JSON" in problems()
+    clean_settings.setattr(settings, "google_mail_service_account_json", '{"type": "authorized_user"}')
+    assert "isn't a valid JSON key" in problems()
+
+
+def test_public_base_url_and_rate_limit_backend_are_checked():
+    from app.config import Settings
+
+    assert Settings(public_base_url="HTTPS://Dmarc.Example.com/").public_base_url == "https://dmarc.example.com"
+    assert Settings(rate_limit_backend=" Postgres ").rate_limit_backend == "postgres"
+    for bad in ({"public_base_url": "dmarc.example.com"}, {"rate_limit_backend": "postgress"}):
+        with pytest.raises(ValueError):
+            Settings(**bad)

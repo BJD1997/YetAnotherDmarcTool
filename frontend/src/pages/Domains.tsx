@@ -19,6 +19,8 @@ import type { Domain } from "../api/types";
 import type { RankedDomain } from "../api/overview";
 import { noDataRecommendation } from "../api/overview";
 import { useAuth } from "../auth/AuthContext";
+import CopyValue from "../components/CopyValue";
+import DomainUsageNote from "../components/settings/DomainUsageNote";
 import { ReportFreshnessValue } from "../components/overview/widgets";
 import { MAIL_PROFILE_LABELS, VerificationBadge } from "../components/domain/shared";
 import { useDeleteDomain, useDomains, useRankedDomains, useUpdateDomain, useVerifyDomain } from "../hooks/useDomains";
@@ -51,6 +53,7 @@ export default function Domains() {
           <p className="page-subtitle">
             A domain must be verified (proof you control its DNS) before any best-practice checks run against it.
           </p>
+          {canManage && <DomainUsageNote style={{ marginTop: "0.3rem" }} />}
         </div>
         {canManage && (
           <Link to="/settings/domains" className="btn btn--secondary btn--sm">
@@ -73,7 +76,7 @@ export default function Domains() {
             <thead>
               <tr>
                 <th>Domain</th>
-                <th title="Weighted score across DNS checks, policy strength, and DMARC pass rate — not a raw pass rate itself.">
+                <th title="Overall: setup (DNS checks, policy strength) and delivery (DMARC pass rate) together — not a raw pass rate itself. Hover a grade for both parts.">
                   Grade
                 </th>
                 <th>Policy</th>
@@ -252,11 +255,19 @@ function DomainRow({
         </td>
         <td>
           {ranked?.grade && (
-            <span className={`badge badge--${gradeRole(ranked.grade)}`}>
+            <span
+              className={`badge badge--${gradeRole(ranked.grade)}`}
+              title={`Setup ${ranked.setup_grade ?? "–"} · Delivery ${ranked.delivery_grade ?? "–"}`}
+            >
               {ranked.grade} · {ranked.score}/100
             </span>
           )}
-          {!ranked?.grade && <span className="muted">—</span>}
+          {!ranked?.grade && ranked?.setup_grade && (
+            <span className="badge badge--neutral" title="Setup grade; the overall grade follows once reports arrive">
+              Setup {ranked.setup_grade}
+            </span>
+          )}
+          {!ranked?.grade && !ranked?.setup_grade && <span className="muted">—</span>}
         </td>
         <td>
           {ranked?.current_policy ? <span className="badge badge--neutral">p={ranked.current_policy}</span> : <span className="muted">—</span>}
@@ -365,6 +376,31 @@ function DomainRow({
           </td>
         </tr>
       )}
+      {domain.ownership_recheck_deadline && (
+        <tr>
+          <td colSpan={colSpan} style={{ paddingTop: 0 }}>
+            <div className="alert alert--warning" style={{ marginTop: "0.4rem", marginBottom: "0.4rem" }}>
+              The MX records of {domain.name} changed and its verification record is gone. Add it again before{" "}
+              {new Date(domain.ownership_recheck_deadline).toLocaleDateString()}, or the domain goes back to
+              unverified.
+              <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
+                <CopyValue label="Host/name" value={domain.verification_record_name} />
+                <CopyValue label="TXT value" value={domain.verification_token} />
+              </div>
+              {canManage && (
+                <button
+                  className="btn btn--secondary btn--sm"
+                  style={{ marginTop: "0.5rem" }}
+                  onClick={() => verifyDomain.mutate()}
+                  disabled={verifyDomain.isPending}
+                >
+                  Check now
+                </button>
+              )}
+            </div>
+          </td>
+        </tr>
+      )}
       {isPending && showInstructions && (
         <tr>
           <td colSpan={colSpan} style={{ paddingTop: 0 }}>
@@ -380,11 +416,12 @@ function DomainRow({
                 fontSize: "0.83rem",
               }}
             >
-              Add this DNS TXT record, then click "Check now":
-              <br />
-              <strong>{domain.verification_record_name}</strong>
-              <br />
-              TXT value: <strong>{domain.verification_token}</strong>
+              Add this DNS TXT record, then click "Check now". Keep it afterwards: it's checked again when the
+              domain's MX records change.
+              <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
+                <CopyValue label="Host/name" value={domain.verification_record_name} />
+                <CopyValue label="TXT value" value={domain.verification_token} />
+              </div>
               {verifyDomain.isSuccess && !verifyDomain.data.verified && (
                 <p style={{ color: "var(--critical-text)", fontFamily: "var(--font-sans)", marginTop: "0.5rem" }}>
                   Not found yet — DNS changes can take a few minutes to propagate.

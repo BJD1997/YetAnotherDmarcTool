@@ -164,7 +164,10 @@ async def test_domain_rating_not_verified(api):
 
     assert response.status_code == 200
     body = response.json()
-    assert body == {"not_verified": True, "insufficient_data": True, "score": None, "grade": None, "factors": []}
+    assert body == {
+        "not_verified": True, "insufficient_data": True, "score": None, "grade": None, "factors": [],
+        "setup": None, "delivery": None, "sends_mail": True,
+    }
 
 
 async def test_domain_rating_verified_insufficient_data(api):
@@ -182,18 +185,6 @@ async def test_domain_rating_verified_insufficient_data(api):
     assert body["score"] is None
 
 
-async def test_dmarc_sources_empty(api):
-    client, owner_factory = api
-    org, user = await seed_org_and_user(owner_factory)
-    await login_as(client, owner_factory, user)
-    domain = await _add_domain(owner_factory, org)
-
-    response = await client.get(f"/api/domains/{domain.id}/dmarc/sources")
-
-    assert response.status_code == 200
-    assert response.json() == []
-
-
 async def test_sender_inventory_lazily_creates_pending_reviews(api):
     client, owner_factory = api
     org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
@@ -202,10 +193,10 @@ async def test_sender_inventory_lazily_creates_pending_reviews(api):
     report = await _add_aggregate_report(owner_factory, org, domain)
     await _add_aggregate_record(owner_factory, org, domain, report, source_ip="203.0.113.10", count=5)
 
-    response = await client.get(f"/api/domains/{domain.id}/dmarc/sender-inventory")
+    response = await client.get("/api/dmarc/sender-inventory", params={"domain_ids": [str(domain.id)]})
 
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()[str(domain.id)]
     assert len(body) == 1
     assert body[0]["service_label"] == "203.0.113.10"  # ip_fallback label == the IP
     assert body[0]["status"] == "pending"
@@ -220,15 +211,17 @@ async def test_sender_inventory_second_call_reuses_existing_review(api):
     report = await _add_aggregate_report(owner_factory, org, domain)
     await _add_aggregate_record(owner_factory, org, domain, report, source_ip="203.0.113.10")
 
-    first = await client.get(f"/api/domains/{domain.id}/dmarc/sender-inventory")
+    query = {"domain_ids": [str(domain.id)]}
+    first = await client.get("/api/dmarc/sender-inventory", params=query)
     await client.patch(
         f"/api/domains/{domain.id}/dmarc/sender-inventory/203.0.113.10", json={"status": "approved", "owner": "IT"}
     )
-    second = await client.get(f"/api/domains/{domain.id}/dmarc/sender-inventory")
+    second = await client.get("/api/dmarc/sender-inventory", params=query)
 
     assert first.status_code == 200 and second.status_code == 200
-    assert second.json()[0]["status"] == "approved"
-    assert second.json()[0]["owner"] == "IT"
+    [sender] = second.json()[str(domain.id)]
+    assert sender["status"] == "approved"
+    assert sender["owner"] == "IT"
 
 
 async def test_sender_inventory_multi_batches_across_domains(api):
@@ -314,14 +307,16 @@ async def test_update_sender_review_creates_row_when_missing(api):
     org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
     await login_as(client, owner_factory, user)
     domain = await _add_domain(owner_factory, org)
+    report = await _add_aggregate_report(owner_factory, org, domain)
+    await _add_aggregate_record(owner_factory, org, domain, report, source_ip="203.0.113.10")
 
     response = await client.patch(
-        f"/api/domains/{domain.id}/dmarc/sender-inventory/some-service", json={"status": "blocked"}
+        f"/api/domains/{domain.id}/dmarc/sender-inventory/203.0.113.10", json={"status": "blocked"}
     )
 
     assert response.status_code == 200
     body = response.json()
-    assert body["service_label"] == "some-service"
+    assert body["service_label"] == "203.0.113.10"
     assert body["status"] == "blocked"
     assert body["reviewed_at"] is not None
 
@@ -795,22 +790,6 @@ async def test_dmarc_reports_grouped_respects_date_range(api):
     assert body[0]["message_count"] == 5
 
 
-async def test_unmatched_reports_lists_only_domainless_reports(api):
-    client, owner_factory = api
-    org, user = await seed_org_and_user(owner_factory)
-    await login_as(client, owner_factory, user)
-    domain = await _add_domain(owner_factory, org)
-    await _add_aggregate_report(owner_factory, org, domain, org_name="matched-reporter.com")
-    await _add_aggregate_report(owner_factory, org, None, org_name="unmatched-reporter.com")
-
-    response = await client.get("/api/dmarc/unmatched")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert len(body) == 1
-    assert body[0]["org_name"] == "unmatched-reporter.com"
-
-
 async def test_detected_domains_surfaces_unregistered_header_from(api):
     client, owner_factory = api
     org, user = await seed_org_and_user(owner_factory)
@@ -903,6 +882,32 @@ async def test_dmarc_policy_builder_insufficient_data_recommends_monitor_only(ap
     assert body["recommendation"]["policy"] == "none"
 
 
+async def test_dmarc_policy_builder_shows_the_policy_a_subdomain_gets_from_a_parent_outside_the_org(api, monkeypatch):
+    """gtest.example.com sits in its own organization without example.com:
+    with no record of its own it is covered by example.com's p=reject, and
+    the builder must say so instead of treating it as unprotected."""
+    from app.services.dns_checks.dmarc_record import DmarcRecordInfo
+
+    async def _fetch(domain_name: str):
+        if domain_name == "example.com":
+            return DmarcRecordInfo(raw="v=DMARC1; p=reject; rua=mailto:r@example.com", tags={"p": "reject", "rua": "mailto:r@example.com"})
+        return None
+
+    monkeypatch.setattr("app.routers.dmarc_reports.fetch_current_dmarc_record", _fetch)
+    monkeypatch.setattr("app.services.dns_checks.dmarc_record.fetch_current_dmarc_record", _fetch)
+
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    await login_as(client, owner_factory, user)
+    domain = await _add_domain(owner_factory, org, name="gtest.example.com", verification_status=DomainVerificationStatus.verified)
+
+    body = (await client.get(f"/api/domains/{domain.id}/dmarc/policy-builder")).json()
+
+    assert body["inherited_policy"] == {"from_domain": "example.com", "policy": "reject", "tag": "p", "rua": ["r@example.com"]}
+    assert body["recommendation"]["policy"] == "none"
+    assert "covered by example.com's p=reject" in body["recommendation"]["reasoning"]
+
+
 async def test_detected_subdomains_get_their_top_level_parent_whatever_the_case(api):
     """Regression: a detected "Shop.Example.com" (report generators don't
     always lower-case) didn't match the registered example.com, so "Add"
@@ -928,3 +933,15 @@ async def test_detected_subdomains_get_their_top_level_parent_whatever_the_case(
         assert detected[name]["suggested_parent_id"] == str(parent.id), name
         added = (await client.post("/api/domains", json={"name": name, "parent_domain_id": detected[name]["suggested_parent_id"]})).json()
         assert (added["parent_domain_id"], added["verification_status"]) == (str(parent.id), "verified")
+
+
+async def test_a_sender_never_seen_for_the_domain_cant_be_reviewed(api):
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    domain = await _add_domain(owner_factory, org)
+    await login_as(client, owner_factory, user)
+
+    response = await client.patch(
+        f"/api/domains/{domain.id}/dmarc/sender-inventory/mail.other-company.example", json={"status": "blocked"}
+    )
+    assert response.status_code == 404

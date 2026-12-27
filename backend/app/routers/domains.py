@@ -1,6 +1,7 @@
+import functools
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -11,19 +12,38 @@ from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, require_org_admin
 from app.models.domain import Domain
 from app.models.enums import CheckType, DomainMailProfile, DomainVerificationStatus
-from app.models.organization import Organization
 from app.models.user import User
 from app.repositories.dmarc_reports import count_reports_for_domain, last_report_received_at_for_domain
 from app.repositories.domains import count_subdomains, get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
 from app.schemas.domains import DetectedDomainAddRequest, DomainCreateRequest, DomainUpdateRequest
+from app.services.auth.rate_limit import domain_add_limiter, enforce, hosted_address_limiter
 from app.services.cloudflare.dns_provisioner import ensure_authorization_record, release_authorization_records
 from app.services.dns_checks.dmarc_record import check_rua_destination
-from app.services.dns_checks.domain_verification import apply_domain_verification, verification_record_name
-from app.services.domain_setup import add_detected_domain, add_domain, attribute_reports
-from app.services.rating.domain_rating import compute_domain_rating, domain_policy_readiness, latest_findings_by_type
+from app.services.dns_checks.domain_verification import (
+    OWNERSHIP_RECHECK_GRACE,
+    apply_domain_verification,
+    verification_record_name,
+)
+from app.services.domain_setup import (
+    DomainLimitReached,
+    add_detected_domain,
+    add_domain,
+    attribute_reports,
+    domain_limits,
+    domain_usage,
+)
+from app.services.dmarc_analytics import service_breakdown_multi
+from app.services.rating.domain_rating import (
+    compute_domain_rating,
+    domain_policy_readiness,
+    latest_findings_by_type,
+    rating_window_days,
+)
 from app.services.rating.score import tally_worst_status
+from app.services.outbound import gather_bounded, outside_transaction
+from app.services.report_destination import report_destination
 
 router = APIRouter(prefix="/domains", tags=["domains"])
 
@@ -38,12 +58,20 @@ def _domain_out(domain: Domain) -> dict:
         "created_at": domain.created_at.isoformat(),
         "verification_status": domain.verification_status.value,
         "verified_at": domain.verified_at.isoformat() if domain.verified_at else None,
+        # Set when the MX records changed and the verification record is gone:
+        # the domain goes back to unverified on this date.
+        "ownership_recheck_deadline": (
+            (domain.ownership_recheck_since + OWNERSHIP_RECHECK_GRACE).isoformat()
+            if domain.ownership_recheck_since
+            else None
+        ),
         # Only meaningful while pending, but harmless (and convenient for the
         # UI) to include once verified too, rather than making callers guess.
         "verification_token": domain.verification_token,
         "verification_record_name": verification_record_name(domain.name),
         "mail_profile": domain.mail_profile.value,
         "hosted_report_address": domain.hosted_report_address,
+        "min_messages_to_enforce": domain.min_messages_to_enforce,
     }
 
 
@@ -59,6 +87,7 @@ async def create_domain(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_org_admin),
 ) -> dict:
+    await enforce(domain_add_limiter, str(user.organization_id), "too many domains added — please wait and try again")
     parent: Domain | None = None
     if body.parent_domain_id is not None:
         parent = await db.get(Domain, body.parent_domain_id)
@@ -79,6 +108,8 @@ async def create_domain(
         domain = await add_domain(
             db, user.organization_id, body.name, parent=parent, notes=body.notes, mail_profile=body.mail_profile
         )
+    except DomainLimitReached as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "this domain is already registered")
@@ -103,6 +134,7 @@ async def add_detected(
     """Adds a domain from Detected domains with its family: its root domain
     first if needed, the root's other detected subdomains under it, and
     root-level domains that are really its subdomains moved under it."""
+    await enforce(domain_add_limiter, str(user.organization_id), "too many domains added — please wait and try again")
     try:
         result = await add_detected_domain(db, user.organization_id, body.name)
     except ValueError as exc:
@@ -112,6 +144,14 @@ async def add_detected(
         raise HTTPException(status.HTTP_409_CONFLICT, "this domain is already registered")
     await db.commit()
     return result
+
+
+@router.get("/usage")
+async def domain_usage_route(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
+    """How many domains the organization has, and may have."""
+    total, pending = await domain_usage(db, user.organization_id)
+    max_domains, max_pending = domain_limits(await get_organization(db, user.organization_id))
+    return {"domains": total, "pending": pending, "max_domains": max_domains, "max_pending": max_pending}
 
 
 @router.get("/ranked")
@@ -130,9 +170,12 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
     # Fetched once, not per-domain — only actually used below for domains
     # that turn out to have no report data yet (see the no-data signals).
     connection = await get_org_mailbox_connection(db, user.organization_id)
-    mailbox_address = connection.mailbox_address if connection is not None else None
+    since = datetime.now(timezone.utc) - timedelta(days=await rating_window_days(db, user.organization_id))
+    verified_ids = [d.id for d in domains if d.verification_status == DomainVerificationStatus.verified]
+    services_by_domain = await service_breakdown_multi(db, verified_ids, since=since) if verified_ids else {}
 
     items = []
+    rua_calls = {}
     for domain in domains:
         not_verified = domain.verification_status != DomainVerificationStatus.verified
         score: float | None = None
@@ -152,6 +195,8 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
         dmarc_configured: bool | None = None
         rua_status: str | None = None
         last_dns_check_at = None
+        setup_grade: str | None = None
+        delivery_grade: str | None = None
 
         if not not_verified:
             findings_by_type = await latest_findings_by_type(db, domain.id)
@@ -159,9 +204,13 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
             rating, message_volume, failed_volume = await compute_domain_rating(db, domain, findings_by_type=findings_by_type)
             score = rating.score
             grade = rating.grade
+            setup_grade = rating.setup.grade if rating.setup else None
+            delivery_grade = rating.delivery.grade if rating.delivery else None
             insufficient_data = rating.insufficient_data
 
-            readiness = await domain_policy_readiness(db, domain, rating=rating, total_volume=message_volume)
+            readiness = await domain_policy_readiness(
+                db, domain, rating=rating, total_volume=message_volume, services=services_by_domain.get(domain.id, [])
+            )
             current_policy = readiness.latest_policy
             ready_to_enforce = readiness.ready
 
@@ -175,9 +224,10 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
                 elif findings_by_type:
                     last_dns_check_at = next(iter(findings_by_type.values()))[0].checked_at
 
-                if mailbox_address is not None:
-                    rua_result = await check_rua_destination(domain.name, mailbox_address)
-                    rua_status = rua_result.status
+                destination = report_destination(domain, connection)
+                if destination is not None:
+                    # Looked up after the loop, outside the transaction.
+                    rua_calls[str(domain.id)] = functools.partial(check_rua_destination, domain.name, destination)
 
         last_report_at = await last_report_received_at_for_domain(db, domain.id)
         # failed_volume comes from compute_domain_rating above, NOT a
@@ -195,6 +245,8 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
                 "insufficient_data": insufficient_data,
                 "score": score,
                 "grade": grade,
+                "setup_grade": setup_grade,
+                "delivery_grade": delivery_grade,
                 "message_volume": message_volume,
                 "failed_volume": int(failed_volume),
                 "current_policy": current_policy,
@@ -207,6 +259,14 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
                 "mail_profile": domain.mail_profile.value,
             }
         )
+
+    if rua_calls:
+        async with outside_transaction(db, user.organization_id):
+            rua_results = await gather_bounded(rua_calls)
+        for item in items:
+            result = rua_results.get(item["domain_id"])
+            if result is not None:
+                item["rua_status"] = "lookup_error" if isinstance(result, BaseException) else result.status
 
     def sort_key(item: dict) -> tuple:
         if item["not_verified"]:
@@ -257,6 +317,8 @@ async def update_domain(
         domain.is_active = body.is_active
     if body.mail_profile is not None:
         domain.mail_profile = body.mail_profile
+    if "min_messages_to_enforce" in body.model_fields_set:
+        domain.min_messages_to_enforce = body.min_messages_to_enforce
     await db.flush()
     await db.refresh(domain)
     await db.commit()
@@ -291,13 +353,8 @@ async def delete_domain(
         await release_authorization_records({domain.name})
 
 
-def _hosted_mailbox_available(org: Organization) -> bool:
-    """Local-auth orgs (no entra_tenant_id) have no Entra tenant to grant
-    Mail Access consent from, so an operator-hosted mailbox is their only
-    way to receive reports at all — always available to them. Entra orgs
-    CAN set up their own MailboxConnection, so hosted mailbox is an
-    explicit opt-in convenience for them instead (see Settings)."""
-    return org.entra_tenant_id is None or org.hosted_mailbox_opt_in
+# Each one adds a record to the operator's Cloudflare zone.
+MAX_HOSTED_ADDRESSES_PER_ORG = 200
 
 
 @router.post("/{domain_id}/hosted-report-address")
@@ -305,8 +362,8 @@ async def get_or_create_hosted_report_address(
     domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_org_admin)
 ) -> dict:
     """Generates (idempotently returns if already generated) an
-    operator-hosted rua= address for customers with no mailbox of their
-    own to dedicate — see app/workers/jobs/hosted_reports_poll_job.py for
+    operator-hosted rua= address, for any organization, next to or instead
+    of its own mailbox — see app/workers/jobs/hosted_reports_poll_job.py for
     how mail sent to it gets attributed back to this domain."""
     domain = await get_owned_domain(db, domain_id, user.organization_id)
     # The address comes with a DNS record in the operator's own zone, so
@@ -314,14 +371,17 @@ async def get_or_create_hosted_report_address(
     if domain.verification_status != DomainVerificationStatus.verified:
         raise HTTPException(status.HTTP_409_CONFLICT, "verify this domain before setting up a hosted reporting address")
 
-    org = await get_organization(db, user.organization_id)
-    if not _hosted_mailbox_available(org):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "hosted mailbox isn't enabled for your organization — see Settings")
-
     if not settings.hosted_reports_domain or not settings.hosted_reports_mailbox_address:
         raise HTTPException(status.HTTP_409_CONFLICT, "hosted reporting addresses aren't configured on this instance yet")
 
+    await enforce(hosted_address_limiter, str(user.organization_id), "too many requests — please wait and try again")
     if domain.hosted_report_address is None:
+        in_use = sum(1 for d in await list_domains_for_org(db, user.organization_id) if d.hosted_report_address)
+        if in_use >= MAX_HOSTED_ADDRESSES_PER_ORG:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"an organization can have up to {MAX_HOSTED_ADDRESSES_PER_ORG} hosted reporting addresses",
+            )
         # Plus-addressing, not a catch-all: most providers (Exchange Online
         # included) will only route mail-not-otherwise-deliverable to
         # <local>+<tag>@domain if <local>@domain is a real mailbox — an
@@ -347,3 +407,20 @@ async def get_or_create_hosted_report_address(
         "authorization_record_status": provision_result.status,
         "authorization_record_detail": provision_result.detail,
     }
+
+
+@router.delete("/{domain_id}/hosted-report-address", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_hosted_report_address(
+    domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_org_admin)
+) -> None:
+    """Only while the organization has its own mailbox, so a domain is never
+    left without anywhere for its reports to go. Reports already received
+    stay; later mail to the old address is skipped by the hosted poll."""
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    if await get_org_mailbox_connection(db, user.organization_id) is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "connect your own mailbox before removing the hosted address")
+    if domain.hosted_report_address is None:
+        return
+    domain.hosted_report_address = None
+    await db.commit()
+    await release_authorization_records({domain.name})

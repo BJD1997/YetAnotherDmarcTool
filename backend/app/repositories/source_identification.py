@@ -1,7 +1,10 @@
-from sqlalchemy import func, select
+import ipaddress
+
+from sqlalchemy import any_, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.arrays import INSERT_CHUNK, inet_array
 from app.models.source_ip_identity import SourceIpIdentity
 
 
@@ -18,12 +21,29 @@ async def get_cached_identities(db: AsyncSession, ips: list[str]) -> dict[str, S
     argument actually hit (an IPv4Address key would never equal a str key)."""
     if not ips:
         return {}
+    # One array parameter (not one per address, which tops out at 32,767),
+    # compared as inet so the primary key index is used.
     rows = (
-        (await db.execute(select(SourceIpIdentity).where(func.host(SourceIpIdentity.source_ip).in_(ips))))
+        (await db.execute(select(SourceIpIdentity).where(SourceIpIdentity.source_ip == any_(inet_array(ips)))))
         .scalars()
         .all()
     )
-    return {str(row.source_ip): row for row in rows}
+    # Keyed by the caller's own spelling: str() of an IPv4-mapped IPv6
+    # address differs between Python versions.
+    by_address = {_address(ip): ip for ip in ips}
+    found = {}
+    for row in rows:
+        ip = by_address.get(_address(str(row.source_ip)))
+        if ip is not None:
+            found[ip] = row
+    return found
+
+
+def _address(ip: str):
+    try:
+        return ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
 
 
 async def upsert_resolved_identities(db: AsyncSession, rows: list[dict]) -> None:
@@ -33,17 +53,21 @@ async def upsert_resolved_identities(db: AsyncSession, rows: list[dict]) -> None
     SourceIdentity dataclass instances; this function stays primitive
     (plain dicts, no service-layer types) so the repository layer never
     imports from app/services/."""
-    if not rows:
-        return
-    stmt = pg_insert(SourceIpIdentity).values(rows)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=[SourceIpIdentity.source_ip],
-        set_={
-            "ptr_hostname": stmt.excluded.ptr_hostname,
-            "service_label": stmt.excluded.service_label,
-            "match_method": stmt.excluded.match_method,
-            "fcrdns_valid": stmt.excluded.fcrdns_valid,
-            "resolved_at": stmt.excluded.resolved_at,
-        },
-    )
-    await db.execute(stmt)
+    for start in range(0, len(rows), INSERT_CHUNK):
+        stmt = pg_insert(SourceIpIdentity).values(rows[start:start + INSERT_CHUNK])
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[SourceIpIdentity.source_ip],
+            set_={
+                "ptr_hostname": stmt.excluded.ptr_hostname,
+                "service_label": stmt.excluded.service_label,
+                "match_method": stmt.excluded.match_method,
+                "fcrdns_valid": stmt.excluded.fcrdns_valid,
+                "resolved_at": stmt.excluded.resolved_at,
+            },
+        )
+        await db.execute(stmt)
+
+
+async def delete_identities_resolved_before(db: AsyncSession, cutoff) -> int:
+    result = await db.execute(delete(SourceIpIdentity).where(SourceIpIdentity.resolved_at < cutoff))
+    return result.rowcount

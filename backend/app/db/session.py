@@ -1,7 +1,9 @@
 from collections.abc import AsyncGenerator
 
+from fastapi import Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.db import report_trust  # noqa: F401 — registers the unverified-report filter on every session
@@ -13,6 +15,14 @@ engine = create_async_engine(
     max_overflow=settings.db_max_overflow,
 )
 async_session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+# The jobs' session-level advisory locks (services/jobs/advisory_lock.py and
+# the mailbox polls) need a connection that stays theirs, just like the
+# leader's lock: with a transaction-mode pooler in front of DATABASE_URL
+# that's LEADER_DATABASE_URL. None: `engine` is direct and serves them too.
+lock_engine = (
+    create_async_engine(settings.leader_database_url, poolclass=NullPool) if settings.leader_database_url else None
+)
 
 # Optional read-replica engine, built only if configured — falls back to the
 # primary otherwise (see get_read_db below). A streaming replica physically
@@ -60,13 +70,19 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
-async def get_read_db() -> AsyncGenerator[AsyncSession, None]:
+async def get_read_db(db: AsyncSession = Depends(get_db)) -> AsyncGenerator[AsyncSession, None]:
     """Same shape as get_db, routed to the optional read-replica engine when
     DATABASE_READ_URL is configured, or the primary otherwise — invisible to
     a deployment with no replica configured. Used only by report/analytics GET
     endpoints where a brief replica-lag window is acceptable; anything where a
     user might expect to see their own just-made write reflected stays on
     get_db. RLS's SET LOCAL context-setting works identically on a replica
-    session — it's the same schema and policies as the primary."""
+    session — it's the same schema and policies as the primary.
+
+    Without a replica it's the request's own get_db session, so a request
+    holds one connection, not two."""
+    if _read_engine is None:
+        yield db
+        return
     async with _read_session_factory() as session:
         yield session

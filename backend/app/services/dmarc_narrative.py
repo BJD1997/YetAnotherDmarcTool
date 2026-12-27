@@ -10,6 +10,8 @@ assumed from parsedmarc's docs): {"spf": [{"scope", "domain", "result"}],
 
 from typing import Any
 
+from app.services.ingestion.clean_values import auth_results as clean_auth_results
+
 _SPF_SCOPE_LABELS = {"mfrom": "rfc5321.MailFrom", "helo": "rfc5321.HELO"}
 
 
@@ -30,7 +32,7 @@ def describe_alignment(auth_domain: str | None, header_from: str) -> str:
 
 def spf_narratives(auth_results: dict[str, Any], source_ip: str, header_from: str) -> list[str]:
     narratives = []
-    for entry in auth_results.get("spf") or []:
+    for entry in clean_auth_results(auth_results).get("spf", []):
         domain = entry.get("domain") or "(unknown)"
         result = entry.get("result", "unknown")
         scope_label = _SPF_SCOPE_LABELS.get(entry.get("scope"), "envelope")
@@ -53,7 +55,7 @@ def spf_narratives(auth_results: dict[str, Any], source_ip: str, header_from: st
 
 def dkim_narratives(auth_results: dict[str, Any], header_from: str) -> list[str]:
     narratives = []
-    for entry in auth_results.get("dkim") or []:
+    for entry in clean_auth_results(auth_results).get("dkim", []):
         domain = entry.get("domain") or "(unknown)"
         selector = entry.get("selector") or "(unknown)"
         result = entry.get("result", "unknown")

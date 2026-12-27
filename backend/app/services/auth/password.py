@@ -1,3 +1,5 @@
+import asyncio
+
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 
@@ -30,3 +32,23 @@ def dummy_verify() -> None:
         _hasher.verify(_DUMMY_HASH, "timing-equalizer-wrong-guess")
     except VerifyMismatchError:
         pass
+
+
+# Argon2 is CPU-heavy: run it off the event loop, a few at a time, so login
+# attempts can't stall every other request.
+_slots = asyncio.Semaphore(2)
+
+
+async def hash_password_async(password: str) -> str:
+    async with _slots:
+        return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(password: str, password_hash: str) -> bool:
+    async with _slots:
+        return await asyncio.to_thread(verify_password, password, password_hash)
+
+
+async def dummy_verify_async() -> None:
+    async with _slots:
+        await asyncio.to_thread(dummy_verify)

@@ -13,10 +13,12 @@ from app.repositories.domains import get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.services.dmarc_analytics import service_breakdown_multi
 from app.services.rating.domain_rating import rating_window_days
+from app.services.outbound import outside_transaction
 from app.services.action_queue.rules import (
     domain_ready_for_stricter_policy,
     high_volume_failure,
     likely_spoofed_sender,
+    live_dmarc_for,
     low_compliance_domain,
     mailbox_stopped_receiving_reports,
     merge_sender_items,
@@ -45,10 +47,11 @@ async def action_queue(
     else:
         domains = await list_domains_for_org(db, user.organization_id)
 
-    items = list(await mailbox_stopped_receiving_reports(db, user.organization_id))
-
     connection = await get_org_mailbox_connection(db, user.organization_id)
-    mailbox_address = connection.mailbox_address if connection is not None else None
+    async with outside_transaction(db, user.organization_id):
+        live = await live_dmarc_for(domains, connection)
+
+    items = list(await mailbox_stopped_receiving_reports(db, user.organization_id))
 
     # Computed once for every domain in one call rather than once per domain
     # in the loop below: service_breakdown's identify_many can burn several
@@ -76,11 +79,11 @@ async def action_queue(
             items += sender_alignment_issue(domain, services)
             items += await high_volume_failure(db, domain, services)
             items += await trending_down(db, domain)
-        items += await domain_ready_for_stricter_policy(db, domain)
+        items += await domain_ready_for_stricter_policy(db, domain, services_by_domain.get(domain.id, []))
         items += await low_compliance_domain(db, domain)
         items += await spf_lookup_limit_risk(db, domain)
-        items += await rua_destination_broken(db, domain, mailbox_address)
-        items += await parked_domain_not_locked_down(domain)
+        items += await rua_destination_broken(domain, live.get(domain.id))
+        items += await parked_domain_not_locked_down(domain, live.get(domain.id))
 
     # service_breakdown_multi resolves any not-yet-cached source IPs as it
     # goes but never commits (see its docstring) — one commit here, after

@@ -6,7 +6,7 @@ async def test_auth_config_sso_disabled(api):
     client, _owner_factory = api
     response = await client.get("/api/auth/config")
     assert response.status_code == 200
-    assert response.json() == {"entra_sso_enabled": False}
+    assert response.json() == {"entra_sso_enabled": False, "google_sso_enabled": False, "company_sign_in_enabled": False}
 
 
 async def test_login_redirect_404_when_sso_disabled(api):
@@ -311,36 +311,51 @@ async def _mock_entra_success(monkeypatch, *, tenant_id: str, object_id: str, em
 
     monkeypatch.setattr("app.routers.auth.entra_oidc.exchange_code_for_tokens", _fake_exchange)
     monkeypatch.setattr("app.routers.auth.entra_oidc.validate_id_token", _fake_validate)
+    monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
 
 
-async def test_callback_first_user_becomes_org_admin(api, monkeypatch):
-    client, owner_factory = api
-    from app.models.organization import Organization
-    from app.models.enums import OrganizationStatus
-    import uuid
-
-    tenant_id = str(uuid.uuid4())
-    async with owner_factory() as db:
-        org = Organization(name="Fresh Org", entra_tenant_id=tenant_id, status=OrganizationStatus.active)
-        db.add(org)
-        await db.commit()
-
-    await _mock_entra_success(monkeypatch, tenant_id=tenant_id, object_id="first-object-id", email="first@example.com")
+async def _sign_in_with_microsoft(client, monkeypatch, *, tenant_id: str, object_id: str, email: str) -> str:
+    await _mock_entra_success(monkeypatch, tenant_id=tenant_id, object_id=object_id, email=email)
+    client.cookies.clear()
     client.cookies.set("oauth_state", "matching-state")
     client.cookies.set("oauth_verifier", "some-verifier")
     client.cookies.set("oauth_nonce", "test-nonce")
-
     response = await client.get(
-        "/api/auth/callback",
-        params={"code": "auth-code", "state": "matching-state"},
-        follow_redirects=False,
+        "/api/auth/callback", params={"code": "auth-code", "state": "matching-state"}, follow_redirects=False
     )
-    assert response.status_code == 302
-    assert "dmarc_session" in response.cookies
+    assert response.status_code == 302 and "dmarc_session" in response.cookies
+    return (await client.get("/api/auth/me")).json()["role"]
 
-    me_response = await client.get("/api/auth/me")
-    assert me_response.status_code == 200
-    assert me_response.json()["role"] == "org_admin"
+
+async def _fresh_entra_org(owner_factory, expected_admin_email: str | None) -> str:
+    import uuid
+
+    from app.models.enums import OrganizationStatus
+    from app.models.organization import Organization
+
+    tenant_id = str(uuid.uuid4())
+    async with owner_factory() as db:
+        db.add(Organization(
+            name="Fresh Org", entra_tenant_id=tenant_id, status=OrganizationStatus.active,
+            expected_admin_email=expected_admin_email,
+        ))
+        await db.commit()
+    return tenant_id
+
+
+async def test_without_an_expected_admin_the_first_sign_in_is_a_member(api, monkeypatch):
+    client, owner_factory = api
+    tenant_id = await _fresh_entra_org(owner_factory, None)
+
+    assert await _sign_in_with_microsoft(client, monkeypatch, tenant_id=tenant_id, object_id="o1", email="first@example.com") == "member"
+
+
+async def test_only_the_expected_admin_becomes_org_admin_whatever_the_order(api, monkeypatch):
+    client, owner_factory = api
+    tenant_id = await _fresh_entra_org(owner_factory, "boss@example.com")
+
+    assert await _sign_in_with_microsoft(client, monkeypatch, tenant_id=tenant_id, object_id="o1", email="intern@example.com") == "member"
+    assert await _sign_in_with_microsoft(client, monkeypatch, tenant_id=tenant_id, object_id="o2", email="Boss@Example.com") == "org_admin"
 
 
 async def test_callback_creates_returning_org_user_as_member(api, monkeypatch):
@@ -385,8 +400,30 @@ async def test_callback_organization_not_provisioned(api, monkeypatch):
     assert "organization_not_provisioned" in response.headers["location"]
 
 
-async def test_callback_invalid_state(api):
+async def test_callback_404_when_sso_disabled(api, monkeypatch):
     client, _owner_factory = api
+    called = []
+
+    async def _exchange(**kwargs):
+        called.append(kwargs)
+        return {}
+
+    monkeypatch.setattr("app.routers.auth.entra_oidc.exchange_code_for_tokens", _exchange)
+    client.cookies.set("oauth_state", "matching-state")
+    client.cookies.set("oauth_verifier", "verifier")
+    client.cookies.set("oauth_nonce", "test-nonce")
+
+    response = await client.get(
+        "/api/auth/callback", params={"code": "auth-code", "state": "matching-state"}, follow_redirects=False
+    )
+
+    assert response.status_code == 404
+    assert called == []
+
+
+async def test_callback_invalid_state(api, monkeypatch):
+    client, _owner_factory = api
+    monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
     client.cookies.set("oauth_state", "cookie-state")
     client.cookies.set("oauth_verifier", "verifier")
 
@@ -400,11 +437,19 @@ async def test_callback_invalid_state(api):
     assert "invalid_state" in response.headers["location"]
 
 
-async def test_callback_entra_error_param(api):
+async def test_callback_entra_error_param(api, monkeypatch):
     client, _owner_factory = api
+    monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
+    # Without this browser's sign-in state the error isn't acted on.
     response = await client.get("/api/auth/callback", params={"error": "access_denied"}, follow_redirects=False)
+    assert response.headers["location"] == "/login?error=invalid_state"
+
+    client.cookies.set("oauth_state", "matching-state")
+    response = await client.get(
+        "/api/auth/callback", params={"error": "access_denied", "state": "matching-state"}, follow_redirects=False
+    )
     assert response.status_code == 302
-    assert "access_denied" in response.headers["location"]
+    assert response.headers["location"] == "/login?error=access_denied"
 
 
 async def test_sign_in_lookup_reads_across_orgs_only_for_that_lookup(api, app_sessionmaker):
@@ -466,3 +511,40 @@ async def test_enrollment_refuses_a_secret_the_server_didnt_hand_out(api):
     for weak in ("AAAA", "a" * 32, "JBSWY3DPEHPK3PXP"):
         response = await client.post("/api/auth/enroll-otp/confirm", json={"secret": weak, "code": "123456"})
         assert response.status_code == 422, weak
+
+
+async def test_microsoft_login_passes_the_email_hint(api, monkeypatch):
+    client, _owner_factory = api
+    monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
+    response = await client.get("/api/auth/login", params={"login_hint": "jan@acme.example"}, follow_redirects=False)
+    assert response.status_code == 302 and "login_hint=jan%40acme.example" in response.headers["location"]
+
+
+async def test_a_browser_that_signed_in_before_has_its_own_password_counter(api):
+    import httpx
+
+    from app.services.auth.rate_limit import password_account_limiter
+
+    client, owner_factory = api
+    org, _user = await seed_org_and_user(owner_factory, entra=False)
+    password = "correct horse battery staple"
+    local_user = await _seed_local_user_with_password(owner_factory, org, password=password)
+    await client.post("/api/auth/local-login", json={"email": local_user.email, "password": password})
+    await client.post("/api/auth/enroll-otp")
+    secret = pyotp.random_base32()
+    confirmed = await client.post("/api/auth/enroll-otp/confirm", json={"secret": secret, "code": pyotp.TOTP(secret).now()})
+    assert confirmed.status_code == 200
+    await client.post("/api/auth/logout")
+
+    # Someone fills the account's shared counter with wrong passwords.
+    for _ in range(password_account_limiter.max_events):
+        await password_account_limiter.check(local_user.email)
+
+    async with httpx.AsyncClient(
+        transport=client._transport, base_url=client.base_url, headers=client.headers
+    ) as new_browser:
+        refused = await new_browser.post("/api/auth/local-login", json={"email": local_user.email, "password": password})
+    known = await client.post("/api/auth/local-login", json={"email": local_user.email, "password": password})
+
+    assert refused.status_code == 429
+    assert known.status_code == 200
