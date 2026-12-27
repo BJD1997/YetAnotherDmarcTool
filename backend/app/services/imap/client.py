@@ -30,6 +30,8 @@ MAX_MESSAGE_BYTES = 25 * 1024 * 1024
 # Whatever size the server announces, nothing bigger is read.
 MAX_LITERAL_BYTES = MAX_MESSAGE_BYTES + 64 * 1024
 MAX_MESSAGES_PER_POLL = 500
+# All a server may send in answer to one command.
+MAX_COMMAND_BYTES = 2 * MAX_LITERAL_BYTES
 
 
 class ImapError(Exception):
@@ -49,23 +51,41 @@ class ImapSettings:
 
 
 class _Limits:
-    """A cap on literals the server sends, and an optional overall deadline."""
+    """Caps on what the server sends: per literal and per command, and an
+    optional overall deadline."""
 
     deadline: float | None = None
+    _command_bytes = 0
 
     def _limit(self, size: int | None = None) -> None:
         if size is not None and size > MAX_LITERAL_BYTES:
             raise imaplib.IMAP4.abort("the server sent more than 25 MB at once")
+        if self._command_bytes > MAX_COMMAND_BYTES:
+            raise imaplib.IMAP4.abort("the server sent too much in answer to one command")
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise imaplib.IMAP4.abort("the server took too long to answer")
 
     def read(self, size):
         self._limit(size)
-        return super().read(size)
+        data = super().read(size)
+        self._command_bytes += len(data)
+        return data
 
     def readline(self):
         self._limit()
-        return super().readline()
+        line = super().readline()
+        self._command_bytes += len(line)
+        return line
+
+    def _command(self, name, *args):
+        # Untagged responses of an earlier command were read when it finished.
+        # READ-ONLY stays: imaplib checks it before every command.
+        read_only = self.untagged_responses.get("READ-ONLY")
+        self.untagged_responses.clear()
+        if read_only is not None:
+            self.untagged_responses["READ-ONLY"] = read_only[-1:]
+        self._command_bytes = 0
+        return super()._command(name, *args)
 
 
 class _PinnedIMAP4(_Limits, imaplib.IMAP4):

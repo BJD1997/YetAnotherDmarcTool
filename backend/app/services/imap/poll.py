@@ -40,6 +40,8 @@ def settings_from(connection: MailboxConnection) -> ImapSettings:
 
 # Connection tests run in the API: a few at a time, each for a limited time.
 TEST_TOTAL_SECONDS = 60
+# One poll of one mailbox; what was stored by then stays stored.
+POLL_TOTAL_SECONDS = 15 * 60
 _test_slots = asyncio.Semaphore(4)
 
 
@@ -82,7 +84,7 @@ async def poll_imap_mailbox(db: AsyncSession, organization_id: uuid.UUID, connec
     settings = settings_from(connection)
     trusted_id = (connection.imap_authserv_id or "").lower()
     address = await resolve_address(settings)
-    mailbox = await asyncio.to_thread(ImapMailbox.connect, settings, address)
+    mailbox = await asyncio.to_thread(ImapMailbox.connect, settings, address, total_seconds=POLL_TOTAL_SECONDS)
     try:
         await asyncio.to_thread(mailbox.select_folder)
         uids = await asyncio.to_thread(mailbox.unread_message_uids)

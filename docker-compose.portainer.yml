@@ -152,6 +152,8 @@ services:
     # Nothing in the app writes to disk at runtime: a read-only filesystem
     # means code that gets in can't drop files or change the app.
     read_only: true
+    # A request built to eat memory restarts the api, not the whole server.
+    mem_limit: ${API_MEMORY_LIMIT:-1g}
     tmpfs:
       - /tmp
     restart: unless-stopped

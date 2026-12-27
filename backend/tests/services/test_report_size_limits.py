@@ -77,3 +77,38 @@ def test_any_parser_crash_is_unparseable(monkeypatch):
 def test_a_normal_report_passes():
     result = _aggregate(records=3, header_from="mail.example.com")
     assert parsedmarc_adapter._check_limits(result) is None
+
+
+def _nested(depth: int) -> bytes:
+    body = "Content-Type: text/plain\n\nhello\n"
+    for level in range(depth):
+        b = f"b{level}"
+        body = f'Content-Type: multipart/mixed; boundary="{b}"\n\n--{b}\n{body}\n--{b}--\n'
+    return ("Subject: report\n" + body).encode()
+
+
+def test_deeply_nested_parts_are_refused_before_parsing(monkeypatch):
+    def _never(*args, **kwargs):
+        raise AssertionError("parsedmarc was called")
+
+    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", _never)
+    with pytest.raises(parsedmarc_adapter.UnparseableReportError, match="nested"):
+        parsedmarc_adapter.parse_report_email(_nested(parsedmarc_adapter.MAX_MIME_DEPTH + 2))
+
+
+def test_too_many_parts_are_refused_before_parsing(monkeypatch):
+    def _never(*args, **kwargs):
+        raise AssertionError("parsedmarc was called")
+
+    parts = "".join("--b\nContent-Type: text/plain\n\nx\n" for _ in range(parsedmarc_adapter.MAX_MIME_PARTS + 1))
+    raw = f'Subject: report\nContent-Type: multipart/mixed; boundary="b"\n\n{parts}--b--\n'.encode()
+    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", _never)
+    with pytest.raises(parsedmarc_adapter.UnparseableReportError, match="parts"):
+        parsedmarc_adapter.parse_report_email(raw)
+
+
+def test_a_normal_structure_reaches_the_parser(monkeypatch):
+    seen = []
+    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", lambda raw, offline: seen.append(raw) or {})
+    parsedmarc_adapter.parse_report_email(_nested(3))
+    assert seen

@@ -161,12 +161,13 @@ async def test_the_providers_own_error_is_passed_on(monkeypatch):
         await oidc.exchange_code(doc, PROVIDER, code="c", code_verifier="v", redirect_uri="https://yadt.example/cb")
 
 
-async def test_a_compressed_answer_is_capped_after_decompression(monkeypatch):
+async def test_a_compressed_answer_is_refused(monkeypatch):
     import gzip
 
     bomb = gzip.compress(b'{"issuer": "' + b" " * (oidc.MAX_RESPONSE_BYTES * 3) + b'"}')
 
     def handler(request):
+        assert request.headers["accept-encoding"] == "identity"
         return httpx.Response(200, content=bomb, headers={"Content-Encoding": "gzip"})
 
     async def _public(host):
@@ -175,7 +176,7 @@ async def test_a_compressed_answer_is_capped_after_decompression(monkeypatch):
     oidc.clear_caches()
     monkeypatch.setattr(oidc, "client_factory", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     monkeypatch.setattr(oidc, "assert_public_host", _public)
-    with pytest.raises(oidc.OidcError, match="too large"):
+    with pytest.raises(oidc.OidcError, match="compressed"):
         await oidc.discover(PROVIDER)
 
 

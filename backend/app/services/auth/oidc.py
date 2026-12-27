@@ -18,6 +18,7 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 import jwt
 
+from app.services.bounded_http import NO_COMPRESSION, CompressedResponse, ResponseTooLarge, read_limited
 from app.services.dns_checks.ssrf_guard import BlockedAddressError, assert_public_host
 
 CACHE_SECONDS = 3600
@@ -91,18 +92,18 @@ async def _checked_url(url: str, provider: Provider) -> str:
 
 
 async def _request(method: str, url: str, what: str, **kwargs) -> tuple[int, bytes]:
-    """Status and body, read up to MAX_RESPONSE_BYTES (after decompression)
-    within TOTAL_TIMEOUT_SECONDS."""
+    """Status and body, read up to MAX_RESPONSE_BYTES within
+    TOTAL_TIMEOUT_SECONDS."""
+    kwargs["headers"] = {**kwargs.get("headers", {}), **NO_COMPRESSION}
     try:
         async with asyncio.timeout(TOTAL_TIMEOUT_SECONDS):
             async with client_factory() as client:
                 async with client.stream(method, url, **kwargs) as response:
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        body += chunk
-                        if len(body) > MAX_RESPONSE_BYTES:
-                            raise OidcError(f"{what} is too large")
-                    return response.status_code, bytes(body)
+                    return response.status_code, await read_limited(response, MAX_RESPONSE_BYTES)
+    except ResponseTooLarge as exc:
+        raise OidcError(f"{what} is too large") from exc
+    except CompressedResponse as exc:
+        raise OidcError(f"{what} sent a compressed answer ({exc})") from exc
     except TimeoutError as exc:
         raise OidcError(f"{what} took too long to answer") from exc
     except httpx.HTTPError as exc:

@@ -181,7 +181,7 @@ def _fake_server(monkeypatch, mailbox: FakeMailbox, parsed: dict[str, dict]):
         return "203.0.113.5"
 
     monkeypatch.setattr(imap_poll, "resolve_address", _address)
-    monkeypatch.setattr(imap_poll.ImapMailbox, "connect", classmethod(lambda cls, s, a: mailbox))
+    monkeypatch.setattr(imap_poll.ImapMailbox, "connect", classmethod(lambda cls, s, a, **kwargs: mailbox))
 
     def _parse(raw: bytes):
         test_id = raw.decode().split("X-Test-Id: ")[1].split("\r\n")[0]
@@ -419,3 +419,36 @@ def test_a_session_past_its_deadline_stops():
 
     with pytest.raises(imaplib.IMAP4.abort, match="too long"):
         _Probe().readline()
+
+
+def test_one_command_can_only_bring_so_much():
+    import imaplib
+
+    from app.services.imap import client as imap_client
+
+    class _Server:
+        def __init__(self):
+            self.untagged_responses = {"JUNK": [b"x"]}
+
+        def read(self, size):
+            return b"x" * size
+
+        def readline(self):
+            return b"* JUNK\r\n"
+
+        def _command(self, name, *args):
+            return "A1"
+
+    class _Probe(imap_client._Limits, _Server):
+        deadline = None
+
+    probe = _Probe()
+    probe.read(imap_client.MAX_LITERAL_BYTES)
+    probe.read(imap_client.MAX_LITERAL_BYTES)
+    probe.readline()
+    with pytest.raises(imaplib.IMAP4.abort, match="too much"):
+        probe.readline()
+
+    probe._command("NOOP")
+    assert probe.untagged_responses == {}
+    probe.readline()

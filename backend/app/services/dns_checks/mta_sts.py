@@ -10,6 +10,7 @@ import re
 
 import httpx
 
+from app.services.bounded_http import NO_COMPRESSION, CompressedResponse, ResponseTooLarge, read_limited
 from app.services.dns_checks.base import Finding, is_null_mx
 from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve_txt_strict
 from app.services.dns_checks.ssrf_guard import BlockedAddressError, resolve_public_address
@@ -51,17 +52,15 @@ async def fetch_policy_file(domain: str) -> PolicyFetchResult:
             async with httpx.AsyncClient(timeout=POLICY_FETCH_TIMEOUT, follow_redirects=False) as client:
                 async with client.stream(
                     "GET", f"https://{host_part}/.well-known/mta-sts.txt",
-                    headers={"Host": policy_host}, extensions={"sni_hostname": policy_host},
+                    headers={"Host": policy_host, **NO_COMPRESSION}, extensions={"sni_hostname": policy_host},
                 ) as response:
                     if response.status_code != 200:
                         return PolicyFetchResult(body=None, error=f"MTA-STS policy fetch returned HTTP {response.status_code}")
-                    body = b""
-                    async for chunk in response.aiter_bytes():
-                        body += chunk
-                        if len(body) > MAX_POLICY_BYTES:
-                            return PolicyFetchResult(
-                                body=None, error=f"MTA-STS policy at {policy_url} is larger than {MAX_POLICY_BYTES // 1024} KB"
-                            )
+                    body = await read_limited(response, MAX_POLICY_BYTES)
+    except ResponseTooLarge:
+        return PolicyFetchResult(body=None, error=f"MTA-STS policy at {policy_url} is larger than {MAX_POLICY_BYTES // 1024} KB")
+    except CompressedResponse as exc:
+        return PolicyFetchResult(body=None, error=f"MTA-STS policy at {policy_url} was sent compressed ({exc}); serve it uncompressed")
     except TimeoutError:
         return PolicyFetchResult(body=None, error=f"MTA-STS policy at {policy_url} took longer than {POLICY_FETCH_TOTAL_TIMEOUT} seconds")
     except httpx.RequestError as exc:

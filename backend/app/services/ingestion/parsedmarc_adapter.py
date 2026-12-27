@@ -12,6 +12,7 @@ only); this module only turns the raw MIME bytes it hands over into a parsed
 report dict.
 """
 
+import email
 from typing import Literal, TypedDict
 
 import parsedmarc
@@ -48,7 +49,29 @@ MAX_RECORDS_PER_REPORT = 20_000
 MAX_TLS_POLICIES_PER_REPORT = 1_000
 
 
+# parsedmarc copies each nested part as it walks the message, so deep or
+# very many parts cost memory many times the message size.
+MAX_MIME_DEPTH = 10
+MAX_MIME_PARTS = 1_000
+
+
+def _check_structure(raw_mime: bytes) -> None:
+    parts = [(email.message_from_bytes(raw_mime), 0)]
+    count = 0
+    while parts:
+        part, depth = parts.pop()
+        count += 1
+        if depth > MAX_MIME_DEPTH:
+            raise UnparseableReportError(f"parts nested more than {MAX_MIME_DEPTH} deep")
+        if count > MAX_MIME_PARTS:
+            raise UnparseableReportError(f"more than {MAX_MIME_PARTS} parts")
+        payload = part.get_payload()
+        if isinstance(payload, list):
+            parts.extend((child, depth + 1) for child in payload)
+
+
 def parse_report_email(raw_mime: bytes) -> ParsedReport:
+    _check_structure(raw_mime)
     try:
         result = parsedmarc.parse_report_email(raw_mime, offline=_OFFLINE)
     except Exception as exc:
