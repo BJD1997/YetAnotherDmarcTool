@@ -295,7 +295,8 @@ export default function Team() {
                                 </button>
                               </>
                             )}
-                            {member.auth_method === "local" && (
+                            {/* Only the platform admin resets the break-glass account. */}
+                            {member.auth_method === "local" && !member.is_break_glass && (
                               <>
                                 <button
                                   className="btn btn--ghost btn--sm"

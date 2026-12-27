@@ -171,6 +171,11 @@ async def _local_teammate(db: AsyncSession, admin: User, user_id: uuid.UUID) -> 
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "use Settings → Account to change your own sign-in")
     if target.auth_method != AuthMethod.local:
         raise HTTPException(status.HTTP_409_CONFLICT, "this user signs in through your provider — reset it there instead")
+    # A reset hands the account to whoever gets the link.
+    if target.is_break_glass:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "the break-glass account can only be reset by the platform admin"
+        )
     return target
 
 

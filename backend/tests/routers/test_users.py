@@ -87,8 +87,9 @@ async def test_the_break_glass_account_cant_be_demoted_or_disabled_by_org_admins
 
     assert (await client.patch(f"/api/users/{keys_id}", json={"role": "member"})).status_code == 409
     assert (await client.patch(f"/api/users/{keys_id}", json={"status": "disabled"})).status_code == 409
-    # Resetting it is allowed (the user's choice: org admins may help).
-    assert (await client.post(f"/api/users/{keys_id}/reset-password")).status_code == 200
+    # Only the platform admin can reset it.
+    assert (await client.post(f"/api/users/{keys_id}/reset-password")).status_code == 409
+    assert (await client.post(f"/api/users/{keys_id}/reset-mfa")).status_code == 409
 
 
 async def _add_user(owner_factory, org, email, method, *, status=None, subject=None):
