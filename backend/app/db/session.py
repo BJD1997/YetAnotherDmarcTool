@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.db import report_trust  # noqa: F401 — registers the unverified-report filter on every session
@@ -13,6 +14,14 @@ engine = create_async_engine(
     max_overflow=settings.db_max_overflow,
 )
 async_session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+# The jobs' session-level advisory locks (services/jobs/advisory_lock.py and
+# the mailbox polls) need a connection that stays theirs, just like the
+# leader's lock: with a transaction-mode pooler in front of DATABASE_URL
+# that's LEADER_DATABASE_URL. None: `engine` is direct and serves them too.
+lock_engine = (
+    create_async_engine(settings.leader_database_url, poolclass=NullPool) if settings.leader_database_url else None
+)
 
 # Optional read-replica engine, built only if configured — falls back to the
 # primary otherwise (see get_read_db below). A streaming replica physically

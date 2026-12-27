@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db.rls import set_org_context, set_platform_admin_context
-from app.db.session import async_session_factory, engine
+from app.db.session import async_session_factory, engine, lock_engine
 from app.models.enums import ImapSecurity, SyncStatus
 from app.repositories.domains import list_domains_with_hosted_report_address
 from app.repositories.mailbox_connections import get_or_create_hosted_reports_poll_state
@@ -56,7 +56,7 @@ async def poll_hosted_reports_mailbox() -> None:
     if not settings.hosted_mailbox_ready:
         return
 
-    async with engine.connect() as lock_conn:
+    async with (lock_engine or engine).connect() as lock_conn:
         got_lock = (await lock_conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": _ADVISORY_LOCK_KEY})).scalar_one()
         await lock_conn.commit()
         if not got_lock:

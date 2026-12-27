@@ -38,7 +38,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db.rls import set_org_context
-from app.db.session import async_session_factory, engine
+from app.db.session import async_session_factory, engine, lock_engine
 from app.models.enums import ConsentStatus, JobStatus, JobType, MailboxKind, SyncStatus
 from app.models.job_run import JobRun
 from app.repositories.mailbox_connections import get_org_mailbox_connection
@@ -79,7 +79,7 @@ def _advisory_lock_key(organization_id: uuid.UUID) -> int:
 
 async def poll_org_mailbox(organization_id: uuid.UUID, tenant_id: str | None) -> None:
     lock_key = _advisory_lock_key(organization_id)
-    async with engine.connect() as lock_conn:
+    async with (lock_engine or engine).connect() as lock_conn:
         got_lock = (
             await lock_conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_key})
         ).scalar_one()
