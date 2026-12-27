@@ -175,3 +175,34 @@ async def test_org_poll_stops_without_advancing_delta_link_when_microsoft_is_dow
     assert connection.last_sync_status == SyncStatus.error
     assert connection.last_sync_error == outage
     assert run.status == JobStatus.failure
+
+
+async def test_google_mailbox_stops_when_its_domain_is_no_longer_verified(api, monkeypatch):
+    from app.models.enums import DomainVerificationStatus, MailboxKind
+
+    _client, owner_factory = api
+    org, _user = await seed_org_and_user(owner_factory)
+    async with owner_factory() as db:
+        db.add(Domain(organization_id=org.id, name="example.com", verification_status=DomainVerificationStatus.pending))
+        db.add(MailboxConnection(
+            organization_id=org.id, mailbox_address="reports@example.com", kind=MailboxKind.google,
+            consent_status=ConsentStatus.granted,
+        ))
+        await db.commit()
+    polled = []
+
+    async def _poll(*args):
+        polled.append(args)
+
+    monkeypatch.setattr(mailbox_poll_job, "async_session_factory", session_module.async_session_factory)
+    monkeypatch.setattr(mailbox_poll_job, "poll_gmail_mailbox", _poll)
+
+    await mailbox_poll_job._do_poll(org.id, None)
+
+    async with owner_factory() as db:
+        connection = (
+            await db.execute(select(MailboxConnection).where(MailboxConnection.organization_id == org.id))
+        ).scalar_one()
+    assert polled == []
+    assert connection.last_sync_status == SyncStatus.error
+    assert "isn't verified any more" in connection.last_sync_error

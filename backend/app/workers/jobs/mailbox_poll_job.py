@@ -41,6 +41,7 @@ from app.db.session import async_session_factory, engine
 from app.models.enums import ConsentStatus, JobStatus, JobType, MailboxKind, SyncStatus
 from app.models.job_run import JobRun
 from app.repositories.mailbox_connections import get_org_mailbox_connection
+from app.repositories.domains import email_on_domains, verified_domain_names
 from app.services.graph.mailbox_poller import (
     GraphUnavailableError,
     MessageTooLargeError,
@@ -107,6 +108,14 @@ async def _do_poll(organization_id: uuid.UUID, tenant_id: str | None) -> None:
             if connection is None or connection.consent_status != ConsentStatus.granted:
                 return
 
+            # Google: the shared service account can read any mailbox in a
+            # Workspace that allowed it, so the domain must still be verified.
+            if connection.kind == MailboxKind.google and not email_on_domains(
+                connection.mailbox_address, await verified_domain_names(db, organization_id)
+            ):
+                raise RuntimeError(
+                    "this mailbox's domain isn't verified any more: add its _yadt-verify TXT record again"
+                )
             if connection.kind in (MailboxKind.imap, MailboxKind.google):
                 poll = poll_imap_mailbox if connection.kind == MailboxKind.imap else poll_gmail_mailbox
                 await poll(db, organization_id, connection, stats)

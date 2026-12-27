@@ -19,7 +19,11 @@ from app.schemas.domains import DetectedDomainAddRequest, DomainCreateRequest, D
 from app.services.auth.rate_limit import enforce, hosted_address_limiter
 from app.services.cloudflare.dns_provisioner import ensure_authorization_record, release_authorization_records
 from app.services.dns_checks.dmarc_record import check_rua_destination
-from app.services.dns_checks.domain_verification import apply_domain_verification, verification_record_name
+from app.services.dns_checks.domain_verification import (
+    OWNERSHIP_RECHECK_GRACE,
+    apply_domain_verification,
+    verification_record_name,
+)
 from app.services.domain_setup import add_detected_domain, add_domain, attribute_reports
 from app.services.dmarc_analytics import service_breakdown_multi
 from app.services.rating.domain_rating import (
@@ -44,6 +48,13 @@ def _domain_out(domain: Domain) -> dict:
         "created_at": domain.created_at.isoformat(),
         "verification_status": domain.verification_status.value,
         "verified_at": domain.verified_at.isoformat() if domain.verified_at else None,
+        # Set when the MX records changed and the verification record is gone:
+        # the domain goes back to unverified on this date.
+        "ownership_recheck_deadline": (
+            (domain.ownership_recheck_since + OWNERSHIP_RECHECK_GRACE).isoformat()
+            if domain.ownership_recheck_since
+            else None
+        ),
         # Only meaningful while pending, but harmless (and convenient for the
         # UI) to include once verified too, rather than making callers guess.
         "verification_token": domain.verification_token,

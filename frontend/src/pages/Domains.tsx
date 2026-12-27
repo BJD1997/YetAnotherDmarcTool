@@ -374,6 +374,31 @@ function DomainRow({
           </td>
         </tr>
       )}
+      {domain.ownership_recheck_deadline && (
+        <tr>
+          <td colSpan={colSpan} style={{ paddingTop: 0 }}>
+            <div className="alert alert--warning" style={{ marginTop: "0.4rem", marginBottom: "0.4rem" }}>
+              The MX records of {domain.name} changed and its verification record is gone. Add it again before{" "}
+              {new Date(domain.ownership_recheck_deadline).toLocaleDateString()}, or the domain goes back to
+              unverified.
+              <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
+                <CopyValue label="Host/name" value={domain.verification_record_name} />
+                <CopyValue label="TXT value" value={domain.verification_token} />
+              </div>
+              {canManage && (
+                <button
+                  className="btn btn--secondary btn--sm"
+                  style={{ marginTop: "0.5rem" }}
+                  onClick={() => verifyDomain.mutate()}
+                  disabled={verifyDomain.isPending}
+                >
+                  Check now
+                </button>
+              )}
+            </div>
+          </td>
+        </tr>
+      )}
       {isPending && showInstructions && (
         <tr>
           <td colSpan={colSpan} style={{ paddingTop: 0 }}>
@@ -389,7 +414,8 @@ function DomainRow({
                 fontSize: "0.83rem",
               }}
             >
-              Add this DNS TXT record, then click "Check now":
+              Add this DNS TXT record, then click "Check now". Keep it afterwards: it's checked again when the
+              domain's MX records change.
               <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
                 <CopyValue label="Host/name" value={domain.verification_record_name} />
                 <CopyValue label="TXT value" value={domain.verification_token} />

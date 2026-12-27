@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,17 +7,18 @@ from app.db.rls import set_platform_admin_context
 from app.db.session import async_session_factory
 from app.models.domain import Domain
 from app.models.enums import DomainVerificationStatus
-from app.repositories.domains import list_pending_domains, mark_pending_subdomains_verified
-from app.services.dns_checks.resolver import resolve_txt
+from app.repositories.domains import list_pending_domains, mark_pending_subdomains_verified, mark_subdomains_pending
+from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve_txt
 from app.services.jobs.advisory_lock import try_advisory_lock
 
 logger = logging.getLogger(__name__)
 
 VERIFICATION_LABEL = "_yadt-verify"
-# The name from before the rebrand. Only pending domains are checked (a
-# verified domain is never re-checked), so this only matters for a domain
-# whose record was published under the old name and isn't verified yet.
+# The name from before the rebrand.
 LEGACY_VERIFICATION_LABEL = "_dmarc-dashboard-verify"
+# After an MX change without the verification record, how long the domain
+# stays verified (with a warning) before it goes back to pending.
+OWNERSHIP_RECHECK_GRACE = timedelta(days=30)
 
 
 def verification_record_name(domain_name: str) -> str:
@@ -40,6 +41,11 @@ async def apply_domain_verification(db: AsyncSession, domain: Domain) -> bool:
     Shared by the manual POST /domains/{id}/verify endpoint and the
     background sweep below."""
     if domain.verification_status == DomainVerificationStatus.verified:
+        if domain.ownership_recheck_since is not None and await verify_domain_ownership(
+            domain.name, domain.verification_token
+        ):
+            domain.ownership_recheck_since = None
+            domain.verified_mx = None
         return True
     if not await verify_domain_ownership(domain.name, domain.verification_token):
         return False
@@ -51,6 +57,50 @@ async def apply_domain_verification(db: AsyncSession, domain: Domain) -> bool:
     if domain.parent_domain_id is None:
         await mark_pending_subdomains_verified(db, domain.id, now)
     return True
+
+
+def _mx_hosts(records: list[tuple[int, str]]) -> str:
+    return ",".join(sorted({host.lower() for _preference, host in records}))
+
+
+async def recheck_ownership(db: AsyncSession, domain: Domain, now: datetime | None = None) -> None:
+    """For a verified top-level domain: when its MX records differ from the
+    ones seen while verified, the verification record must still be there.
+    Without it the domain shows a warning for OWNERSHIP_RECHECK_GRACE, then
+    goes back to pending, with its subdomains. Does not commit."""
+    if domain.verification_status != DomainVerificationStatus.verified or domain.parent_domain_id is not None:
+        return
+    now = now or datetime.now(timezone.utc)
+    try:
+        current = _mx_hosts(await resolve_mx(domain.name))
+    except DnsLookupError:
+        return
+    if domain.verified_mx is None:
+        domain.verified_mx = current
+        return
+    if current == domain.verified_mx:
+        domain.ownership_recheck_since = None
+        return
+    if await verify_domain_ownership(domain.name, domain.verification_token):
+        domain.verified_mx = current
+        domain.ownership_recheck_since = None
+        return
+    if domain.ownership_recheck_since is None:
+        domain.ownership_recheck_since = now
+        logger.info("domain %s: MX changed and the verification record is missing", domain.id)
+        return
+    if now - domain.ownership_recheck_since < OWNERSHIP_RECHECK_GRACE:
+        return
+    logger.info("domain %s: back to pending, ownership not shown again after an MX change", domain.id)
+    await mark_unverified(db, domain)
+
+
+async def mark_unverified(db: AsyncSession, domain: Domain) -> None:
+    domain.verification_status = DomainVerificationStatus.pending
+    domain.verified_at = None
+    domain.verified_mx = None
+    domain.ownership_recheck_since = None
+    await mark_subdomains_pending(db, domain.id)
 
 
 _VERIFICATION_SWEEP_LOCK_KEY = 0x56455249  # "VERI"

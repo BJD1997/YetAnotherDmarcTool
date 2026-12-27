@@ -25,6 +25,7 @@ from app.repositories.dns_checks import list_domains_due_for_check
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.selectors import list_selectors_for_domain
 from app.services.dns_checks import starttls_tls_rpt
+from app.services.dns_checks.domain_verification import recheck_ownership
 from app.services.dns_checks.registry import run_all
 from app.services.jobs.advisory_lock import try_advisory_lock
 from app.services.report_destination import report_destination
@@ -157,6 +158,7 @@ async def _sweep_due_domains() -> None:
                 try:
                     async with asyncio.timeout(DOMAIN_CHECK_TIMEOUT):
                         await run_and_persist_checks(db, domain, org)
+                        await recheck_ownership(db, domain)
                     await db.commit()
                     checked_count += 1
                 except Exception:

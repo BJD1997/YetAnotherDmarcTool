@@ -56,6 +56,7 @@ export interface Domain {
   created_at: string;
   verification_status: "pending" | "verified";
   verified_at: string | null;
+  ownership_recheck_deadline: string | null;
   verification_token: string;
   verification_record_name: string;
   mail_profile: DomainMailProfile;

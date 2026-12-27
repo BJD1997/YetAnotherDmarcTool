@@ -51,6 +51,11 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
         String(64), unique=True, nullable=False, default=_generate_verification_token
     )
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Ownership is checked again when the MX records change (see
+    # domain_verification.recheck_ownership): the MX hosts seen while
+    # verified, and since when the verification record has been missing.
+    verified_mx: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ownership_recheck_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Drives the DMARC policy recommendation: sends_mail (default) waits for
     # report volume/pass-rate like today; receive_only/parked skip straight

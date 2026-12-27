@@ -88,6 +88,14 @@ async def mark_pending_subdomains_verified(db: AsyncSession, parent_domain_id: U
     )
 
 
+async def mark_subdomains_pending(db: AsyncSession, parent_domain_id: UUID) -> None:
+    await db.execute(
+        Domain.__table__.update()
+        .where(Domain.parent_domain_id == parent_domain_id, Domain.verification_status == DomainVerificationStatus.verified)
+        .values(verification_status=DomainVerificationStatus.pending, verified_at=None)
+    )
+
+
 async def list_hosted_domain_names_for_org(db: AsyncSession, organization_id: UUID) -> set[str]:
     result = await db.execute(
         select(Domain.name).where(Domain.organization_id == organization_id, Domain.hosted_report_address.is_not(None))
