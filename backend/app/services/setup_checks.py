@@ -294,6 +294,13 @@ async def dns_problem() -> str | None:
     return None
 
 
+def _is_private(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_private
+    except ValueError:
+        return False
+
+
 def request_problem(path: str, host: str, client: str | None, headers: dict, scheme: str) -> str | None:
     """A problem a single request shows: a reverse proxy that isn't trusted,
     or no reverse proxy at all while PUBLIC_BASE_URL is https."""
@@ -303,10 +310,18 @@ def request_problem(path: str, host: str, client: str | None, headers: dict, sch
     if forwarded_for:
         chain = [ip.strip() for ip in forwarded_for.split(",")]
         if client and client not in chain:
+            # The header can come from anyone: only a private address is
+            # likely to be the operator's own proxy.
+            if _is_private(client):
+                advice = f"If that's your reverse proxy, add it to FORWARDED_ALLOW_IPS (e.g. FORWARDED_ALLOW_IPS={client}) {_ENV_HINT}."
+            else:
+                advice = (
+                    "If it's your own reverse proxy, add its address to FORWARDED_ALLOW_IPS. If you don't know "
+                    "the address, leave the setting as it is: anyone can send this header."
+                )
             return (
-                f"Requests come through a reverse proxy at {client} that isn't trusted, so the sign-in log and "
-                "rate limits see the proxy's address instead of each visitor's. Add it to FORWARDED_ALLOW_IPS "
-                f"(e.g. FORWARDED_ALLOW_IPS={client}) {_ENV_HINT}."
+                f"A request with an X-Forwarded-For header came from {client}, which isn't a trusted proxy, so "
+                f"the sign-in log and rate limits use {client} for it. {advice}"
             )
         return None
     if scheme == "http" and not headers.get("x-forwarded-proto") and settings.public_base_url.startswith("https://"):

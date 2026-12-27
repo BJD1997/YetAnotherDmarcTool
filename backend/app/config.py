@@ -1,5 +1,7 @@
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +12,19 @@ class Settings(BaseSettings):
 
     # Public HTTPS URL this app is reachable at through NPM, e.g. https://dmarc.example.com
     public_base_url: str = "http://localhost:8000"
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _lowercase_scheme_and_host(cls, value: str) -> str:
+        parts = urlsplit(value.strip())
+        if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+            raise ValueError("PUBLIC_BASE_URL must start with https:// (or http:// for local use)")
+        return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), parts.query, parts.fragment))
+
+    @field_validator("rate_limit_backend", mode="before")
+    @classmethod
+    def _lowercase_backend(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     database_url: str = "postgresql+asyncpg://dmarc:dmarc@db:5432/dmarc"
 
@@ -245,7 +260,7 @@ class Settings(BaseSettings):
     # Auth rate-limiter backend: "memory" (per-process, correct for a single api
     # container — the default) or "postgres" (shared across replicas). See
     # app/services/auth/rate_limit.py. Switch to "postgres" when running >1 api replica.
-    rate_limit_backend: str = "memory"
+    rate_limit_backend: Literal["memory", "postgres"] = "memory"
 
     # Optional read-replica connection for report/analytics queries (see
     # app/db/session.py's get_read_db). Unset by default — every read goes to

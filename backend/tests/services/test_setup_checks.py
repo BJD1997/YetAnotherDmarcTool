@@ -77,6 +77,8 @@ def test_half_set_integrations(clean_settings):
     [
         # proxy in front but not trusted: visitor IP lost
         ("/api/auth/me", "dmarc.example.com", "172.18.0.5", {"x-forwarded-for": "203.0.113.9"}, "http", "FORWARDED_ALLOW_IPS"),
+        # a public address sending the header: no ready-made setting
+        ("/api/auth/me", "dmarc.example.com", "93.184.216.34", {"x-forwarded-for": "10.0.0.1"}, "http", "anyone can send this header"),
         # trusted proxy: uvicorn already took the visitor's IP from the header
         ("/api/auth/me", "dmarc.example.com", "203.0.113.9", {"x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https"}, "https", None),
         # no proxy at all, plain http, while PUBLIC_BASE_URL is https
@@ -215,3 +217,13 @@ def test_hosted_mailbox_from_google_needs_the_service_account(clean_settings):
     assert "GOOGLE_MAIL_SERVICE_ACCOUNT_FILE or GOOGLE_MAIL_SERVICE_ACCOUNT_JSON" in problems()
     clean_settings.setattr(settings, "google_mail_service_account_json", '{"type": "authorized_user"}')
     assert "isn't a valid JSON key" in problems()
+
+
+def test_public_base_url_and_rate_limit_backend_are_checked():
+    from app.config import Settings
+
+    assert Settings(public_base_url="HTTPS://Dmarc.Example.com/").public_base_url == "https://dmarc.example.com"
+    assert Settings(rate_limit_backend=" Postgres ").rate_limit_backend == "postgres"
+    for bad in ({"public_base_url": "dmarc.example.com"}, {"rate_limit_backend": "postgress"}):
+        with pytest.raises(ValueError):
+            Settings(**bad)

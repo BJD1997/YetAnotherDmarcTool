@@ -57,8 +57,6 @@ param platformAdminBootstrapPassword string = ''
 param entraSsoClientId string = ''
 @secure()
 param entraSsoClientSecret string = ''
-#disable-next-line no-hardcoded-env-urls
-param entraSsoAuthority string = 'https://login.microsoftonline.com/organizations'
 // --- optional Google sign-in (one Google OAuth client for the server) ---
 param googleSsoClientId string = ''
 @secure()
@@ -399,7 +397,6 @@ module apps 'modules/apps.bicep' = {
     workerMinReplicas: 1
     workerMaxReplicas: resolvedWorkerMaxReplicas
     entraSsoClientId: entraSsoClientId
-    entraSsoAuthority: entraSsoAuthority
     deployEntraSsoSecret: deployEntraSsoSecret
     googleSsoClientId: googleSsoClientId
     deployGoogleSsoSecret: deployGoogleSsoSecret

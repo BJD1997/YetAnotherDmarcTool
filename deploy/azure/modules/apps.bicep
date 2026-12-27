@@ -35,8 +35,6 @@ param apiConcurrentRequests string = '50'
 // Optional Entra (Azure AD). Client IDs are plain; secrets come from Key Vault
 // and are only wired when the corresponding secret was created (see main.bicep).
 param entraSsoClientId string = ''
-#disable-next-line no-hardcoded-env-urls
-param entraSsoAuthority string = 'https://login.microsoftonline.com/organizations'
 param deployEntraSsoSecret bool = false
 // Optional Google sign-in; the secret comes from Key Vault like Entra's.
 param googleSsoClientId string = ''
@@ -267,10 +265,6 @@ var apiEnv = concat(
     {
       name: 'ENTRA_SSO_CLIENT_SECRET'
       secretRef: 'entra-sso-client-secret'
-    }
-    {
-      name: 'ENTRA_SSO_AUTHORITY'
-      value: entraSsoAuthority
     }
   ] : [],
   deployGoogleSsoSecret ? [
