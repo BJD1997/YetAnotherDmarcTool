@@ -23,13 +23,15 @@ import certifi
 
 from app.models.enums import ImapSecurity
 from app.services.dns_checks.ssrf_guard import BlockedAddressError, resolve_public_address
-from app.services.ingestion.sender_auth import top_authserv_id
+from app.services.ingestion.sender_auth import from_domain, top_authserv_id
 
 CONNECT_TIMEOUT_SECONDS = 20
 MAX_MESSAGE_BYTES = 25 * 1024 * 1024
 # Whatever size the server announces, nothing bigger is read.
 MAX_LITERAL_BYTES = MAX_MESSAGE_BYTES + 64 * 1024
 MAX_MESSAGES_PER_POLL = 500
+# How many of the newest messages show the mail server's Authentication-Results ID.
+AUTHSERV_SAMPLE = 5
 # All a server may send in answer to one command.
 MAX_COMMAND_BYTES = 2 * MAX_LITERAL_BYTES
 
@@ -187,18 +189,24 @@ class ImapMailbox:
 
     def newest_authserv_id(self) -> str | None:
         """The ID in the top Authentication-Results header of the newest
-        message in the folder: who the mailbox's own server says it is."""
+        messages in the folder: who the mailbox's own server says it is.
+        A sender can write that header too when the server adds none, so
+        it only counts when the newest messages from at least two senders
+        all carry the same one."""
         data = _check(self._client.uid("SEARCH", None, "ALL"), "listing messages")
-        uids = (data[0] or b"").split()
-        if not uids:
-            return None
-        data = _check(
-            self._client.uid("FETCH", uids[-1], "(BODY.PEEK[HEADER.FIELDS (AUTHENTICATION-RESULTS)])"),
-            "reading a message's headers",
-        )
-        for part in data:
-            if isinstance(part, tuple) and len(part) == 2:
-                return top_authserv_id(part[1])
+        uids = (data[0] or b"").split()[-AUTHSERV_SAMPLE:]
+        ids, senders = set(), set()
+        for uid in uids:
+            data = _check(
+                self._client.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (AUTHENTICATION-RESULTS FROM)])"),
+                "reading a message's headers",
+            )
+            for part in data:
+                if isinstance(part, tuple) and len(part) == 2:
+                    ids.add(top_authserv_id(part[1]))
+                    senders.add(from_domain(part[1]))
+        if len(ids) == 1 and None not in ids and len(senders - {None}) >= 2:
+            return ids.pop()
         return None
 
     def unread_message_uids(self) -> list[bytes]:

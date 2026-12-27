@@ -58,7 +58,7 @@ export default function ImapMailboxForm({
         if (r.detected_authserv_id && !authservId.trim()) setAuthservId(r.detected_authserv_id);
         setResult(
           `Connected: ${r.messages} message${r.messages === 1 ? "" : "s"} in ${folder.trim()}.` +
-            (r.detected_authserv_id ? ` Your mail server's ID is ${r.detected_authserv_id}.` : " The folder is empty, so the server's ID can't be detected yet."),
+            (r.detected_authserv_id ? ` Your mail server's ID is ${r.detected_authserv_id}.` : " The server's ID can't be confirmed yet: that needs messages from two senders with the same ID. Type it if you know it."),
         );
       },
       onError: (err) => setError(message(err, "the connection test failed")),

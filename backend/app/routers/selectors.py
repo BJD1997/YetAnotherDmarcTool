@@ -82,9 +82,11 @@ async def detected_selectors(
     stats: dict[str, dict] = {}
     for auth_results, report_id, count in rows:
         for entry in (auth_results or {}).get("dkim") or []:
+            if not isinstance(entry, dict) or entry.get("result") != "pass":
+                continue
             selector = entry.get("selector")
             dkim_domain = entry.get("domain")
-            if not selector or selector in known:
+            if not isinstance(selector, str) or not isinstance(dkim_domain, str) or not selector or selector in known:
                 continue
             if describe_alignment(dkim_domain, domain.name) == "none":
                 continue

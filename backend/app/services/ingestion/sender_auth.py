@@ -44,6 +44,7 @@ from app.models.trusted_reporter import TrustedReporter
 # bestguesspass: Microsoft's verdict when the sender publishes no DMARC
 # record but SPF/DKIM would have passed with alignment.
 _PASSING = {"pass", "bestguesspass"}
+PASSING_DMARC = frozenset(_PASSING)
 _RESINFO_RE = re.compile(r"^([a-z0-9-]+)\s*=\s*([a-z0-9-]+)", re.IGNORECASE)
 _PROPERTY_RE = re.compile(r"(?:^|\s)([a-z0-9-]+\.[a-z0-9.-]+)\s*=\s*([^\s]+)", re.IGNORECASE)
 
@@ -61,11 +62,20 @@ FREE_MAILBOX_DOMAINS = frozenset({
     "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
     "ymail.com", "aol.com", "icloud.com", "me.com", "mac.com", "gmx.com", "gmx.net", "gmx.de", "web.de",
     "mail.com", "mail.ru", "yandex.ru", "yandex.com", "proton.me", "protonmail.com", "zoho.com", "hey.com",
+    "pm.me", "tutanota.com", "tuta.io", "fastmail.com", "mailbox.org", "posteo.de", "t-online.de",
+    "freenet.de", "orange.fr", "free.fr", "laposte.net", "sfr.fr", "libero.it", "virgilio.it", "seznam.cz",
+    "wp.pl", "o2.pl", "interia.pl", "onet.pl", "qq.com", "163.com", "126.com", "naver.com", "daum.net",
+    "rediffmail.com", "comcast.net", "verizon.net", "att.net", "sbcglobal.net", "btinternet.com",
+    "ziggo.nl", "kpnmail.nl", "planet.nl", "home.nl", "xs4all.nl", "hetnet.nl", "telenet.be", "skynet.be",
+    "bluewin.ch", "rambler.ru", "bk.ru", "inbox.ru", "list.ru", "ukr.net", "inbox.lv",
 })
+# Brands with a free mailbox under many country endings (hotmail.de, yahoo.co.uk, ...).
+FREE_MAILBOX_BRANDS = frozenset({"hotmail", "outlook", "live", "msn", "yahoo", "ymail", "aol", "gmx", "yandex"})
 
 
 def can_be_trusted(domain: str) -> bool:
-    return domain.strip().lower().rstrip(".") not in FREE_MAILBOX_DOMAINS
+    domain = domain.strip().lower().rstrip(".")
+    return domain not in FREE_MAILBOX_DOMAINS and domain.split(".", 1)[0] not in FREE_MAILBOX_BRANDS
 
 # Large reporters that legitimately send from a different organizational
 # domain than the one in their report's contact address:
@@ -93,8 +103,12 @@ class SenderAuth:
 UNCHECKED = SenderAuth(origin=None, dmarc=None, domain=None)
 
 
+def _trusted_here(sender: SenderAuth, trusted: frozenset[str]) -> bool:
+    return sender.domain in trusted and can_be_trusted(sender.domain)
+
+
 def is_known_reporter(sender: SenderAuth, trusted: frozenset[str] = frozenset()) -> bool:
-    return sender.domain is not None and (sender.domain in KNOWN_REPORTERS or sender.domain in trusted)
+    return sender.domain is not None and (sender.domain in KNOWN_REPORTERS or _trusted_here(sender, trusted))
 
 
 def is_authentic_reporter(sender: SenderAuth) -> bool:
@@ -109,11 +123,14 @@ def decide(mode: ReportSenderCheck, sender: SenderAuth, trusted: frozenset[str] 
         return None
     if mode == ReportSenderCheck.off:
         return True
-    external = sender.origin == "external"
-    known = is_known_reporter(sender, trusted)
+    if sender.origin != "external" or sender.matches_reporter is False:
+        return False
+    passed = sender.dmarc in _PASSING
     if mode == ReportSenderCheck.strict:
-        return external and sender.dmarc in _PASSING and sender.matches_reporter is not False and known
-    return external and sender.dmarc != "fail" and sender.matches_reporter is not False and known
+        return passed and is_known_reporter(sender, trusted)
+    # A reporter the organization trusted needs a DMARC pass: without a
+    # DMARC record, anyone could send as it.
+    return (sender.domain in KNOWN_REPORTERS and sender.dmarc != "fail") or (passed and _trusted_here(sender, trusted))
 
 
 def left_out_reason(sender: SenderAuth, trusted: frozenset[str] = frozenset()) -> str:
@@ -140,19 +157,23 @@ def decide_sql(mode: ReportSenderCheck, model):
     else:
         external = model.sender_origin == "external"
         matches = model.sender_matches_reporter.is_not(False)
-        known = or_(
-            model.sender_domain.in_(sorted(KNOWN_REPORTERS)),
-            exists(
-                select(TrustedReporter.id).where(
-                    TrustedReporter.organization_id == model.organization_id,
-                    TrustedReporter.domain == model.sender_domain,
-                )
-            ),
+        passed = model.sender_dmarc.in_(sorted(_PASSING))
+        built_in = model.sender_domain.in_(sorted(KNOWN_REPORTERS))
+        # Only domains can_be_trusted allows get a TrustedReporter row (the
+        # routes check it, 0053 removed older ones).
+        trusted = exists(
+            select(TrustedReporter.id).where(
+                TrustedReporter.organization_id == model.organization_id,
+                TrustedReporter.domain == model.sender_domain,
+            )
         )
         if mode == ReportSenderCheck.strict:
-            counted = and_(external, model.sender_dmarc.in_(sorted(_PASSING)), matches, known)
+            counted = and_(external, passed, matches, or_(built_in, trusted))
         else:
-            counted = and_(external, model.sender_dmarc.is_distinct_from("fail"), matches, known)
+            counted = and_(
+                external, matches,
+                or_(and_(built_in, model.sender_dmarc.is_distinct_from("fail")), and_(passed, trusted)),
+            )
     return case((model.sender_origin.is_(None), null()), (counted, true()), else_=false())
 
 
@@ -213,9 +234,11 @@ def _same_server(header_id: str | None, confirmed: str) -> bool:
     return "." in parent and header_id.endswith("." + parent)
 
 
-def _strip_comments_and_quotes(value: str) -> str:
+def _strip_comments_and_quotes(value: str) -> str | None:
     """Removes RFC 5322 comments (nested) and quoted strings, which carry
-    sender-chosen text such as the envelope sender."""
+    sender-chosen text such as the envelope sender. Quotes inside a comment
+    are tracked too, so a ')' in a quoted address doesn't end it. None when
+    they don't balance."""
     out, depth, quoted, escaped = [], 0, False, False
     for ch in value:
         if escaped:
@@ -227,32 +250,45 @@ def _strip_comments_and_quotes(value: str) -> str:
         if quoted:
             quoted = ch != '"'
             continue
-        if ch == '"' and not depth:
+        if ch == '"':
             quoted = True
             continue
         if ch == "(":
             depth += 1
             continue
-        if ch == ")" and depth:
+        if ch == ")":
+            if not depth:
+                return None
             depth -= 1
             continue
         if not depth:
             out.append(ch)
-    return "".join(out)
+    return None if depth or quoted else "".join(out)
+
+
+AMBIGUOUS = ("ambiguous", None)
 
 
 def dmarc_result(header_value: str) -> tuple[str, str | None] | None:
     """The dmarc method's result and its header.from in one
-    Authentication-Results header (RFC 8601), or None when it has none."""
-    for part in _strip_comments_and_quotes(" ".join(str(header_value).split())).split(";"):
+    Authentication-Results header (RFC 8601), or None when it has none.
+    AMBIGUOUS when the header can't be read one way only: unbalanced
+    comments or quotes, or more than one dmarc result."""
+    stripped = _strip_comments_and_quotes(" ".join(str(header_value).split()))
+    if stripped is None:
+        return AMBIGUOUS
+    found = []
+    for part in stripped.split(";"):
         part = part.strip()
         match = _RESINFO_RE.match(part)
         if not match or match.group(1).lower() != "dmarc":
             continue
         props = {k.lower(): v for k, v in _PROPERTY_RE.findall(part[match.end():])}
         header_from = props.get("header.from")
-        return match.group(2).lower(), header_from.strip().lower().rstrip(".") if header_from else None
-    return None
+        found.append((match.group(2).lower(), header_from.strip().lower().rstrip(".") if header_from else None))
+    if len(found) > 1:
+        return AMBIGUOUS
+    return found[0] if found else None
 
 
 def _own_checks(results: list[str], confirmed: str) -> list[str]:
@@ -264,6 +300,10 @@ def _own_checks(results: list[str], confirmed: str) -> list[str]:
             break
         own.append(header)
     return own
+
+
+def from_domain(raw_headers: bytes) -> str | None:
+    return _from_domain(email.message_from_bytes(raw_headers))
 
 
 def _from_domain(msg) -> str | None:
@@ -297,7 +337,7 @@ def authenticate_report_sender(raw_mime: bytes, *, imap_authserv_id: str | None 
         origin = "external" if auth_as == "anonymous" else "internal"
 
     verdict = next((r for r in (dmarc_result(h) for h in trusted) if r), None)
-    dmarc, domain = verdict if verdict else ("missing", None)
+    dmarc, domain = verdict if verdict and verdict != AMBIGUOUS else ("missing", None)
     if domain is not None and domain != _from_domain(msg):
         dmarc, domain = "missing", None
     return SenderAuth(origin=origin, dmarc=dmarc, domain=domain)

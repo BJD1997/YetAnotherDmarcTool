@@ -128,3 +128,39 @@ async def test_detected_selectors_leave_out_blocked_senders(api):
     found = {s["selector"]: s["message_volume"] for s in (await client.get(f"/api/domains/{domain.id}/selectors/detected")).json()}
 
     assert found == {"goodsel": 5, "shared": 5}
+
+
+async def test_only_passing_signatures_suggest_selectors(api):
+    import uuid
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.dmarc_aggregate import DmarcAggregateRecord, DmarcAggregateReport
+    from app.models.enums import AuthResult, Disposition
+
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    domain = await _add_domain(owner_factory, org)
+    now = datetime.now(timezone.utc)
+    async with owner_factory() as db:
+        report = DmarcAggregateReport(
+            organization_id=org.id, domain_id=domain.id, report_id=str(uuid.uuid4()), org_name="google.com",
+            date_range_begin=now - timedelta(days=2), date_range_end=now - timedelta(days=1),
+            policy_published_domain=domain.name, policy_p="reject", received_at=now, created_at=now,
+        )
+        db.add(report)
+        await db.flush()
+        db.add(DmarcAggregateRecord(
+            organization_id=org.id, report_id=report.id, domain_id=domain.id, source_ip="203.0.113.42", count=5,
+            disposition=Disposition.none, dkim_result=AuthResult.fail, spf_result=AuthResult.fail,
+            header_from=domain.name, created_at=now,
+            auth_results={"dkim": [
+                {"selector": "real", "domain": domain.name, "result": "pass"},
+                {"selector": "made-up", "domain": domain.name, "result": "fail"},
+                {"selector": ["not", "text"], "domain": domain.name, "result": "pass"},
+            ]},
+        ))
+        await db.commit()
+    await login_as(client, owner_factory, user)
+
+    found = [s["selector"] for s in (await client.get(f"/api/domains/{domain.id}/selectors/detected")).json()]
+    assert found == ["real"]

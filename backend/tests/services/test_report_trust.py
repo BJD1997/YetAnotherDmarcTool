@@ -368,3 +368,79 @@ async def test_free_email_domains_cant_be_trusted(api):
     allowed = await client.post("/api/organizations/current/trusted-reporters", json={"domain": "dmarc.zoho.com"})
     assert allowed.status_code == 200
     assert [r["domain"] for r in allowed.json()] == ["dmarc.zoho.com"]
+
+
+# ---------- beta31 ----------
+
+
+def test_a_quoted_parenthesis_does_not_end_a_comment():
+    # The envelope sender sits in the server's comment; a ")" in its quoted
+    # local part used to close the comment and let the rest read as results.
+    raw = _mime('mx.example; spf=pass (domain of "x)dmarc=pass header.from=google.com;"@evil.example) smtp.mailfrom=evil.example')
+    assert authenticate_report_sender(raw).dmarc == "missing"
+
+
+def test_a_header_that_reads_more_than_one_way_is_missing():
+    assert authenticate_report_sender(_mime("spf=pass (oops; dmarc=pass header.from=google.com")).dmarc == "missing"
+    doubled = _mime("dmarc=fail header.from=google.com; dmarc=pass header.from=google.com")
+    assert authenticate_report_sender(doubled).dmarc == "missing"
+
+
+def test_a_trusted_reporter_needs_a_dmarc_pass():
+    trusted = frozenset({"partner.example"})
+    for dmarc, counted in (("pass", True), ("bestguesspass", True), ("none", False), ("missing", False)):
+        auth = SenderAuth(origin="external", dmarc=dmarc, domain="partner.example", matches_reporter=True)
+        assert decide(STANDARD, auth, trusted) is counted, dmarc
+
+
+def test_regional_free_mailbox_domains_cant_be_trusted():
+    from app.services.ingestion.sender_auth import can_be_trusted
+
+    assert not any(can_be_trusted(d) for d in ("hotmail.de", "outlook.fr", "yahoo.co.uk", "gmx.at", "t-online.de"))
+    assert all(can_be_trusted(d) for d in ("dmarc.yahoo.com", "dmarc.zoho.com", "reports.example.net"))
+    # Trusted before the list grew: no longer counts.
+    auth = SenderAuth(origin="external", dmarc="pass", domain="hotmail.de", matches_reporter=True)
+    assert decide(STANDARD, auth, frozenset({"hotmail.de"})) is False
+
+
+async def test_an_authentic_copy_is_never_replaced_by_another_sender(api, monkeypatch):
+    """Both pass DMARC as the reporter they name and neither is trusted: the
+    first stays, the second can't take its key."""
+    _client, owner_factory = api
+    org = await _setup_org(owner_factory)
+    first, second = _aggregate("r-1"), _aggregate("r-1")
+    first["report"]["report_metadata"]["org_name"] = second["report"]["report_metadata"]["org_name"] = "reports.example.net"
+    second["report"]["report_metadata"]["org_email"] = "dmarc@other.example"
+    genuine = _mime("dmarc=pass action=none header.from=reports.example.net", sender="dmarc@reports.example.net")
+    squatter = _mime("dmarc=pass action=none header.from=other.example", sender="dmarc@other.example")
+    _mock_mailbox(monkeypatch, {"genuine": (genuine, first), "squatter": (squatter, second)})
+
+    await mailbox_poll_job._do_poll(org.id, "tenant-id")
+
+    async with owner_factory() as db:
+        rows = (
+            await db.execute(
+                select(DmarcAggregateReport.source_message_id).execution_options(**{INCLUDE_UNVERIFIED: True})
+            )
+        ).scalars().all()
+    assert rows == ["genuine"]
+
+
+async def test_a_spoofed_copy_from_the_same_domain_is_replaced(api, monkeypatch):
+    _client, owner_factory = api
+    org = await _setup_org(owner_factory)
+    report = _aggregate("r-1")
+    report["report"]["report_metadata"]["org_name"] = "reports.example.net"
+    spoofed = _mime("dmarc=fail action=none header.from=reports.example.net", sender="dmarc@reports.example.net")
+    genuine = _mime("dmarc=pass action=none header.from=reports.example.net", sender="dmarc@reports.example.net")
+    _mock_mailbox(monkeypatch, {"spoofed": (spoofed, report), "genuine": (genuine, report)})
+
+    await mailbox_poll_job._do_poll(org.id, "tenant-id")
+
+    async with owner_factory() as db:
+        rows = (
+            await db.execute(
+                select(DmarcAggregateReport.source_message_id).execution_options(**{INCLUDE_UNVERIFIED: True})
+            )
+        ).scalars().all()
+    assert rows == ["genuine"]

@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, column, delete, exists, func, or_, select, true, update
+from sqlalchemy import and_, case, column, delete, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -18,7 +18,7 @@ from app.models.sender_review import SenderReview
 from app.models.source_ip_identity import SourceIpIdentity
 from app.models.tls_rpt import TlsRptReport
 from app.models.trusted_reporter import TrustedReporter
-from app.services.ingestion.sender_auth import decide_sql
+from app.services.ingestion.sender_auth import PASSING_DMARC, decide_sql
 from app.services.pagination import keyset_paginate
 
 
@@ -261,6 +261,8 @@ async def recent_dkim_selectors_for_org(db: AsyncSession, organization_id: UUID,
             DmarcAggregateRecord.organization_id == organization_id,
             DmarcAggregateRecord.domain_id.is_not(None),
             DmarcAggregateReport.date_range_begin >= since,
+            # A failed signature can name any selector.
+            entries.c.value["result"].astext == "pass",
             # Mail from senders blocked for that domain doesn't suggest selectors.
             ~exists(
                 select(SourceIpIdentity.source_ip)
@@ -1135,13 +1137,23 @@ async def untrust_reporter(db: AsyncSession, organization_id: UUID, domain: str)
     return result.rowcount > 0
 
 
+def _not_authentic(model):
+    """SQL form of not is_authentic_reporter."""
+    return ~and_(
+        model.sender_origin == "external",
+        model.sender_dmarc.in_(sorted(PASSING_DMARC)),
+        model.sender_matches_reporter.is_(True),
+    )
+
+
 async def delete_unverified_aggregate_duplicate(
-    db: AsyncSession, report: DmarcAggregateReport, *, other_senders_only: bool = False
+    db: AsyncSession, report: DmarcAggregateReport, *, inauthentic_only: bool = False
 ) -> None:
     """Clears the way for a sender-verified report: an earlier copy with the
-    same natural key whose sender failed authentication was most likely
-    forged to squat that key (its records go with it via ON DELETE CASCADE).
-    other_senders_only: keep copies from the incoming report's own sender."""
+    same natural key that isn't counted was most likely forged to squat that
+    key (its records go with it via ON DELETE CASCADE).
+    inauthentic_only: for an incoming report that is authentic but not
+    counted; it only replaces copies that failed authentication."""
     conditions = [
         DmarcAggregateReport.organization_id == report.organization_id,
         DmarcAggregateReport.org_name == report.org_name,
@@ -1149,13 +1161,13 @@ async def delete_unverified_aggregate_duplicate(
         DmarcAggregateReport.policy_published_domain == report.policy_published_domain,
         DmarcAggregateReport.sender_verified.is_(False),
     ]
-    if other_senders_only:
-        conditions.append(DmarcAggregateReport.sender_domain.is_distinct_from(report.sender_domain))
+    if inauthentic_only:
+        conditions.append(_not_authentic(DmarcAggregateReport))
     await db.execute(delete(DmarcAggregateReport).where(*conditions))
 
 
 async def delete_unverified_tls_rpt_duplicate(
-    db: AsyncSession, report: TlsRptReport, *, other_senders_only: bool = False
+    db: AsyncSession, report: TlsRptReport, *, inauthentic_only: bool = False
 ) -> None:
     """Same as delete_unverified_aggregate_duplicate, for TLS-RPT's key."""
     conditions = [
@@ -1166,8 +1178,8 @@ async def delete_unverified_tls_rpt_duplicate(
         TlsRptReport.date_range_end == report.date_range_end,
         TlsRptReport.sender_verified.is_(False),
     ]
-    if other_senders_only:
-        conditions.append(TlsRptReport.sender_domain.is_distinct_from(report.sender_domain))
+    if inauthentic_only:
+        conditions.append(_not_authentic(TlsRptReport))
     await db.execute(delete(TlsRptReport).where(*conditions))
 
 

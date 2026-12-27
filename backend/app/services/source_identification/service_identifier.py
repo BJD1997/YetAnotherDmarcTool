@@ -18,7 +18,7 @@ from app.models.enums import SourceMatchMethod
 from app.repositories.source_identification import get_cached_identities, upsert_resolved_identities
 from app.services.dns_checks.resolver import DnsLookupError, resolve_address, resolve_ptr
 from app.services.source_identification.patterns import match_known_service
-from app.services.source_identification.registrable_domain import registrable_domain
+from app.services.source_identification.registrable_domain import is_rented_host, registrable_domain
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +81,14 @@ async def _forward_confirm(ip: str, ptr_hostname: str) -> bool | None:
     return False
 
 
-async def _resolve_one(ip: str, semaphore: asyncio.Semaphore) -> tuple[str, SourceIdentity]:
+async def _resolve_one(ip: str, semaphore: asyncio.Semaphore) -> tuple[str, SourceIdentity | None]:
+    """None: the reverse lookup failed (timeout, SERVFAIL), so nothing new
+    is known about the IP."""
     async with semaphore:
         try:
             ptr_hostname = await asyncio.wait_for(resolve_ptr(ip), timeout=PER_LOOKUP_TIMEOUT)
         except (DnsLookupError, asyncio.TimeoutError):
-            ptr_hostname = None
+            return ip, None
         if ptr_hostname is not None and len(ptr_hostname) > MAX_PTR_LENGTH:
             ptr_hostname = None
 
@@ -111,7 +113,7 @@ async def _resolve_one(ip: str, semaphore: asyncio.Semaphore) -> tuple[str, Sour
                 ptr_hostname=ptr_hostname,
                 fcrdns_valid=fcrdns_valid,
             )
-        label = registrable_domain(ptr_hostname)
+        label = ptr_hostname.rstrip(".").lower() if is_rented_host(ptr_hostname) else registrable_domain(ptr_hostname)
         if len(label) > MAX_LABEL_LENGTH:
             label = ip
         return ip, SourceIdentity(
@@ -186,16 +188,16 @@ async def identify_many(
 
     resolved_now: dict[str, SourceIdentity] = {}
     for ip, task in zip(misses, tasks):
-        if task not in done:
+        if task not in done or task.exception() is not None:
             continue
-        if task.exception() is not None:
-            identity = SourceIdentity(service_label=ip, match_method=SourceMatchMethod.ip_fallback)
-        else:
-            _ip, identity = task.result()
+        _ip, identity = task.result()
+        if identity is None:
+            continue
         resolved_now[ip] = identity
         results[ip] = identity
 
-    # Out of time: keep what was known, and try again after RETRY_AFTER.
+    # Out of time or the lookup failed: keep what was known, and try again
+    # after RETRY_AFTER.
     retry_at = datetime.now(timezone.utc) - CACHE_FRESHNESS + RETRY_AFTER
     unfinished: dict[str, SourceIdentity] = {}
     for ip in misses:

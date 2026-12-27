@@ -111,3 +111,16 @@ async def test_an_unexpected_dns_error_falls_back_and_is_cached(monkeypatch):
     result = await si.identify_many(None, ["203.0.113.5"])
     assert result["203.0.113.5"].match_method == SourceMatchMethod.ip_fallback
     assert [r["source_ip"] for r in stored] == ["203.0.113.5"]
+
+
+async def test_a_rented_cloud_server_is_named_by_its_full_host_name(monkeypatch):
+    host = "ec2-203-0-113-5.eu-west-1.compute.amazonaws.com"
+    monkeypatch.setattr(si, "resolve_ptr", _aret(host))
+    monkeypatch.setattr(si, "resolve_address", _aret(["203.0.113.5"]))
+    _ip, identity = await si._resolve_one("203.0.113.5", asyncio.Semaphore(1))
+    assert identity.service_label == host
+
+
+async def test_a_failed_reverse_lookup_tells_nothing(monkeypatch):
+    monkeypatch.setattr(si, "resolve_ptr", _araise(DnsLookupError("SERVFAIL")))
+    assert await si._resolve_one("203.0.113.5", asyncio.Semaphore(1)) == ("203.0.113.5", None)

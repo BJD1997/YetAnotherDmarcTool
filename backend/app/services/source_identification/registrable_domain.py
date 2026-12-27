@@ -26,6 +26,22 @@ _TWO_LABEL_SUFFIXES = {
 }
 
 
+# Names a cloud or VPS provider gives its customers' servers: the domain
+# says who rents out the server, not who uses it, so the label is the full
+# host name. (Their own mail services match patterns.py first.)
+HOSTING_SUFFIXES = (
+    "compute.amazonaws.com", "compute-1.amazonaws.com", "googleusercontent.com", "cloudapp.azure.com",
+    "cloudapp.net", "linodeusercontent.com", "members.linode.com", "vultrusercontent.com",
+    "clients.your-server.de", "contaboserver.net", "vps.ovh.net", "vps.ovh.ca", "hostwindsdns.com",
+    "scalewaycloud.com", "upcloud.host", "oraclecloud.com",
+)
+
+
+def is_rented_host(hostname: str) -> bool:
+    name = hostname.rstrip(".").lower()
+    return any(name.endswith("." + suffix) for suffix in HOSTING_SUFFIXES)
+
+
 def registrable_domain(hostname: str) -> str:
     labels = hostname.rstrip(".").lower().split(".")
     if len(labels) <= 2:

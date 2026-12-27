@@ -311,7 +311,7 @@ export default function MailboxConnectionSection({ canManage }: { canManage: boo
                   )}
                 </>
               ) : (
-                "It's detected from the first report that arrives; check back after the next sync."
+                "It's detected once reports from two senders show the same ID; check back after the next sync, or type it under Change mailbox."
               )}
             </div>
           )}

@@ -452,3 +452,35 @@ def test_one_command_can_only_bring_so_much():
     probe._command("NOOP")
     assert probe.untagged_responses == {}
     probe.readline()
+
+
+class _HeaderServer:
+    """uid() answers for newest_authserv_id: a list of (authserv-id, sender)."""
+
+    capabilities = ()
+
+    def __init__(self, messages):
+        self.messages = messages
+
+    def uid(self, command, *args):
+        if command == "SEARCH":
+            return "OK", [b" ".join(str(i).encode() for i in range(1, len(self.messages) + 1))]
+        authserv, sender = self.messages[int(args[0]) - 1]
+        headers = f"Authentication-Results: {authserv}; dmarc=pass\r\nFrom: {sender}\r\n\r\n".encode()
+        return "OK", [(b"1 (BODY[HEADER.FIELDS (AUTHENTICATION-RESULTS FROM)] {n}", headers), b")"]
+
+
+@pytest.mark.parametrize(
+    ("messages", "detected"),
+    [
+        ([(OWN, "a@google.com"), (OWN, "b@microsoft.com")], OWN),
+        # One message, or one sender: the sender may have written it.
+        ([(OWN, "a@google.com")], None),
+        ([(OWN, "a@evil.example"), (OWN, "b@evil.example")], None),
+        # Different IDs on top: no single server.
+        ([(OWN, "a@google.com"), ("mx.evil.example", "b@microsoft.com")], None),
+    ],
+)
+def test_the_server_id_needs_the_same_header_from_two_senders(messages, detected):
+    mailbox = imap_client.ImapMailbox(_HeaderServer(messages), None)
+    assert mailbox.newest_authserv_id() == detected

@@ -102,3 +102,23 @@ async def test_the_cache_is_written_without_the_callers_transaction(api, monkeyp
     async with owner_factory() as db:
         cached = await get_cached_identities(db, [IP])
     assert cached[IP].service_label == "example.org"
+
+
+async def test_a_failed_reverse_lookup_keeps_the_old_label(api, monkeypatch):
+    _client, owner_factory = api
+    await _clear(owner_factory, IP)
+    old = datetime.now(timezone.utc) - si.CACHE_FRESHNESS - timedelta(days=1)
+    async with owner_factory() as db:
+        await upsert_resolved_identities(db, [{
+            "source_ip": IP, "ptr_hostname": "mx.example.net", "service_label": "example.net",
+            "match_method": SourceMatchMethod.ptr_domain.value, "fcrdns_valid": True, "resolved_at": old,
+        }])
+        await db.commit()
+    calls = _counting_resolver(monkeypatch, None)
+
+    async with owner_factory() as db:
+        result = await si.identify_many(db, [IP])
+    assert result[IP].service_label == "example.net"
+    async with owner_factory() as db:
+        await si.identify_many(db, [IP])
+    assert calls == [IP]  # tried again only after RETRY_AFTER

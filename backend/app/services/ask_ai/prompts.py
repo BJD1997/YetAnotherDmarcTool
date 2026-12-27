@@ -284,7 +284,13 @@ async def _sender(db: AsyncSession, domain: Domain, subject: str | None, period:
         "Sending IPs:",
     ]
     for ip in ips:
-        ptr = _name(ip["ptr_hostname"]) if ip["ptr_hostname"] else "no reverse DNS"
+        if not ip["ptr_hostname"]:
+            ptr = "no reverse DNS"
+        elif ip.get("fcrdns_valid") is True:
+            ptr = _name(ip["ptr_hostname"])
+        else:
+            # Set by whoever owns the IP; without a forward match it proves nothing.
+            ptr = f"unconfirmed reverse DNS {_name(ip['ptr_hostname'])}"
         lines.append(f'- {ip["source_ip"]} ({ptr}): {_messages(ip["volume"])}')
     if len(sender["source_ips"]) > MAX_IPS:
         lines.append(f'- and {len(sender["source_ips"]) - MAX_IPS} more')
