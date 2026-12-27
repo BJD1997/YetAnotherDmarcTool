@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.enums import ConsentStatus, JobType, MailboxKind
+from app.models.enums import ConsentStatus, JobType, MailboxKind, OrganizationStatus
 from app.models.hosted_reports_poll_state import HostedReportsPollState
 from app.models.job_run import JobRun
 from app.models.mailbox_connection import MailboxConnection
@@ -30,10 +30,15 @@ async def list_orgs_with_granted_mailbox_connections(db: AsyncSession) -> Sequen
     connection — the worker's own job-registration list, cross-org by
     design (see app/workers/scheduler.py's _enqueue_mailbox_polls). An IMAP
     mailbox needs no tenant; a Microsoft 365 one uses its own (not the
-    organization's sign-in, which may have moved elsewhere)."""
+    organization's sign-in, which may have moved elsewhere). Suspended
+    organizations are left out."""
+    from app.models.organization import Organization
+
     result = await db.execute(
         select(MailboxConnection.organization_id, MailboxConnection.ms_tenant_id)
+        .join(Organization, Organization.id == MailboxConnection.organization_id)
         .where(
+            Organization.status == OrganizationStatus.active,
             MailboxConnection.consent_status == ConsentStatus.granted,
             or_(
                 MailboxConnection.kind.in_([MailboxKind.imap, MailboxKind.google]),

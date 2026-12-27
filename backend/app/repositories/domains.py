@@ -7,7 +7,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
-from app.models.enums import DomainVerificationStatus
+from app.models.enums import DomainVerificationStatus, OrganizationStatus
+from app.models.organization import Organization
 
 
 async def get_owned_domain(db: AsyncSession, domain_id: UUID, organization_id: UUID) -> Domain:
@@ -87,7 +88,12 @@ def take_turns(items, key) -> list:
 
 
 async def list_pending_domains(db: AsyncSession, changed_since: datetime | None = None) -> Sequence[Domain]:
-    query = select(Domain).where(Domain.verification_status == DomainVerificationStatus.pending)
+    """Pending domains in active organizations."""
+    query = (
+        select(Domain)
+        .join(Organization, Organization.id == Domain.organization_id)
+        .where(Domain.verification_status == DomainVerificationStatus.pending, Organization.status == OrganizationStatus.active)
+    )
     if changed_since is not None:
         query = query.where(Domain.updated_at >= changed_since)
     result = await db.execute(query.order_by(Domain.created_at))
