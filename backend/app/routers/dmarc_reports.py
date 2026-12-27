@@ -41,6 +41,7 @@ from app.services.rating.domain_rating import (
     rating_window_days,
 )
 from app.services.rating.policy_recommendation import build_policy_recommendation
+from app.services.outbound import live_dns_limiter, outside_transaction
 from app.services.report_destination import report_destination
 from app.services.source_identification.service_identifier import identify_many
 
@@ -712,26 +713,27 @@ async def dmarc_policy_builder(
 
     lookup_error = False
     current: DmarcRecordInfo | None
-    try:
-        current = await fetch_current_dmarc_record(domain.name)
-    except DnsLookupError:
-        current = None
-        lookup_error = True
-
-    # No record of its own: receivers use the first record up the tree,
-    # which may live outside this organization (see fetch_inherited_policy).
-    inherited: InheritedPolicy | None = None
-    if current is None and not lookup_error:
+    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
         try:
-            inherited = await fetch_inherited_policy(domain.name)
+            current = await fetch_current_dmarc_record(domain.name)
         except DnsLookupError:
-            inherited = None
+            current = None
+            lookup_error = True
 
-    if destination is not None:
-        rua_result = await check_rua_destination(domain.name, destination)
-        rua_destination = {"status": rua_result.status, "current_targets": rua_result.current_targets}
-    else:
-        rua_destination = {"status": "no_mailbox", "current_targets": []}
+        # No record of its own: receivers use the first record up the tree,
+        # which may live outside this organization (see fetch_inherited_policy).
+        inherited: InheritedPolicy | None = None
+        if current is None and not lookup_error:
+            try:
+                inherited = await fetch_inherited_policy(domain.name)
+            except DnsLookupError:
+                inherited = None
+
+        if destination is not None:
+            rua_result = await check_rua_destination(domain.name, destination)
+            rua_destination = {"status": rua_result.status, "current_targets": rua_result.current_targets}
+        else:
+            rua_destination = {"status": "no_mailbox", "current_targets": []}
 
     rating, total, _failed = await compute_domain_rating(db, domain)
     since = datetime.now(timezone.utc) - timedelta(days=await rating_window_days(db, domain.organization_id))

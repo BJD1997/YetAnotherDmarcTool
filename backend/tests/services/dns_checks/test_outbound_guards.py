@@ -135,3 +135,42 @@ async def test_only_the_first_mx_hosts_are_probed(monkeypatch):
 
     assert len(findings) == starttls.MAX_MX_HOSTS
     assert probed[0] == "mx0.example.com" and len(set(probed)) == len(probed)
+
+
+async def test_resolve_mx_keeps_each_host_once_and_only_the_first_few(monkeypatch):
+    from app.services.dns_checks import resolver
+
+    class _Rdata:
+        def __init__(self, preference, exchange):
+            self.preference, self.exchange = preference, exchange
+
+    class _Resolver:
+        async def resolve(self, name, rdtype):
+            return [_Rdata(i, f"mx{i}.example.com.") for i in range(30)] + [_Rdata(50, "MX0.example.com.")]
+
+    monkeypatch.setattr(resolver, "_get_resolver", lambda: _Resolver())
+    hosts = [h for _p, h in await resolver.resolve_mx("example.com")]
+    assert hosts == [f"mx{i}.example.com" for i in range(resolver.MAX_MX_HOSTS)]
+
+
+async def test_dmarc_checks_each_report_domain_once_and_only_a_few(monkeypatch):
+    from app.services.dns_checks import dmarc
+
+    looked_up = []
+
+    async def _txt(name):
+        looked_up.append(name)
+        return ["v=DMARC1"]
+
+    monkeypatch.setattr(dmarc, "resolve_txt_strict", _txt)
+    targets = [f"a@r{i}.example.net" for i in range(20)] + ["b@r0.example.net"]
+    await dmarc._check_external_destinations("example.com", targets, "rua")
+    assert len(looked_up) == dmarc.MAX_EXTERNAL_CHECKS
+    assert len(set(looked_up)) == len(looked_up)
+
+
+def test_mta_sts_policy_keeps_only_the_first_patterns():
+    from app.services.dns_checks import mta_sts
+
+    body = "version: STSv1\nmode: enforce\n" + "".join(f"mx: mx{i}.example.com\n" for i in range(500))
+    assert len(mta_sts._parse_policy(body)["mx"]) == mta_sts.MAX_MX_PATTERNS

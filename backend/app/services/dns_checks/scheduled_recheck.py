@@ -7,6 +7,7 @@ happens here so a batch of these can share one commit; nothing here calls
 commit itself)."""
 
 import asyncio
+import dataclasses
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,7 @@ from app.repositories.selectors import list_selectors_for_domain
 from app.services.dns_checks import starttls_tls_rpt
 from app.services.dns_checks.domain_verification import recheck_ownership
 from app.services.dns_checks.registry import run_all
+from app.services.dns_checks.tls_rpt_check import check_tls_rpt_rua_destination
 from app.services.jobs.advisory_lock import try_advisory_lock
 from app.services.report_destination import report_destination
 
@@ -60,25 +62,50 @@ def _clean(value):
     return value
 
 
-async def run_and_persist_checks(db: AsyncSession, domain: Domain, org: Organization) -> list[DnsCheckResult]:
-    selectors = await list_selectors_for_domain(db, domain.id)
-    selector_id_by_name = {s.selector: s.id for s in selectors}
+@dataclasses.dataclass
+class CheckInputs:
+    selector_id_by_name: dict
+    destination: object
+    tls_rpt_rua_status: str | None = None
 
+
+async def check_inputs(db: AsyncSession, domain: Domain) -> CheckInputs:
+    selectors = await list_selectors_for_domain(db, domain.id)
     # One rule for every place that needs it: see app/services/report_destination.py.
     connection = await get_org_mailbox_connection(db, domain.organization_id)
-    destination = report_destination(domain, connection)
+    return CheckInputs({s.selector: s.id for s in selectors}, report_destination(domain, connection))
 
-    findings_by_type = await run_all(
+
+async def run_checks(domain: Domain, org: Organization, inputs: CheckInputs) -> dict:
+    """The DNS/SMTP/HTTPS part: no database."""
+    if settings.effective_starttls_mode == "tls_rpt" and inputs.destination is not None:
+        inputs.tls_rpt_rua_status = (
+            await check_tls_rpt_rua_destination(domain.name, inputs.destination)
+        ).status
+    return await run_all(
         domain.name,
-        [s.selector for s in selectors],
+        list(inputs.selector_id_by_name),
         domain.mail_profile,
         org.spf_all_qualifier_mode,
-        destination,
+        inputs.destination,
     )
+
+
+async def run_and_persist_checks(db: AsyncSession, domain: Domain, org: Organization) -> list[DnsCheckResult]:
+    inputs = await check_inputs(db, domain)
+    return await persist_checks(db, domain, inputs, await run_checks(domain, org, inputs))
+
+
+async def persist_checks(
+    db: AsyncSession, domain: Domain, inputs: CheckInputs, findings_by_type: dict
+) -> list[DnsCheckResult]:
+    selector_id_by_name = inputs.selector_id_by_name
     # TLS-RPT mode needs the domain's reports, so it runs here rather than
     # in run_all (which has no DB session).
     if settings.effective_starttls_mode == "tls_rpt":
-        findings_by_type[CheckType.starttls] = await starttls_tls_rpt.check(db, domain.id, domain.name, destination)
+        findings_by_type[CheckType.starttls] = await starttls_tls_rpt.check(
+            db, domain.id, domain.name, inputs.destination, rua_status=inputs.tls_rpt_rua_status
+        )
 
     now = datetime.now(timezone.utc)
     rows = [

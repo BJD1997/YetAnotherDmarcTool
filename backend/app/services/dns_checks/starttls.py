@@ -20,7 +20,7 @@ import asyncio
 import ssl
 
 from app.services.dns_checks.base import Finding, is_null_mx
-from app.services.dns_checks.resolver import DnsLookupError, resolve_mx
+from app.services.dns_checks.resolver import MAX_MX_HOSTS, DnsLookupError, resolve_mx
 from app.services.dns_checks.ssrf_guard import BlockedAddressError, resolve_public_address
 
 SMTP_PORT = 25
@@ -29,7 +29,6 @@ CONNECT_TIMEOUT = 10.0
 PROBE_TOTAL_TIMEOUT = 45
 MAX_REPLY_LINES = 100
 MAX_REPLY_BYTES = 64 * 1024
-MAX_MX_HOSTS = 10
 MAX_PARALLEL_PROBES = 3
 _CRLF = b"\r\n"
 

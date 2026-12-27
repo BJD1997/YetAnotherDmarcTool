@@ -494,6 +494,7 @@ async def _recheck_in_tls_rpt_mode(api, monkeypatch, reports: list[dict]) -> lis
     monkeypatch.setattr(settings, "starttls_check_mode", "tls_rpt")
     monkeypatch.setattr(scheduled_recheck, "run_all", _no_dns)
     monkeypatch.setattr(starttls_tls_rpt, "check_tls_rpt_rua_destination", _rua_correct)
+    monkeypatch.setattr(scheduled_recheck, "check_tls_rpt_rua_destination", _rua_correct)
 
     client, owner_factory = api
     org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)

@@ -26,6 +26,24 @@ from app.services.dns_checks.resolver import DnsLookupError, resolve_txt_strict
 from app.services.report_destination import ReportDestination
 
 
+# Receivers send to a couple of addresses at most; more only cost lookups.
+MAX_EXTERNAL_CHECKS = 5
+
+
+async def _check_external_destinations(record_domain: str, targets: list[str], tag_name: str) -> list[Finding]:
+    """One lookup per target domain, for the first MAX_EXTERNAL_CHECKS domains."""
+    by_domain: dict[str, str] = {}
+    for target in targets:
+        if "@" in target:
+            by_domain.setdefault(target.rsplit("@", 1)[1].rstrip(".").lower(), target)
+    findings = []
+    for target in list(by_domain.values())[:MAX_EXTERNAL_CHECKS]:
+        finding = await _check_external_destination(record_domain, target, tag_name)
+        if finding:
+            findings.append(finding)
+    return findings
+
+
 async def _check_external_destination(record_domain: str, report_email: str, tag_name: str) -> Finding | None:
     if "@" not in report_email:
         return None
@@ -185,10 +203,7 @@ async def check(domain: str, destination: ReportDestination | None = None) -> li
         )
     else:
         findings.append(Finding(status="pass", summary=f"Aggregate reports (rua) configured: {', '.join(rua_targets)}"))
-        for target in rua_targets:
-            ext_finding = await _check_external_destination(domain, target, "rua")
-            if ext_finding:
-                findings.append(ext_finding)
+        findings += await _check_external_destinations(domain, rua_targets, "rua")
         # Presence + external authorization don't prove reports actually
         # reach THIS org's own mailbox — same gap tls_rpt_check.py's check()
         # flags directly rather than leaving it to the policy builder alone
@@ -203,10 +218,7 @@ async def check(domain: str, destination: ReportDestination | None = None) -> li
             )
 
     ruf_targets = parse_mailto_targets(tags.get("ruf", ""))
-    for target in ruf_targets:
-        ext_finding = await _check_external_destination(domain, target, "ruf")
-        if ext_finding:
-            findings.append(ext_finding)
+    findings += await _check_external_destinations(domain, ruf_targets, "ruf")
     # ruf= is optional (unlike rua=, its absence isn't flagged at all) —
     # only worth comparing against the org's mailbox when it's actually
     # configured to begin with.

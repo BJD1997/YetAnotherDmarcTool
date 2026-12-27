@@ -1,3 +1,5 @@
+import ipaddress
+
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +25,22 @@ async def get_cached_identities(db: AsyncSession, ips: list[str]) -> dict[str, S
         .scalars()
         .all()
     )
-    return {str(row.source_ip): row for row in rows}
+    # Keyed by the caller's own spelling: str() of an IPv4-mapped IPv6
+    # address differs between Python versions.
+    by_address = {_address(ip): ip for ip in ips}
+    found = {}
+    for row in rows:
+        ip = by_address.get(_address(str(row.source_ip)))
+        if ip is not None:
+            found[ip] = row
+    return found
+
+
+def _address(ip: str):
+    try:
+        return ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
 
 
 async def upsert_resolved_identities(db: AsyncSession, rows: list[dict]) -> None:

@@ -66,10 +66,18 @@ def evaluate(rua_status: str, success: int, failure: int, failure_details: list[
     ]
 
 
-async def check(db: AsyncSession, domain_id: uuid.UUID, domain_name: str, destination: ReportDestination | None) -> list[Finding]:
+async def check(
+    db: AsyncSession,
+    domain_id: uuid.UUID,
+    domain_name: str,
+    destination: ReportDestination | None,
+    rua_status: str | None = None,
+) -> list[Finding]:
+    """rua_status: already looked up by the caller (see scheduled_recheck.run_checks)."""
     if destination is None:
         return []
-    rua_status = (await check_tls_rpt_rua_destination(domain_name, destination)).status
+    if rua_status is None:
+        rua_status = (await check_tls_rpt_rua_destination(domain_name, destination)).status
     if rua_status != "correct":
         return []
     since = datetime.now(timezone.utc) - timedelta(days=WINDOW_DAYS)

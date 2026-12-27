@@ -70,6 +70,10 @@ async def fetch_policy_file(domain: str) -> PolicyFetchResult:
     return PolicyFetchResult(body=body.decode("utf-8", errors="replace"), error=None)
 
 
+# Real policies list a few; the rest are ignored.
+MAX_MX_PATTERNS = 100
+
+
 def _parse_policy(body: str) -> dict[str, str | list[str]]:
     fields: dict[str, str | list[str]] = {}
     mx_patterns: list[str] = []
@@ -81,7 +85,8 @@ def _parse_policy(body: str) -> dict[str, str | list[str]]:
         key = key.strip().lower()
         value = value.strip()
         if key == "mx":
-            mx_patterns.append(value)
+            if len(mx_patterns) < MAX_MX_PATTERNS:
+                mx_patterns.append(value)
         else:
             fields[key] = value
     if mx_patterns:

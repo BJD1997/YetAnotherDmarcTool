@@ -85,7 +85,9 @@ async def _build(owner_factory, org, domain, kind, subject, issue=None):
     async with owner_factory() as db:
         await set_org_context(db, org.id)
         domain = await db.get(Domain, domain.id)
-        text = await prompts.build_prompt(db, domain, kind, subject, issue)
+        text = await prompts.build_prompt(
+            db, domain, kind, subject, issue, live=await prompts.fetch_live_dns(domain.name)
+        )
         await db.rollback()
     return text
 
@@ -165,7 +167,7 @@ async def test_mail_setup_lists_every_include_named_where_known(monkeypatch):
 
     monkeypatch.setattr(prompts, "current_record", _record)
     monkeypatch.setattr(prompts, "mx_hosts", _icloud_mx)
-    assert await prompts._mail_setup("example.com") == (
+    assert prompts._mail_setup(await prompts.fetch_live_dns("example.com")) == (
         "Mail setup: receives mail via iCloud Mail; SPF includes spf.protection.outlook.com (Microsoft 365), "
         "icloud.com (iCloud Mail), mail.example.net."
     )
@@ -178,8 +180,8 @@ async def test_a_failed_lookup_is_not_reported_as_no_record(monkeypatch):
         raise DnsLookupError("timeout")
 
     monkeypatch.setattr(prompts, "current_record", _failing)
-    assert await prompts._record_line("SPF", "spf", "example.com") == "Current SPF record: couldn't be looked up just now"
-    assert await prompts._mail_setup("example.com") == "Mail setup: receives mail via Microsoft 365."
+    assert prompts._record_line("SPF", "spf", await prompts.fetch_live_dns("example.com")) == "Current SPF record: couldn't be looked up just now"
+    assert prompts._mail_setup(await prompts.fetch_live_dns("example.com")) == "Mail setup: receives mail via Microsoft 365."
 
 
 async def test_unknown_kind_and_sender_are_refused(api):
@@ -230,7 +232,7 @@ async def test_mail_setup_follows_spf_redirect(monkeypatch):
 
     monkeypatch.setattr(prompts, "current_record", _record)
     monkeypatch.setattr(prompts, "mx_hosts", _no_mx)
-    assert await prompts._mail_setup("example.com") == "Mail setup: SPF includes _spf.google.com (Google Workspace)."
+    assert prompts._mail_setup(await prompts.fetch_live_dns("example.com")) == "Mail setup: SPF includes _spf.google.com (Google Workspace)."
 
 
 def test_microsofts_newer_mx_names_are_recognized():

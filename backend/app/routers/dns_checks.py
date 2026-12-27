@@ -1,4 +1,3 @@
-import asyncio
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -22,7 +21,8 @@ from app.repositories.dns_checks import (
 from app.repositories import dmarc_reports as dmarc_reports_repo
 from app.repositories.domains import get_owned_domain
 from app.repositories.mailbox_connections import get_org_mailbox_connection
-from app.services.auth.rate_limit import enforce, spf_evaluate_limiter
+from app.services.auth.rate_limit import spf_evaluate_limiter
+from app.services.outbound import live_dns_limiter, outside_transaction, recheck_limiter
 from app.services.dmarc_analytics import service_breakdown
 from app.services.dns_checks import spf
 from app.services.dns_checks.base import is_null_mx
@@ -30,7 +30,7 @@ from app.services.dns_checks.dmarc_record import check_rua_destination
 from app.services.dns_checks.inbound_view import build_inbound_hosts
 from app.services.dns_checks.mta_sts import _TXT_RE, _mx_covered, _parse_policy, fetch_policy_file
 from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve_txt_strict
-from app.services.dns_checks.scheduled_recheck import run_and_persist_checks
+from app.services.dns_checks.scheduled_recheck import check_inputs, persist_checks, run_checks
 from app.services.dns_checks.spf_providers import SPF_PROVIDERS, provider_for_sender
 from app.services.dns_checks.tls_rpt_check import check_tls_rpt_rua_destination, fetch_current_tls_rpt_record
 from app.services.rating.domain_rating import rating_window_days
@@ -333,12 +333,17 @@ async def dmarc_rua_check(
     if destination is None:
         return {"status": "no_mailbox", "current_targets": [], "org_mailbox_address": None}
 
-    result = await check_rua_destination(domain.name, destination)
+    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
+        result = await check_rua_destination(domain.name, destination)
     return {
         "status": result.status,
         "current_targets": result.current_targets,
         "org_mailbox_address": destination.address,
     }
+
+
+# Same limit as one domain in the daily sweep.
+RECHECK_TIMEOUT = 180
 
 
 @router.post("/domains/{domain_id}/checks/recheck")
@@ -353,7 +358,12 @@ async def recheck_domain(
         )
 
     org = await db.get(Organization, user.organization_id)
-    rows = await run_and_persist_checks(db, domain, org)
+    inputs = await check_inputs(db, domain)
+    async with outside_transaction(
+        db, user.organization_id, limit=(recheck_limiter, str(user.organization_id)), seconds=RECHECK_TIMEOUT
+    ):
+        findings = await run_checks(domain, org, inputs)
+    rows = await persist_checks(db, domain, inputs, findings)
     await db.commit()
 
     return [_result_out(r) for r in rows]
@@ -378,8 +388,13 @@ async def mta_sts_builder(
     if domain.verification_status != DomainVerificationStatus.verified:
         raise HTTPException(status.HTTP_409_CONFLICT, "verify this domain before using the MTA-STS policy builder")
 
+    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
+        return await _mta_sts_builder_state(domain.name)
+
+
+async def _mta_sts_builder_state(domain_name: str) -> dict:
     try:
-        mx_records = await resolve_mx(domain.name)
+        mx_records = await resolve_mx(domain_name)
     except DnsLookupError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Could not look up MX records: {exc}")
 
@@ -391,7 +406,7 @@ async def mta_sts_builder(
 
     current_txt: str | None = None
     try:
-        txt_records = await resolve_txt_strict(f"_mta-sts.{domain.name}")
+        txt_records = await resolve_txt_strict(f"_mta-sts.{domain_name}")
         sts_records = [r for r in txt_records if r.strip().lower().startswith("v=stsv1")]
         if sts_records:
             current_txt = sts_records[0].strip()
@@ -400,7 +415,7 @@ async def mta_sts_builder(
 
     current_policy: dict | None = None
     current_policy_fetch_error: str | None = None
-    fetch_result = await fetch_policy_file(domain.name)
+    fetch_result = await fetch_policy_file(domain_name)
     if fetch_result.error is not None:
         current_policy_fetch_error = fetch_result.error
     elif fetch_result.body is not None:
@@ -444,17 +459,18 @@ async def tls_rpt_builder(
     destination = report_destination(domain, connection)
 
     lookup_error = False
-    try:
-        current = await fetch_current_tls_rpt_record(domain.name)
-    except DnsLookupError:
-        current = None
-        lookup_error = True
+    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
+        try:
+            current = await fetch_current_tls_rpt_record(domain.name)
+        except DnsLookupError:
+            current = None
+            lookup_error = True
 
-    if destination is not None:
-        rua_result = await check_tls_rpt_rua_destination(domain.name, destination)
-        rua_destination = {"status": rua_result.status, "current_targets": rua_result.current_targets}
-    else:
-        rua_destination = {"status": "no_mailbox", "current_targets": []}
+        if destination is not None:
+            rua_result = await check_tls_rpt_rua_destination(domain.name, destination)
+            rua_destination = {"status": rua_result.status, "current_targets": rua_result.current_targets}
+        else:
+            rua_destination = {"status": "no_mailbox", "current_targets": []}
 
     return {
         "current_record": {"raw": current.raw, "tags": current.tags} if current is not None else None,
@@ -511,11 +527,14 @@ async def spf_builder(
     the builder offers, and approved senders the record doesn't cover."""
     domain = await get_owned_domain(db, domain_id, user.organization_id)
     lookup_error = False
-    try:
-        records = [" ".join(r.split()) for r in await resolve_txt_strict(domain.name) if spf.SPF_PREFIX_RE.match(r.strip())]
-    except DnsLookupError:
-        records = []
-        lookup_error = True
+    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
+        try:
+            records = [
+                " ".join(r.split()) for r in await resolve_txt_strict(domain.name) if spf.SPF_PREFIX_RE.match(r.strip())
+            ]
+        except DnsLookupError:
+            records = []
+            lookup_error = True
     current = records[0] if records else None
     return {
         "current_record": current,
@@ -542,22 +561,12 @@ class SpfDraft(BaseModel):
         return value
 
 
-SPF_EVALUATE_TIMEOUT = 30
-
-
 @router.post("/domains/{domain_id}/dns/spf-builder/evaluate")
 async def spf_builder_evaluate(
     domain_id: uuid.UUID, body: SpfDraft, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict:
     """Counts the builder's draft as the SPF check would count it once
     published: DNS lookups (limit 10) and void lookups (limit 2)."""
-    await enforce(spf_evaluate_limiter, str(user.id), "too many requests — please wait and try again")
     domain = await get_owned_domain(db, domain_id, user.organization_id)
-    name = domain.name
-    # Give the database connection back before the DNS lookups.
-    await db.commit()
-    try:
-        async with asyncio.timeout(SPF_EVALUATE_TIMEOUT):
-            return await spf.evaluate(name, body.record)
-    except TimeoutError:
-        raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, "the DNS lookups took too long — try again") from None
+    async with outside_transaction(db, user.organization_id, limit=(spf_evaluate_limiter, str(user.id))):
+        return await spf.evaluate(domain.name, body.record)

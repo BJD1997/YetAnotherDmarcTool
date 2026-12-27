@@ -14,6 +14,7 @@ weights in app/services/rating/score.py: meant to be eyeballed against real
 domains and retuned, not treated as settled."""
 
 import dataclasses
+import functools
 import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
@@ -33,8 +34,7 @@ from app.repositories.dns_checks import latest_dns_check_results_of_type_for_dom
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.trends import get_trend
 from app.services.dmarc_analytics import UNKNOWN_SENDER_VOLUME_THRESHOLD, unreviewed_high_volume_senders
-from app.services.dns_checks.dmarc_record import check_rua_destination, fetch_current_dmarc_record
-from app.services.dns_checks.resolver import DnsLookupError
+from app.services.dns_checks.dmarc_record import DmarcRecordInfo, check_rua_destination, fetch_current_dmarc_record
 from app.services.rating.domain_rating import (
     _windowed_totals,
     compute_domain_rating,
@@ -42,7 +42,8 @@ from app.services.rating.domain_rating import (
     latest_findings_by_type,
 )
 from app.services.rating.score import worst_status
-from app.services.report_destination import ReportDestination
+from app.services.outbound import gather_bounded
+from app.services.report_destination import report_destination
 
 STALE_MAILBOX_DAYS = 10
 LOW_COMPLIANCE_SERIOUS_BELOW = 70.0
@@ -463,7 +464,41 @@ async def spf_lookup_limit_risk(db: AsyncSession, domain: Domain) -> list[Action
     return items
 
 
-async def rua_destination_broken(db: AsyncSession, domain: Domain, destination: ReportDestination | None) -> list[ActionItem]:
+@dataclasses.dataclass
+class LiveDmarc:
+    """Per domain, looked up before the rules run (see live_dmarc_for).
+    None: not looked up, or the lookup failed or ran out of time."""
+    rua_status: str | None = None
+    record: DmarcRecordInfo | None = None
+    record_found: bool = False
+
+
+async def live_dmarc_for(domains: list[Domain], connection) -> dict:
+    """The live lookups the two rules below need, for every domain at once:
+    run in parallel, within a time limit, without the database."""
+    calls = {}
+    for domain in domains:
+        if domain.verification_status != DomainVerificationStatus.verified:
+            continue
+        destination = report_destination(domain, connection)
+        if destination is not None:
+            calls[(domain.id, "rua")] = functools.partial(check_rua_destination, domain.name, destination)
+        if domain.mail_profile != DomainMailProfile.sends_mail:
+            calls[(domain.id, "dmarc")] = functools.partial(fetch_current_dmarc_record, domain.name)
+    results = await gather_bounded(calls)
+    live: dict = {}
+    for (domain_id, kind), result in results.items():
+        entry = live.setdefault(domain_id, LiveDmarc())
+        if isinstance(result, BaseException):
+            continue
+        if kind == "rua":
+            entry.rua_status = result.status
+        else:
+            entry.record, entry.record_found = result, True
+    return live
+
+
+async def rua_destination_broken(domain: Domain, live: LiveDmarc | None) -> list[ActionItem]:
     """Catches the trap this whole onboarding/reporting area is meant to
     prevent: a domain can be verified, pass every DNS check, and still
     never send this product a single report if rua= isn't (or no longer
@@ -471,14 +506,13 @@ async def rua_destination_broken(db: AsyncSession, domain: Domain, destination: 
     DMARC record at all" (dmarc.py's checker + low_compliance_domain
     already cover that loudly) and on a transient lookup_error — this rule
     is specifically about a record that exists but doesn't report here."""
-    if destination is None or domain.verification_status != DomainVerificationStatus.verified:
+    if live is None or live.rua_status is None:
         return []
-    result = await check_rua_destination(domain.name, destination)
-    if result.status in ("correct", "not_configured", "lookup_error"):
+    if live.rua_status in ("correct", "not_configured", "lookup_error"):
         return []
     title = (
         f"{domain.name}: no rua= address configured"
-        if result.status == "no_rua"
+        if live.rua_status == "no_rua"
         else f"{domain.name}: rua= not reaching your report address"
     )
     return [
@@ -494,7 +528,7 @@ async def rua_destination_broken(db: AsyncSession, domain: Domain, destination: 
     ]
 
 
-async def parked_domain_not_locked_down(domain: Domain) -> list[ActionItem]:
+async def parked_domain_not_locked_down(domain: Domain, live: LiveDmarc | None) -> list[ActionItem]:
     """receive_only/parked domains have no legitimate outbound mail, so
     there's nothing to wait for — unlike every other policy-readiness rule
     here, this checks the LIVE published record rather than report history,
@@ -503,10 +537,9 @@ async def parked_domain_not_locked_down(domain: Domain) -> list[ActionItem]:
         return []
     if domain.verification_status != DomainVerificationStatus.verified:
         return []
-    try:
-        record = await fetch_current_dmarc_record(domain.name)
-    except DnsLookupError:
+    if live is None or not live.record_found:
         return []
+    record = live.record
     current_p = (record.tags.get("p") if record else None) or ""
     if current_p.lower() == "reject":
         return []

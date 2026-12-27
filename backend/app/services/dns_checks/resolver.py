@@ -75,9 +75,14 @@ async def resolve_txt_strict(name: str) -> list[str]:
     return [b"".join(rdata.strings).decode("utf-8", errors="replace").replace("\x00", "") for rdata in answer]
 
 
+# Every checker looks at the first this many MX hosts, by preference.
+MAX_MX_HOSTS = 10
+
+
 async def resolve_mx(name: str) -> list[tuple[int, str]]:
     """[(preference, exchange_hostname), ...] sorted by preference, or []
-    if the domain has no MX records (NXDOMAIN/NoAnswer)."""
+    if the domain has no MX records (NXDOMAIN/NoAnswer). At most
+    MAX_MX_HOSTS, each host once."""
     resolver = _get_resolver()
     try:
         answer = await resolver.resolve(name, "MX")
@@ -86,7 +91,13 @@ async def resolve_mx(name: str) -> list[tuple[int, str]]:
     except dns.exception.DNSException as exc:
         raise DnsLookupError(f"MX lookup for {name} failed: {exc}") from exc
     records = sorted((rdata.preference, str(rdata.exchange).rstrip(".")) for rdata in answer)
-    return records
+    seen: set[str] = set()
+    unique = []
+    for preference, host in records:
+        if host.lower() not in seen:
+            seen.add(host.lower())
+            unique.append((preference, host))
+    return unique[:MAX_MX_HOSTS]
 
 
 async def resolve_cname(name: str) -> str | None:

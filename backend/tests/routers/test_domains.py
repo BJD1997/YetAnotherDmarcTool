@@ -1,6 +1,8 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import text
+
 from app.models.dmarc_aggregate import DmarcAggregateRecord, DmarcAggregateReport
 from app.models.domain import Domain
 from app.models.enums import AuthResult, Disposition, DomainVerificationStatus, UserRole
@@ -236,3 +238,36 @@ async def test_ranked_domains_message_and_failed_volume_share_the_same_window(ap
     assert body["message_volume"] == 150
     assert body["failed_volume"] == 50
     assert body["failed_volume"] <= body["message_volume"]
+
+
+async def test_ranked_domains_looks_up_rua_outside_the_transaction(api, monkeypatch):
+    from app.routers import domains as domains_router
+    from app.services.dns_checks.dmarc_record import RuaDestinationCheck
+
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    await _add_domain(
+        owner_factory,
+        org,
+        verification_status=DomainVerificationStatus.verified,
+        hosted_report_address="reports+x@hosted.example",
+    )
+    await login_as(client, owner_factory, user)
+
+    seen = []
+
+    async def _rua(name, destination):
+        async with owner_factory() as db:
+            rows = (
+                await db.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction' AND datname = current_database()")
+                )
+            ).scalar_one()
+        seen.append(rows)
+        return RuaDestinationCheck(status="no_rua", current_targets=[])
+
+    monkeypatch.setattr(domains_router, "check_rua_destination", _rua)
+    body = (await client.get("/api/domains/ranked")).json()
+
+    assert body[0]["rua_status"] == "no_rua"
+    assert seen == [0]

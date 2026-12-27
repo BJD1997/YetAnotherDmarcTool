@@ -102,12 +102,12 @@ async def test_an_unexpected_dns_error_falls_back_and_is_cached(monkeypatch):
     async def _cached(db, ips):
         return {}
 
-    async def _upsert(db, rows):
+    async def _write(db, rows):
         stored.extend(rows)
 
     monkeypatch.setattr(si, "_resolve_one", _boom)
     monkeypatch.setattr(si, "get_cached_identities", _cached)
-    monkeypatch.setattr(si, "upsert_resolved_identities", _upsert)
+    monkeypatch.setattr(si, "_write_cache", _write)
     result = await si.identify_many(None, ["203.0.113.5"])
     assert result["203.0.113.5"].match_method == SourceMatchMethod.ip_fallback
     assert [r["source_ip"] for r in stored] == ["203.0.113.5"]

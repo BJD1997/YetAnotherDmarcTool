@@ -1,3 +1,4 @@
+import functools
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,7 @@ from app.services.rating.domain_rating import (
     rating_window_days,
 )
 from app.services.rating.score import tally_worst_status
+from app.services.outbound import gather_bounded, outside_transaction
 from app.services.report_destination import report_destination
 
 router = APIRouter(prefix="/domains", tags=["domains"])
@@ -153,6 +155,7 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
     services_by_domain = await service_breakdown_multi(db, verified_ids, since=since) if verified_ids else {}
 
     items = []
+    rua_calls = {}
     for domain in domains:
         not_verified = domain.verification_status != DomainVerificationStatus.verified
         score: float | None = None
@@ -203,8 +206,8 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
 
                 destination = report_destination(domain, connection)
                 if destination is not None:
-                    rua_result = await check_rua_destination(domain.name, destination)
-                    rua_status = rua_result.status
+                    # Looked up after the loop, outside the transaction.
+                    rua_calls[str(domain.id)] = functools.partial(check_rua_destination, domain.name, destination)
 
         last_report_at = await last_report_received_at_for_domain(db, domain.id)
         # failed_volume comes from compute_domain_rating above, NOT a
@@ -236,6 +239,14 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
                 "mail_profile": domain.mail_profile.value,
             }
         )
+
+    if rua_calls:
+        async with outside_transaction(db, user.organization_id):
+            rua_results = await gather_bounded(rua_calls)
+        for item in items:
+            result = rua_results.get(item["domain_id"])
+            if result is not None:
+                item["rua_status"] = "lookup_error" if isinstance(result, BaseException) else result.status
 
     def sort_key(item: dict) -> tuple:
         if item["not_verified"]:
