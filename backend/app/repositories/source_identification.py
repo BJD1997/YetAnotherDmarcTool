@@ -1,6 +1,6 @@
 import ipaddress
 
-from sqlalchemy import any_, select
+from sqlalchemy import any_, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,3 +66,8 @@ async def upsert_resolved_identities(db: AsyncSession, rows: list[dict]) -> None
             },
         )
         await db.execute(stmt)
+
+
+async def delete_identities_resolved_before(db: AsyncSession, cutoff) -> int:
+    result = await db.execute(delete(SourceIpIdentity).where(SourceIpIdentity.resolved_at < cutoff))
+    return result.rowcount

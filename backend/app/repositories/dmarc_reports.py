@@ -1276,3 +1276,18 @@ async def update_record_domain_id_for_header_from(
         .values(domain_id=domain_id)
     )
     return result.rowcount
+
+
+async def count_left_out_reports_since(db: AsyncSession, organization_id: UUID, since: datetime) -> int:
+    """Aggregate and TLS-RPT reports left out by the sender check, received since `since`."""
+    total = 0
+    for model in (DmarcAggregateReport, TlsRptReport):
+        total += (
+            await db.execute(
+                select(func.count())
+                .select_from(model)
+                .where(model.organization_id == organization_id, model.sender_verified.is_(False), model.received_at >= since)
+                .execution_options(include_unverified_reports=True)
+            )
+        ).scalar_one()
+    return total

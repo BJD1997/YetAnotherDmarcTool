@@ -317,14 +317,16 @@ async def test_update_sender_review_creates_row_when_missing(api):
     org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
     await login_as(client, owner_factory, user)
     domain = await _add_domain(owner_factory, org)
+    report = await _add_aggregate_report(owner_factory, org, domain)
+    await _add_aggregate_record(owner_factory, org, domain, report, source_ip="203.0.113.10")
 
     response = await client.patch(
-        f"/api/domains/{domain.id}/dmarc/sender-inventory/some-service", json={"status": "blocked"}
+        f"/api/domains/{domain.id}/dmarc/sender-inventory/203.0.113.10", json={"status": "blocked"}
     )
 
     assert response.status_code == 200
     body = response.json()
-    assert body["service_label"] == "some-service"
+    assert body["service_label"] == "203.0.113.10"
     assert body["status"] == "blocked"
     assert body["reviewed_at"] is not None
 
@@ -957,3 +959,15 @@ async def test_detected_subdomains_get_their_top_level_parent_whatever_the_case(
         assert detected[name]["suggested_parent_id"] == str(parent.id), name
         added = (await client.post("/api/domains", json={"name": name, "parent_domain_id": detected[name]["suggested_parent_id"]})).json()
         assert (added["parent_domain_id"], added["verification_status"]) == (str(parent.id), "verified")
+
+
+async def test_a_sender_never_seen_for_the_domain_cant_be_reviewed(api):
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    domain = await _add_domain(owner_factory, org)
+    await login_as(client, owner_factory, user)
+
+    response = await client.patch(
+        f"/api/domains/{domain.id}/dmarc/sender-inventory/mail.other-company.example", json={"status": "blocked"}
+    )
+    assert response.status_code == 404

@@ -10,6 +10,7 @@ widening the context here can't leak anything to a later read in the same
 request."""
 
 import ipaddress
+import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -20,6 +21,11 @@ from app.config import settings
 from app.db.rls import set_platform_admin_context
 from app.models.enums import AuthMethod, SignInResult
 from app.models.sign_in_event import SignInEvent
+from app.services.auth.rate_limit import _InMemoryWindow
+
+logger = logging.getLogger(__name__)
+# Per api process.
+_anonymous_failures = _InMemoryWindow(max_events=60, window_seconds=60)
 
 
 def _mask_ip(ip: str | None) -> str | None:
@@ -72,6 +78,11 @@ async def record_sign_in_event(
     actor_email: str | None = None,
     created_at: datetime | None = None,
 ) -> None:
+    if organization_id is None and result == SignInResult.failure and not _anonymous_failures.check("all")[0]:
+        # Failures nobody can be tied to: anyone can make them, so only so
+        # many a minute are stored.
+        logger.info("sign-in failure not stored (too many without an organization): %s", failure_reason)
+        return
     await set_platform_admin_context(db, is_admin=True)
     if settings.mask_sign_in_ips:
         ip_address = _mask_ip(ip_address)

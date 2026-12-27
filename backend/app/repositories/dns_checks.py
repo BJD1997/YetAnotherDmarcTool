@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.dns_check import DnsCheckResult
@@ -184,3 +184,21 @@ async def list_domains_due_for_check(db: AsyncSession, cutoff: datetime) -> Sequ
         .order_by(latest_checked.c.latest.asc().nulls_first())
     )
     return [domain_id for domain_id, _org in take_turns(rows.all(), key=lambda row: row[1])]
+
+
+async def prune_old_runs(db: AsyncSession, domain_id: UUID, keep: int) -> None:
+    """Deletes the domain's check results older than its `keep` latest runs."""
+    oldest_kept = (
+        await db.execute(
+            select(DnsCheckResult.checked_at)
+            .where(DnsCheckResult.domain_id == domain_id)
+            .distinct()
+            .order_by(DnsCheckResult.checked_at.desc())
+            .offset(keep - 1)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if oldest_kept is not None:
+        await db.execute(
+            delete(DnsCheckResult).where(DnsCheckResult.domain_id == domain_id, DnsCheckResult.checked_at < oldest_kept)
+        )

@@ -325,9 +325,12 @@ async def update_sender_review(
 
     review = await dmarc_reports_repo.get_sender_review(db, domain_id, service_label)
     if review is None:
-        # The sender-inventory GET hasn't lazily created this row yet (e.g.
-        # a client patching straight from action-queue data) — create it
-        # here too rather than 404ing on a service that legitimately exists.
+        # Not created by the senders page yet (e.g. patched straight from
+        # action-queue data). Only a sender in this domain's own reports:
+        # blocking any name would show which addresses other organizations
+        # looked up (the sender lookups are shared).
+        if service_label not in {s["service_label"] for s in await service_breakdown(db, domain_id)}:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "no sender with this name in this domain's reports")
         review = await dmarc_reports_repo.create_sender_review(
             db, organization_id=user.organization_id, domain_id=domain_id, service_label=service_label
         )

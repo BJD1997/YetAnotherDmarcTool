@@ -24,6 +24,7 @@ from app.repositories.dmarc_reports import (
     purge_forensic_raw_messages_older_than,
 )
 from app.repositories.sign_in_events import delete_sign_in_events_older_than
+from app.repositories.source_identification import delete_identities_resolved_before
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ RETENTION_DAYS = 30
 # Reports the sender check left out, and the sign-in log.
 UNVERIFIED_REPORT_RETENTION_DAYS = 90
 SIGN_IN_EVENT_RETENTION_DAYS = 365
+UNATTRIBUTED_SIGN_IN_EVENT_RETENTION_DAYS = 30
+# Sender lookups shared by all organizations: one not refreshed this long
+# belongs to an address no report has shown in a while.
+IDENTITY_RETENTION = timedelta(days=90)
 
 
 async def purge_old_forensic_raw_messages(db: AsyncSession) -> int:
@@ -46,11 +51,18 @@ async def run_retention_purge() -> None:
         unverified = await delete_unverified_reports_older_than(
             db, now - timedelta(days=UNVERIFIED_REPORT_RETENTION_DAYS)
         )
-        events = await delete_sign_in_events_older_than(db, now - timedelta(days=SIGN_IN_EVENT_RETENTION_DAYS))
+        events = await delete_sign_in_events_older_than(
+            db,
+            now - timedelta(days=SIGN_IN_EVENT_RETENTION_DAYS),
+            unattributed_cutoff=now - timedelta(days=UNATTRIBUTED_SIGN_IN_EVENT_RETENTION_DAYS),
+        )
+        identities = await delete_identities_resolved_before(db, now - IDENTITY_RETENTION)
         await db.commit()
         if purged:
             logger.info("purged raw_message from %d forensic report(s) older than %d days", purged, RETENTION_DAYS)
         if unverified:
             logger.info("deleted %d left-out report(s) older than %d days", unverified, UNVERIFIED_REPORT_RETENTION_DAYS)
         if events:
-            logger.info("deleted %d sign-in event(s) older than %d days", events, SIGN_IN_EVENT_RETENTION_DAYS)
+            logger.info("deleted %d old sign-in event(s)", events)
+        if identities:
+            logger.info("deleted %d sender lookup(s) not refreshed in %d days", identities, IDENTITY_RETENTION.days)

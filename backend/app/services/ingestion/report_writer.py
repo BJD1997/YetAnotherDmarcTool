@@ -8,7 +8,7 @@ whole batch or erroring."""
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from app.models.enums import AuthResult, Disposition, TlsRptPolicyType
 from app.models.organization import Organization
 from app.models.tls_rpt import TlsRptReport
 from app.repositories.dmarc_reports import (
+    count_left_out_reports_since,
     delete_unverified_aggregate_duplicate,
     delete_unverified_tls_rpt_duplicate,
     distinct_header_froms_for_domain_or_descendants,
@@ -46,6 +47,16 @@ def _sender_columns(sender: SenderAuth, verified: bool | None) -> dict:
     }
 
 logger = logging.getLogger(__name__)
+
+# Reports the sender check leaves out are kept for review, but anyone can
+# send them: a limit per organization per day, and on what each one keeps.
+MAX_LEFT_OUT_PER_DAY = 200
+MAX_LEFT_OUT_RECORDS = 100
+
+
+async def _left_out_quota_used(db: AsyncSession, organization_id: uuid.UUID) -> bool:
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    return await count_left_out_reports_since(db, organization_id, since) >= MAX_LEFT_OUT_PER_DAY
 
 
 def _parse_agg_datetime(value: str) -> datetime:
@@ -126,6 +137,9 @@ async def write_aggregate_report(
     """Returns True if newly written, False if this exact report was already
     ingested (natural key: organization + org_name + report_id + published domain,
     per RFC 7489's own dedup guidance)."""
+    if verified is False and await _left_out_quota_used(db, organization_id):
+        logger.info("left-out report limit reached for organization %s, skipping", organization_id)
+        return False
     domain_id = await match_domain(db, organization_id, parsed["policy_published"]["domain"])
     report = aggregate_report_row(organization_id, domain_id, parsed, source_message_id, sender, verified)
 
@@ -151,7 +165,8 @@ async def write_aggregate_report(
     header_from_domain_ids: dict[str, uuid.UUID | None] = {}
     now = datetime.now(timezone.utc)
     records = []
-    for rec in parsed["records"]:
+    kept = parsed["records"] if verified is not False else parsed["records"][:MAX_LEFT_OUT_RECORDS]
+    for rec in kept:
         header_from = rec["identifiers"]["header_from"]
         if header_from not in header_from_domain_ids:
             header_from_domain_ids[header_from] = await match_domain(db, organization_id, header_from)
@@ -240,7 +255,10 @@ async def write_smtp_tls_report(
     is written per policy entry. Returns the count of newly-written rows
     (policies already ingested are skipped, not counted)."""
     written = 0
-    for policy in parsed.get("policies", []):
+    if verified is False and await _left_out_quota_used(db, organization_id):
+        logger.info("left-out report limit reached for organization %s, skipping", organization_id)
+        return 0
+    for policy in parsed.get("policies", [])[:MAX_LEFT_OUT_RECORDS if verified is False else None]:
         domain_id = await match_domain(db, organization_id, policy["policy_domain"])
         report = tls_rpt_row(organization_id, domain_id, parsed, policy, source_message_id, sender, verified)
         if verified or is_authentic_reporter(sender):

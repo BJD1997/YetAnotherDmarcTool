@@ -23,7 +23,7 @@ from app.models.domain import Domain
 from app.models.enums import CheckStatus, CheckType, JobStatus, JobType
 from app.models.job_run import JobRun
 from app.models.organization import Organization
-from app.repositories.dns_checks import list_domains_due_for_check
+from app.repositories.dns_checks import list_domains_due_for_check, prune_old_runs
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.selectors import list_selectors_for_domain
 from app.services.dns_checks import starttls_tls_rpt
@@ -51,6 +51,12 @@ DOMAIN_CHECK_TIMEOUT = 180
 # promptly rather than waiting up to 6h, mirroring domain_verification_sweep's
 # own reasoning for onboarding responsiveness.
 DNS_CHECK_SWEEP_TICK_SECONDS = 900
+
+
+# The domain's DNS decides how many findings a check has.
+MAX_FINDINGS_PER_TYPE = 50
+# Only the latest run is shown; a few older ones are kept.
+KEEP_RUNS = 10
 
 
 def _clean(value):
@@ -124,10 +130,11 @@ async def persist_checks(
             checked_at=now,
         )
         for check_type, findings in findings_by_type.items()
-        for finding in findings
+        for finding in findings[:MAX_FINDINGS_PER_TYPE]
     ]
     db.add_all(rows)
     await db.flush()
+    await prune_old_runs(db, domain.id, KEEP_RUNS)
     return rows
 
 

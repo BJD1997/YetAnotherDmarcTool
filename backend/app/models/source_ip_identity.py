@@ -36,4 +36,4 @@ class SourceIpIdentity(Base):
     # on a row that DOES have a ptr_hostname is treated as a cache miss so old
     # rows self-heal on next lookup rather than needing a DNS-in-migration backfill.
     fcrdns_valid: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)

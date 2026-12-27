@@ -29,5 +29,6 @@ async def test_sender_identification_falls_back_to_the_ip(unreachable_resolver, 
     monkeypatch.setattr(service_identifier, "resolve_ptr", resolver.resolve_ptr)
     ip, identity = await service_identifier._resolve_one("192.0.2.1", asyncio.Semaphore(1))
 
+    # identify_many shows the IP itself and tries again later.
     assert ip == "192.0.2.1"
-    assert identity.service_label == "192.0.2.1"
+    assert identity is None
