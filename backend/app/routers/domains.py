@@ -17,7 +17,7 @@ from app.repositories.dmarc_reports import count_reports_for_domain, last_report
 from app.repositories.domains import count_subdomains, get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.schemas.domains import DetectedDomainAddRequest, DomainCreateRequest, DomainUpdateRequest
-from app.services.auth.rate_limit import enforce, hosted_address_limiter
+from app.services.auth.rate_limit import domain_add_limiter, enforce, hosted_address_limiter
 from app.services.cloudflare.dns_provisioner import ensure_authorization_record, release_authorization_records
 from app.services.dns_checks.dmarc_record import check_rua_destination
 from app.services.dns_checks.domain_verification import (
@@ -25,7 +25,7 @@ from app.services.dns_checks.domain_verification import (
     apply_domain_verification,
     verification_record_name,
 )
-from app.services.domain_setup import add_detected_domain, add_domain, attribute_reports
+from app.services.domain_setup import DomainLimitReached, add_detected_domain, add_domain, attribute_reports
 from app.services.dmarc_analytics import service_breakdown_multi
 from app.services.rating.domain_rating import (
     compute_domain_rating,
@@ -79,6 +79,7 @@ async def create_domain(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_org_admin),
 ) -> dict:
+    await enforce(domain_add_limiter, str(user.organization_id), "too many domains added — please wait and try again")
     parent: Domain | None = None
     if body.parent_domain_id is not None:
         parent = await db.get(Domain, body.parent_domain_id)
@@ -99,6 +100,8 @@ async def create_domain(
         domain = await add_domain(
             db, user.organization_id, body.name, parent=parent, notes=body.notes, mail_profile=body.mail_profile
         )
+    except DomainLimitReached as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "this domain is already registered")
@@ -123,6 +126,7 @@ async def add_detected(
     """Adds a domain from Detected domains with its family: its root domain
     first if needed, the root's other detected subdomains under it, and
     root-level domains that are really its subdomains moved under it."""
+    await enforce(domain_add_limiter, str(user.organization_id), "too many domains added — please wait and try again")
     try:
         result = await add_detected_domain(db, user.organization_id, body.name)
     except ValueError as exc:

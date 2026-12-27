@@ -271,3 +271,37 @@ async def test_ranked_domains_looks_up_rua_outside_the_transaction(api, monkeypa
 
     assert body[0]["rua_status"] == "no_rua"
     assert seen == [0]
+
+
+async def test_an_organization_has_a_domain_limit(api, monkeypatch):
+    from app.services import domain_setup
+
+    monkeypatch.setattr(domain_setup, "MAX_DOMAINS_PER_ORG", 2)
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    await _add_domain(owner_factory, org, name="one.example", verification_status=DomainVerificationStatus.verified)
+    await _add_domain(owner_factory, org, name="two.example", verification_status=DomainVerificationStatus.verified)
+    await login_as(client, owner_factory, user)
+
+    response = await client.post("/api/domains", json={"name": "three.example"})
+
+    assert response.status_code == 409
+    assert "at most 2 domains" in response.json()["detail"]
+
+
+async def test_only_so_many_domains_can_wait_for_verification(api, monkeypatch):
+    from app.services import domain_setup
+
+    monkeypatch.setattr(domain_setup, "MAX_PENDING_DOMAINS_PER_ORG", 1)
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory)
+    root = await _add_domain(owner_factory, org, name="root.example", verification_status=DomainVerificationStatus.verified)
+    await _add_domain(owner_factory, org, name="waiting.example")
+    await login_as(client, owner_factory, user)
+
+    refused = await client.post("/api/domains", json={"name": "other.example"})
+    # A subdomain of a verified domain is verified at once.
+    allowed = await client.post("/api/domains", json={"name": "mail.root.example", "parent_domain_id": str(root.id)})
+
+    assert refused.status_code == 409 and "wait for verification" in refused.json()["detail"]
+    assert allowed.status_code == 201

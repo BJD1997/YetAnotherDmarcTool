@@ -56,6 +56,9 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
     # verified, and since when the verification record has been missing.
     verified_mx: Mapped[str | None] = mapped_column(Text, nullable=True)
     ownership_recheck_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the daily DNS check failed or timed out: the sweep waits as
+    # long as after a check that worked.
+    dns_check_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Drives the DMARC policy recommendation: sends_mail (default) waits for
     # report volume/pass-rate like today; receive_only/parked skip straight

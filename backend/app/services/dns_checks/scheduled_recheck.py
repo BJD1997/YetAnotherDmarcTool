@@ -12,6 +12,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -192,6 +193,13 @@ async def _sweep_due_domains() -> None:
                     logger.exception("dns check sweep failed for domain %s", domain_id)
                     await db.rollback()
                     failed_count += 1
+                    await set_platform_admin_context(db, is_admin=True)
+                    await db.execute(
+                        update(Domain)
+                        .where(Domain.id == domain_id)
+                        .values(dns_check_failed_at=datetime.now(timezone.utc))
+                    )
+                    await db.commit()
                 await set_platform_admin_context(db, is_admin=True)
 
             if checked_count:

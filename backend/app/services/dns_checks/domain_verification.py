@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -7,7 +8,12 @@ from app.db.rls import set_platform_admin_context
 from app.db.session import async_session_factory
 from app.models.domain import Domain
 from app.models.enums import DomainVerificationStatus
-from app.repositories.domains import list_pending_domains, mark_pending_subdomains_verified, mark_subdomains_pending
+from app.repositories.domains import (
+    list_pending_domains,
+    mark_pending_subdomains_verified,
+    mark_subdomains_pending,
+    take_turns,
+)
 from app.services.dns_checks.resolver import DnsLookupError, resolve_mx, resolve_txt
 from app.services.jobs.advisory_lock import try_advisory_lock
 
@@ -19,6 +25,10 @@ LEGACY_VERIFICATION_LABEL = "_dmarc-dashboard-verify"
 # After an MX change without the verification record, how long the domain
 # stays verified (with a warning) before it goes back to pending.
 OWNERSHIP_RECHECK_GRACE = timedelta(days=30)
+# The hourly sweep checks a pending domain for this long after it was added
+# or last changed; after that only "Check now" does.
+PENDING_SWEEP_DAYS = timedelta(days=30)
+VERIFY_TIMEOUT_SECONDS = 15
 
 
 def verification_record_name(domain_name: str) -> str:
@@ -124,18 +134,25 @@ async def _verify_pending_domains() -> None:
     bypass forensic_purge.run_retention_purge uses."""
     async with async_session_factory() as db:
         await set_platform_admin_context(db, is_admin=True)
-        pending = await list_pending_domains(db)
+        since = datetime.now(timezone.utc) - PENDING_SWEEP_DAYS
+        pending = [
+            d.id for d in take_turns(await list_pending_domains(db, changed_since=since), key=lambda d: d.organization_id)
+        ]
+        await db.commit()
         verified_count = 0
-        for domain in pending:
-            domain_id = domain.id
+        for domain_id in pending:
             try:
-                async with db.begin_nested():
-                    if await apply_domain_verification(db, domain):
-                        verified_count += 1
+                await set_platform_admin_context(db, is_admin=True)
+                domain = await db.get(Domain, domain_id)
+                if domain is None or domain.verification_status != DomainVerificationStatus.pending:
+                    await db.rollback()
+                    continue
+                async with asyncio.timeout(VERIFY_TIMEOUT_SECONDS):
+                    verified = await apply_domain_verification(db, domain)
+                await db.commit()
+                verified_count += verified
             except Exception:
+                await db.rollback()
                 logger.exception("domain verification sweep failed for domain %s", domain_id)
         if verified_count:
-            await db.commit()
             logger.info("domain verification sweep: verified %d domain(s)", verified_count)
-        else:
-            await db.rollback()

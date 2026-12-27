@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from parsedmarc.utils import get_base_domain
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
@@ -20,6 +21,37 @@ from app.models.enums import DomainMailProfile, DomainVerificationStatus
 from app.repositories.domains import count_subdomains, list_domains_for_org
 from app.services.ingestion.report_writer import resweep_domain_records, resweep_unmatched_reports
 from app.services.notifications.sources import detected_domain_items
+
+
+# Every domain is checked daily and every pending one hourly, in sweeps all
+# organizations share.
+MAX_DOMAINS_PER_ORG = 250
+MAX_PENDING_DOMAINS_PER_ORG = 25
+
+
+class DomainLimitReached(ValueError):
+    pass
+
+
+async def _check_domain_limits(db: AsyncSession, organization_id: uuid.UUID, *, verified: bool) -> None:
+    # One add at a time per organization, so parallel adds can't pass the limit.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"domain-add:{organization_id}"}
+    )
+    total, pending = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(Domain.verification_status != DomainVerificationStatus.verified),
+            ).where(Domain.organization_id == organization_id)
+        )
+    ).one()
+    if total >= MAX_DOMAINS_PER_ORG:
+        raise DomainLimitReached(f"an organization can have at most {MAX_DOMAINS_PER_ORG} domains")
+    if not verified and pending >= MAX_PENDING_DOMAINS_PER_ORG:
+        raise DomainLimitReached(
+            f"at most {MAX_PENDING_DOMAINS_PER_ORG} domains can wait for verification: verify or remove some first"
+        )
 
 
 def root_domain_name(name: str) -> str:
@@ -39,6 +71,8 @@ async def add_domain(
 ) -> Domain:
     """Inserts the domain (flushes; an existing name raises IntegrityError).
     A subdomain of a verified root is verified straight away."""
+    verified = parent is not None and parent.verification_status == DomainVerificationStatus.verified
+    await _check_domain_limits(db, organization_id, verified=verified)
     domain = Domain(
         organization_id=organization_id,
         parent_domain_id=parent.id if parent is not None else None,
@@ -46,7 +80,7 @@ async def add_domain(
         notes=notes,
         mail_profile=mail_profile or DomainMailProfile.sends_mail,
     )
-    if parent is not None and parent.verification_status == DomainVerificationStatus.verified:
+    if verified:
         domain.verification_status = DomainVerificationStatus.verified
         domain.verified_at = datetime.now(timezone.utc)
     db.add(domain)

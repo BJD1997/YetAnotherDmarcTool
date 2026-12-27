@@ -64,3 +64,67 @@ async def test_a_malformed_pending_domain_doesnt_stop_verification(api, monkeypa
             await db.execute(select(Domain.name).where(Domain.verification_status == DomainVerificationStatus.verified))
         ).scalars().all()
     assert verified == ["fine.example"]
+
+
+async def test_a_failed_check_waits_like_a_finished_one(api, monkeypatch):
+    _client, owner_factory = api
+    await _domains(owner_factory, "slow.example")
+    calls = []
+
+    async def _persist(db, domain, org):
+        calls.append(domain.name)
+        raise TimeoutError
+
+    monkeypatch.setattr(scheduled_recheck, "async_session_factory", session_module.async_session_factory)
+    monkeypatch.setattr(scheduled_recheck, "run_and_persist_checks", _persist)
+
+    await scheduled_recheck._sweep_due_domains()
+    await scheduled_recheck._sweep_due_domains()
+
+    assert calls == ["slow.example"]
+
+
+async def test_organizations_take_turns_in_the_sweeps(api, monkeypatch):
+    _client, owner_factory = api
+    from app.models.enums import OrganizationStatus
+    from app.models.organization import Organization
+
+    await _domains(owner_factory, "a1.example", "a2.example", "a3.example", status=DomainVerificationStatus.pending)
+    async with owner_factory() as db:
+        other = Organization(name="Other Org", status=OrganizationStatus.active)
+        db.add(other)
+        await db.flush()
+        db.add(Domain(organization_id=other.id, name="b1.example", verification_status=DomainVerificationStatus.pending))
+        await db.commit()
+    order = []
+
+    async def _owned(name, token):
+        order.append(name)
+        return False
+
+    monkeypatch.setattr(domain_verification, "async_session_factory", session_module.async_session_factory)
+    monkeypatch.setattr(domain_verification, "verify_domain_ownership", _owned)
+
+    await domain_verification._verify_pending_domains()
+
+    assert order.index("b1.example") < order.index("a2.example")
+
+
+async def test_a_long_pending_domain_is_left_to_check_now(api, monkeypatch):
+    _client, owner_factory = api
+    await _domains(owner_factory, "old.example", "new.example", status=DomainVerificationStatus.pending)
+    async with owner_factory() as db:
+        await db.execute(text("UPDATE domains SET updated_at = now() - interval '31 days' WHERE name = 'old.example'"))
+        await db.commit()
+    checked = []
+
+    async def _owned(name, token):
+        checked.append(name)
+        return False
+
+    monkeypatch.setattr(domain_verification, "async_session_factory", session_module.async_session_factory)
+    monkeypatch.setattr(domain_verification, "verify_domain_ownership", _owned)
+
+    await domain_verification._verify_pending_domains()
+
+    assert checked == ["new.example"]

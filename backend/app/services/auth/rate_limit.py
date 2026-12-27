@@ -200,10 +200,17 @@ async def enforce_password_account(email: str) -> None:
 
 # Calls that reach Cloudflare with the operator's token, per organization.
 hosted_address_limiter = RateLimiter("hosted-address", max_events=60, window_seconds=3600)
+# Live DNS from builders, rua-check and Ask AI, per user.
+live_dns_limiter = RateLimiter("live-dns", max_events=60, window_seconds=300)
+# A full recheck runs every check: per organization.
+recheck_limiter = RateLimiter("recheck", max_events=10, window_seconds=300)
+# Adding domains, per organization.
+domain_add_limiter = RateLimiter("domain-add", max_events=60, window_seconds=3600)
 # Live DNS walks from the SPF builder, per user.
 spf_evaluate_limiter = RateLimiter("spf-evaluate", max_events=60, window_seconds=300)
 
 ALL_LIMITERS = (
     login_limiter, otp_limiter, sign_in_lookup_limiter, otp_account_limiter, otp_account_daily_limiter,
     password_account_limiter, hosted_address_limiter, spf_evaluate_limiter,
+    live_dns_limiter, recheck_limiter, domain_add_limiter,
 )

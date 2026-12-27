@@ -16,11 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.rls import set_org_context
 from app.services.auth.rate_limit import RateLimiter, enforce
 
-# Builders, rechecks, Ask AI: per user.
-live_dns_limiter = RateLimiter("live-dns", max_events=60, window_seconds=300)
-# A full recheck runs every check: per organization.
-recheck_limiter = RateLimiter("recheck", max_events=10, window_seconds=300)
-
 LIVE_DNS_TIMEOUT = 30
 # List pages: lookups for many domains at once.
 LIST_DNS_TIMEOUT = 20

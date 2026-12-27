@@ -41,7 +41,8 @@ from app.services.rating.domain_rating import (
     rating_window_days,
 )
 from app.services.rating.policy_recommendation import build_policy_recommendation
-from app.services.outbound import live_dns_limiter, outside_transaction
+from app.services.auth.rate_limit import live_dns_limiter
+from app.services.outbound import outside_transaction
 from app.services.report_destination import report_destination
 from app.services.source_identification.service_identifier import identify_many
 

@@ -15,7 +15,8 @@ from app.models.user import User
 from app.repositories.domains import get_owned_domain
 from app.repositories.organizations import get_organization
 from app.services.ask_ai.prompts import build_prompt, fetch_live_dns
-from app.services.outbound import live_dns_limiter, outside_transaction
+from app.services.auth.rate_limit import live_dns_limiter
+from app.services.outbound import outside_transaction
 
 router = APIRouter(prefix="/ask-ai", tags=["ask-ai"])
 

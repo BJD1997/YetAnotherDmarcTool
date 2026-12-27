@@ -72,8 +72,25 @@ async def list_domains_with_hosted_report_address(db: AsyncSession) -> Sequence[
     return result.scalars().all()
 
 
-async def list_pending_domains(db: AsyncSession) -> Sequence[Domain]:
-    result = await db.execute(select(Domain).where(Domain.verification_status == DomainVerificationStatus.pending))
+def take_turns(items, key) -> list:
+    """Items grouped by key(item), then one from each group in turn: no
+    organization goes first with all of its domains."""
+    groups: dict = {}
+    for item in items:
+        groups.setdefault(key(item), []).append(item)
+    queues = list(groups.values())
+    ordered = []
+    while queues:
+        ordered += [queue.pop(0) for queue in queues]
+        queues = [queue for queue in queues if queue]
+    return ordered
+
+
+async def list_pending_domains(db: AsyncSession, changed_since: datetime | None = None) -> Sequence[Domain]:
+    query = select(Domain).where(Domain.verification_status == DomainVerificationStatus.pending)
+    if changed_since is not None:
+        query = query.where(Domain.updated_at >= changed_since)
+    result = await db.execute(query.order_by(Domain.created_at))
     return result.scalars().all()
 
 
