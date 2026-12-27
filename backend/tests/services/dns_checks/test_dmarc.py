@@ -188,13 +188,19 @@ async def test_no_destination_given_means_no_mismatch_finding():
     assert not any("doesn't include your report address" in f.summary for f in findings)
 
 
-async def test_ruf_mismatch_is_a_warn():
+async def test_ruf_mismatch_is_a_warn(monkeypatch):
+    monkeypatch.setattr(dmarc.settings, "forensic_reports_enabled", True)
     # Same domain as the record itself, so this doesn't also trigger the
     # unrelated RFC 7489 §7.1 external-authorization lookup — that's
     # covered by its own tests, not what's under test here.
     with _txt({"_dmarc.example.com": ["v=DMARC1; p=reject; rua=mailto:reports@example.com; ruf=mailto:forensics@example.com;"]}):
         findings = await dmarc.check("example.com", destination=ReportDestination.single("reports@example.com"))
     assert any(f.status == "warn" and "ruf= doesn't include your report address" in f.summary for f in findings)
+
+    monkeypatch.setattr(dmarc.settings, "forensic_reports_enabled", False)
+    with _txt({"_dmarc.example.com": ["v=DMARC1; p=reject; rua=mailto:reports@example.com; ruf=mailto:forensics@example.com;"]}):
+        findings = await dmarc.check("example.com", destination=ReportDestination.single("reports@example.com"))
+    assert not any("ruf=" in f.summary for f in findings)
 
 
 async def test_ruf_not_configured_means_no_mismatch_finding():

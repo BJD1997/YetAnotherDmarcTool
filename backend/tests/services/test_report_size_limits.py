@@ -74,6 +74,27 @@ def test_any_parser_crash_is_unparseable(monkeypatch):
         parsedmarc_adapter.parse_report_email(b"")
 
 
+def test_forensic_reports_are_skipped_unless_turned_on(monkeypatch):
+    parsed = []
+
+    def _parse(raw, offline):
+        parsed.append(raw)
+        return {"report_type": "forensic", "report": {"reported_domain": "example.com"}}
+
+    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", _parse)
+    marked = b"Content-Type: Message/Feedback-Report\r\n\r\n"
+
+    monkeypatch.setattr(parsedmarc_adapter.settings, "forensic_reports_enabled", False)
+    with pytest.raises(parsedmarc_adapter.UnparseableReportError, match="forensic"):
+        parsedmarc_adapter.parse_report_email(marked)
+    assert parsed == []
+    with pytest.raises(parsedmarc_adapter.UnparseableReportError, match="forensic"):
+        parsedmarc_adapter.parse_report_email(b"Subject: x\r\n\r\nrecognized by the parser only")
+
+    monkeypatch.setattr(parsedmarc_adapter.settings, "forensic_reports_enabled", True)
+    assert parsedmarc_adapter.parse_report_email(marked)["report_type"] == "forensic"
+
+
 def test_a_normal_report_passes():
     result = _aggregate(records=3, header_from="mail.example.com")
     assert parsedmarc_adapter._check_limits(result) is None
@@ -109,6 +130,6 @@ def test_too_many_parts_are_refused_before_parsing(monkeypatch):
 
 def test_a_normal_structure_reaches_the_parser(monkeypatch):
     seen = []
-    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", lambda raw, offline: seen.append(raw) or {})
+    monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", lambda raw, offline: seen.append(raw) or {"report_type": "smtp_tls", "report": {"policies": []}})
     parsedmarc_adapter.parse_report_email(_nested(3))
     assert seen

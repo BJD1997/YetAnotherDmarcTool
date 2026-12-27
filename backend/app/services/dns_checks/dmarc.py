@@ -15,6 +15,7 @@ only covers what's new/changed, rather than being folded into this checker.
 
 import re
 
+from app.config import settings
 from app.services.dns_checks.base import Finding
 from app.services.dns_checks.dmarc_record import (
     DMARC_PREFIX_RE,
@@ -219,10 +220,9 @@ async def check(domain: str, destination: ReportDestination | None = None) -> li
 
     ruf_targets = parse_mailto_targets(tags.get("ruf", ""))
     findings += await _check_external_destinations(domain, ruf_targets, "ruf")
-    # ruf= is optional (unlike rua=, its absence isn't flagged at all) —
-    # only worth comparing against the org's mailbox when it's actually
-    # configured to begin with.
-    if ruf_targets and destination and not destination.reached_by(ruf_targets):
+    # ruf= is optional (its absence isn't flagged), and only compared with
+    # the org's mailbox when this install stores forensic reports.
+    if settings.forensic_reports_enabled and ruf_targets and destination and not destination.reached_by(ruf_targets):
         findings.append(
             Finding(
                 status="warn",

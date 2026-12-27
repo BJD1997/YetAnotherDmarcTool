@@ -13,9 +13,12 @@ report dict.
 """
 
 import email
+import re
 from typing import Literal, TypedDict
 
 import parsedmarc
+
+from app.config import settings
 
 ReportType = Literal["aggregate", "forensic", "smtp_tls"]
 
@@ -70,12 +73,22 @@ def _check_structure(raw_mime: bytes) -> None:
             parts.extend((child, depth + 1) for child in payload)
 
 
+# The MIME type that makes an email a forensic report (RFC 6591).
+_FORENSIC_PART = re.compile(rb"message/feedback-report", re.IGNORECASE)
+_FORENSIC_OFF = "forensic report skipped (FORENSIC_REPORTS_ENABLED is off)"
+
+
 def parse_report_email(raw_mime: bytes) -> ParsedReport:
+    # Checked before parsing, so the copied message isn't parsed at all.
+    if not settings.forensic_reports_enabled and _FORENSIC_PART.search(raw_mime):
+        raise UnparseableReportError(_FORENSIC_OFF)
     _check_structure(raw_mime)
     try:
         result = parsedmarc.parse_report_email(raw_mime, offline=_OFFLINE)
     except Exception as exc:
         raise UnparseableReportError(f"{type(exc).__name__}: {exc}"[:500]) from exc
+    if not settings.forensic_reports_enabled and result.get("report_type") not in ("aggregate", "smtp_tls"):
+        raise UnparseableReportError(_FORENSIC_OFF)
     _check_limits(result)
     return result  # {"report_type": ..., "report": {...}}
 

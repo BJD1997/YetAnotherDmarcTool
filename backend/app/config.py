@@ -112,6 +112,10 @@ class Settings(BaseSettings):
     cloudflare_api_token: str | None = None
     cloudflare_zone_id: str | None = None
 
+    # Forensic (ruf=) reports hold a copy of the message they're about, and
+    # the app shows nothing from inside them. Skipped unless this is on.
+    forensic_reports_enabled: bool = False
+
     # Encrypts TOTP secrets at rest (app/services/auth/totp_secret.py). To
     # rotate, list the new key first and keep the old one after it,
     # comma-separated — new writes use the first, reads accept any.
