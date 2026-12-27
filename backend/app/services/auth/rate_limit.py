@@ -17,12 +17,14 @@ Enforced as a pre-handler dependency, so it also caps how much Argon2 CPU a sing
 IP can burn (each login attempt is a deliberately expensive verify).
 """
 
+import hashlib
 import ipaddress
 import time
 from collections import defaultdict, deque
 from threading import Lock
 
 from fastapi import HTTPException, Request, status
+from sqlalchemy.exc import DBAPIError
 
 from app.config import settings
 from app.db.session import async_session_factory
@@ -33,6 +35,10 @@ from app.repositories.rate_limits import (
     prune_hits_older_than,
     record_hit,
 )
+
+
+# rate_limit_hits.bucket is String(320).
+MAX_BUCKET_LENGTH = 320
 
 
 class _InMemoryWindow:
@@ -75,7 +81,11 @@ async def _postgres_check(bucket: str, *, max_events: int, window_seconds: float
     DB (no app/DB clock skew)."""
     async with async_session_factory() as db:
         async with db.begin():
-            await acquire_bucket_lock(db, bucket)
+            try:
+                await acquire_bucket_lock(db, bucket)
+            except DBAPIError:
+                # Lock wait ran out: refuse rather than queue up.
+                return False, 5
             count = await count_recent_hits(db, bucket, window_seconds)
             if count >= max_events:
                 retry_after = await earliest_hit_retry_after(db, bucket, window_seconds)
@@ -96,9 +106,10 @@ class RateLimiter:
 
     async def check(self, key: str) -> tuple[bool, int]:
         if settings.rate_limit_backend == "postgres":
-            return await _postgres_check(
-                f"{self.name}:{key}", max_events=self.max_events, window_seconds=self.window_seconds
-            )
+            bucket = f"{self.name}:{key}"
+            if len(bucket) > MAX_BUCKET_LENGTH:
+                bucket = f"{self.name}:{hashlib.sha256(key.encode()).hexdigest()}"
+            return await _postgres_check(bucket, max_events=self.max_events, window_seconds=self.window_seconds)
         return self._memory.check(key)
 
 

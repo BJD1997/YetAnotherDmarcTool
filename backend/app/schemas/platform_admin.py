@@ -9,8 +9,8 @@ from app.schemas.auth import TotpSecret
 
 
 class AdminLoginRequest(BaseModel):
-    email: EmailStr
-    password: str
+    email: EmailStr = Field(max_length=320)
+    password: str = Field(max_length=1024)
 
 
 class AdminVerifyOtpRequest(BaseModel):

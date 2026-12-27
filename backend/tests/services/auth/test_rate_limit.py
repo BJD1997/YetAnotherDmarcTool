@@ -66,3 +66,30 @@ async def test_code_attempts_are_capped_per_day(monkeypatch):
     for _ in range(rl.otp_account_daily_limiter.max_events):
         assert (await rl.check_account_otp("user:1"))[0] is True
     assert (await rl.check_account_otp("user:1"))[0] is False
+
+
+async def test_postgres_bucket_lock_doesnt_share_the_workers_lock_keys(app_sessionmaker, monkeypatch):
+    """A one-key advisory lock (like the worker's leader lock) on the same hash
+    as the bucket must not make the limiter wait."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    monkeypatch.setattr(rl.settings, "rate_limit_backend", "postgres")
+    monkeypatch.setattr(rl, "async_session_factory", app_sessionmaker)
+    limiter = rl.RateLimiter("lock", max_events=3, window_seconds=60)
+
+    async with app_sessionmaker() as holder:
+        await holder.execute(text("SELECT pg_advisory_lock(hashtext('lock:k')::bigint)"))
+        try:
+            allowed, _ = await asyncio.wait_for(limiter.check("k"), timeout=5)
+        finally:
+            await holder.execute(text("SELECT pg_advisory_unlock_all()"))
+    assert allowed is True
+
+
+async def test_postgres_bucket_for_a_very_long_key_fits(app_sessionmaker, monkeypatch):
+    monkeypatch.setattr(rl.settings, "rate_limit_backend", "postgres")
+    monkeypatch.setattr(rl, "async_session_factory", app_sessionmaker)
+    limiter = rl.RateLimiter("password-account", max_events=3, window_seconds=60)
+    assert (await limiter.check("x" * 320 + "@example.com"))[0] is True
