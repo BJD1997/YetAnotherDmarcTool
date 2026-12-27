@@ -13,13 +13,14 @@ import secrets
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from contextvars import ContextVar
 from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
 
 from app.services.bounded_http import NO_COMPRESSION, CompressedResponse, ResponseTooLarge, read_limited
-from app.services.dns_checks.ssrf_guard import BlockedAddressError, assert_public_host
+from app.services.dns_checks.ssrf_guard import BlockedAddressError, assert_public_host, public_only_client
 
 CACHE_SECONDS = 3600
 MAX_RESPONSE_BYTES = 1_000_000
@@ -29,7 +30,17 @@ MAX_CACHE_ENTRIES = 100
 LEEWAY_SECONDS = 60
 _ALLOWED_ALGORITHMS = {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"}
 
-client_factory: Callable[[], httpx.AsyncClient] = lambda: httpx.AsyncClient(timeout=10, follow_redirects=False)
+# Set per request: whether this provider may be on a private address.
+_private_ok: ContextVar[bool] = ContextVar("oidc_private_ok", default=False)
+
+
+def _client() -> httpx.AsyncClient:
+    if _private_ok.get():
+        return httpx.AsyncClient(timeout=10, follow_redirects=False)
+    return public_only_client(timeout=10, follow_redirects=False)
+
+
+client_factory: Callable[[], httpx.AsyncClient] = _client
 
 _discovery_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 _jwks_cache: OrderedDict[str, tuple[float, jwt.PyJWKSet]] = OrderedDict()
@@ -91,10 +102,11 @@ async def _checked_url(url: str, provider: Provider) -> str:
     return url
 
 
-async def _request(method: str, url: str, what: str, **kwargs) -> tuple[int, bytes]:
+async def _request(method: str, url: str, what: str, *, allow_private: bool = False, **kwargs) -> tuple[int, bytes]:
     """Status and body, read up to MAX_RESPONSE_BYTES within
     TOTAL_TIMEOUT_SECONDS."""
     kwargs["headers"] = {**kwargs.get("headers", {}), **NO_COMPRESSION}
+    token = _private_ok.set(allow_private)
     try:
         async with asyncio.timeout(TOTAL_TIMEOUT_SECONDS):
             async with client_factory() as client:
@@ -108,6 +120,8 @@ async def _request(method: str, url: str, what: str, **kwargs) -> tuple[int, byt
         raise OidcError(f"{what} took too long to answer") from exc
     except httpx.HTTPError as exc:
         raise OidcError(f"couldn't reach {what}: {exc.__class__.__name__}") from exc
+    finally:
+        _private_ok.reset(token)
 
 
 def _json(status_code: int, body: bytes, what: str) -> dict:
@@ -138,7 +152,7 @@ def _oauth_error(body: bytes) -> str:
 
 async def _get(url: str, provider: Provider, what: str) -> dict:
     await _checked_url(url, provider)
-    return _json(*await _request("GET", url, what), what)
+    return _json(*await _request("GET", url, what, allow_private=provider.allow_private), what)
 
 
 async def discover(provider: Provider) -> dict:
@@ -191,7 +205,7 @@ async def exchange_code(discovery: dict, provider: Provider, *, code: str, code_
         "client_id": provider.client_id,
         "client_secret": provider.client_secret,
     }
-    tokens = _json(*await _request("POST", url, "the token endpoint", data=data), "the token endpoint")
+    tokens = _json(*await _request("POST", url, "the token endpoint", allow_private=provider.allow_private, data=data), "the token endpoint")
     if not isinstance(tokens.get("id_token"), str):
         raise OidcError("the token endpoint returned no id_token")
     return tokens

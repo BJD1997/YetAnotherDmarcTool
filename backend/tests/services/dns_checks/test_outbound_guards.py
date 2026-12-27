@@ -30,7 +30,7 @@ async def test_starttls_probe_refuses_internal_mx_hosts(monkeypatch, address):
     finding = await starttls._probe_host("mx.attacker.example")
 
     assert finding.status == "error"
-    assert "non-public" in finding.summary
+    assert "public address" in finding.summary
     assert connected == []
 
 
@@ -106,7 +106,7 @@ async def test_a_refused_address_is_not_shown(monkeypatch):
 
     result = await mta_sts.fetch_policy_file("example.com")
 
-    assert "non-public" in result.error and "172.28" not in result.error
+    assert "public address" in result.error and "172.28" not in result.error
 
 
 async def test_an_endless_smtp_reply_is_cut_off():
@@ -174,3 +174,33 @@ def test_mta_sts_policy_keeps_only_the_first_patterns():
 
     body = "version: STSv1\nmode: enforce\n" + "".join(f"mx: mx{i}.example.com\n" for i in range(500))
     assert len(mta_sts._parse_policy(body)["mx"]) == mta_sts.MAX_MX_PATTERNS
+
+
+async def test_the_public_only_client_connects_to_the_address_it_checked(monkeypatch):
+    import httpx
+
+    from app.services.dns_checks import ssrf_guard
+
+    async with ssrf_guard.public_only_client(timeout=5) as client:
+        with pytest.raises(httpx.ConnectError, match="public address"):
+            await client.get("http://localhost:9/")
+
+    # A name that passes the check is connected to at the checked address,
+    # not looked up again.
+    connected = []
+
+    async def _connect(self, host, port, **kwargs):
+        connected.append(host)
+        raise httpcore.ConnectError("stop")
+
+    import httpcore
+
+    async def _checked(host, port):
+        return "93.184.216.34"
+
+    monkeypatch.setattr(ssrf_guard, "resolve_public_address", _checked)
+    monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", _connect)
+    async with ssrf_guard.public_only_client(timeout=5) as client:
+        with pytest.raises(httpx.ConnectError):
+            await client.get("https://idp.example.com/.well-known/openid-configuration")
+    assert connected == ["93.184.216.34"]

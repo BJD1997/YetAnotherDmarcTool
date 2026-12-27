@@ -17,6 +17,9 @@ import asyncio
 import ipaddress
 import socket
 
+import httpcore
+import httpx
+
 
 class BlockedAddressError(Exception):
     """Raised when a host resolves to a non-public address (or can't be
@@ -49,17 +52,17 @@ def _is_public(ip: str) -> bool:
 
 async def _resolve_public(host: str, port: int) -> list[str]:
     loop = asyncio.get_running_loop()
+    # One message whether the name resolves or not, so it doesn't show
+    # which internal names exist.
+    refused = BlockedAddressError(f"{host} can't be used: it doesn't resolve to a public address")
     try:
         infos = await loop.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
-        raise BlockedAddressError(f"could not resolve {host}") from exc
+        raise refused from exc
 
     addresses = list(dict.fromkeys(info[4][0] for info in infos))
-    if not addresses:
-        raise BlockedAddressError(f"no addresses resolved for {host}")
-    for ip in addresses:
-        if not _is_public(ip):
-            raise BlockedAddressError(f"{host} resolves to a non-public address — refusing to connect")
+    if not addresses or not all(_is_public(ip) for ip in addresses):
+        raise refused
     return addresses
 
 
@@ -74,3 +77,34 @@ async def resolve_public_address(host: str, port: int) -> str:
     """Like assert_public_host, but returns an address to connect to — so the
     caller connects to exactly what was checked, not a fresh lookup."""
     return (await _resolve_public(host, port))[0]
+
+
+class _PublicOnlyBackend(httpcore.AsyncNetworkBackend):
+    """Connects to the address it checked, so a name can't resolve to a
+    public address for the check and a private one for the connection.
+    TLS still uses the host name (SNI and certificate check)."""
+
+    def __init__(self) -> None:
+        self._inner = httpcore.AnyIOBackend()
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        try:
+            address = await resolve_public_address(host, port)
+        except BlockedAddressError as exc:
+            raise httpcore.ConnectError(str(exc)) from exc
+        return await self._inner.connect_tcp(
+            address, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+        )
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise httpcore.ConnectError("unix sockets aren't allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def public_only_client(**kwargs) -> httpx.AsyncClient:
+    """An httpx client that only connects to public addresses."""
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool._network_backend = _PublicOnlyBackend()
+    return httpx.AsyncClient(transport=transport, **kwargs)
