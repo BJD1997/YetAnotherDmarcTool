@@ -133,3 +133,23 @@ def test_a_normal_structure_reaches_the_parser(monkeypatch):
     monkeypatch.setattr(parsedmarc_adapter.parsedmarc, "parse_report_email", lambda raw, offline: seen.append(raw) or {"report_type": "smtp_tls", "report": {"policies": []}})
     parsedmarc_adapter.parse_report_email(_nested(3))
     assert seen
+
+
+async def test_a_parse_that_runs_too_long_is_unparseable(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(parsedmarc_adapter, "PARSE_TIMEOUT_SECONDS", 0.1)
+    with pytest.raises(parsedmarc_adapter.UnparseableReportError, match="longer than"):
+        await parsedmarc_adapter.in_parse_thread(lambda raw: release.wait(5), b"")
+    release.set()
+
+
+def test_mail_python_cant_read_has_no_recipients(monkeypatch):
+    from app.workers.jobs import hosted_reports_poll_job
+
+    def _boom(raw):
+        raise IndexError("bad header")
+
+    monkeypatch.setattr(hosted_reports_poll_job.email, "message_from_bytes", _boom)
+    assert hosted_reports_poll_job._recipient_addresses(b"x") == []

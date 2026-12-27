@@ -15,7 +15,7 @@ from app.models.enums import ImapSecurity
 from app.models.mailbox_connection import MailboxConnection
 from app.services.imap.client import MAX_MESSAGE_BYTES, ImapError, ImapMailbox, ImapSettings, resolve_address
 from app.services.ingestion import report_writer
-from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, parse_report_email
+from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, in_parse_thread, parse_report_email
 from app.services.ingestion.sender_auth import authenticate_report_sender
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ async def poll_imap_mailbox(db: AsyncSession, organization_id: uuid.UUID, connec
                 continue
             raw = await asyncio.to_thread(mailbox.fetch_message, uid)
             try:
-                parsed = parse_report_email(raw)
+                parsed = await in_parse_thread(parse_report_email, raw)
             except UnparseableReportError:
                 await asyncio.to_thread(mailbox.mark_read, uid)
                 stats["errors"] += 1

@@ -15,7 +15,7 @@ from app.models.mailbox_connection import MailboxConnection
 from app.services.gmail.client import AUTHSERV_ID, GmailError, GmailMailbox, load_service_account
 from app.services.imap.client import MAX_MESSAGE_BYTES
 from app.services.ingestion import report_writer
-from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, parse_report_email
+from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, in_parse_thread, parse_report_email
 from app.services.ingestion.sender_auth import authenticate_report_sender
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ async def poll_gmail_mailbox(db: AsyncSession, organization_id: uuid.UUID, conne
             continue
         raw = await mailbox.fetch_raw(gmail_id)
         try:
-            parsed = parse_report_email(raw)
+            parsed = await in_parse_thread(parse_report_email, raw)
         except UnparseableReportError:
             await mailbox.mark_read(gmail_id)
             stats["errors"] += 1

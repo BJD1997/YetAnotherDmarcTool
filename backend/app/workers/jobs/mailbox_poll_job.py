@@ -52,7 +52,7 @@ from app.services.graph.mailbox_poller import (
 from app.services.gmail.poll import poll_gmail_mailbox
 from app.services.imap.poll import poll_imap_mailbox
 from app.services.ingestion import report_writer
-from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, parse_report_email
+from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, in_parse_thread, parse_report_email
 from app.services.ingestion.sender_auth import authenticate_report_sender
 
 logger = logging.getLogger(__name__)
@@ -156,7 +156,7 @@ async def _do_poll(organization_id: uuid.UUID, tenant_id: str | None) -> None:
                     raw_mime = await fetch_message_raw_mime(
                         tenant_id=tenant_id, mailbox=connection.mailbox_address, message_id=message_id
                     )
-                    parsed = parse_report_email(raw_mime)
+                    parsed = await in_parse_thread(parse_report_email, raw_mime)
                 except MessageTooLargeError as exc:
                     logger.warning("skipped message (org %s): %s", organization_id, exc)
                     stats["errors"] += 1

@@ -57,3 +57,31 @@ async def test_refresh_stores_and_updates_one_row_per_domain(api):
         rows = (await db.execute(select(DomainTrend).where(DomainTrend.domain_id == domain.id))).scalars().all()
     assert [r.state for r in rows] == ["down"]
     assert rows[0].baseline_pass_pct == 100.0
+
+
+async def test_one_failing_domain_keeps_the_others(api, monkeypatch):
+    from sqlalchemy import text
+
+    from app.services.rating import trend_refresh
+
+    _client, owner_factory = api
+    org, _user = await seed_org_and_user(owner_factory)
+    async with owner_factory() as db:
+        bad = Domain(organization_id=org.id, name="bad.example", verification_status=DomainVerificationStatus.verified)
+        good = Domain(organization_id=org.id, name="good.example", verification_status=DomainVerificationStatus.verified)
+        db.add_all([bad, good])
+        await db.commit()
+
+    real = trend_refresh.upsert_trend
+
+    async def _upsert(db, domain, result):
+        if domain.name == "bad.example":
+            await db.execute(text("SELECT 1/0"))
+        return await real(db, domain, result)
+
+    monkeypatch.setattr(trend_refresh, "upsert_trend", _upsert)
+    async with owner_factory() as db:
+        await refresh_trends(db)
+        await db.commit()
+        stored = set((await db.execute(select(DomainTrend.domain_id))).scalars().all())
+    assert good.id in stored and bad.id not in stored

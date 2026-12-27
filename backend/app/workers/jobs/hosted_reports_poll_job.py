@@ -33,7 +33,7 @@ from app.services.gmail.poll import message_id as gmail_message_id
 from app.services.imap.client import MAX_MESSAGE_BYTES, ImapError, ImapMailbox, ImapSettings, resolve_address
 from app.services.imap.poll import message_id as imap_message_id
 from app.services.ingestion import report_writer
-from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, parse_report_email
+from app.services.ingestion.parsedmarc_adapter import UnparseableReportError, in_parse_thread, parse_report_email
 from app.services.ingestion.sender_auth import authenticate_report_sender
 
 logger = logging.getLogger(__name__)
@@ -44,11 +44,12 @@ _ADVISORY_LOCK_KEY = 0x484F5354  # "HOST" — fixed, since there's only ever one
 def _recipient_addresses(raw_mime: bytes) -> list[str]:
     """To first (where reporters put the rua= address); then what the
     receiving server recorded, for providers that rewrite To."""
-    msg = email.message_from_bytes(raw_mime)
-    headers = [str(h) for h in [msg.get("To") or ""] + (msg.get_all("Delivered-To") or []) + (msg.get_all("X-Original-To") or [])]
     try:
+        msg = email.message_from_bytes(raw_mime)
+        headers = [str(h) for h in [msg.get("To") or ""] + (msg.get_all("Delivered-To") or []) + (msg.get_all("X-Original-To") or [])]
         return [addr.lower() for _name, addr in email.utils.getaddresses(headers) if addr]
-    except (RecursionError, ValueError):
+    except Exception:
+        # Mail Python can't read is skipped, not a reason to stop the poll.
         return []
 
 
@@ -124,7 +125,7 @@ async def _do_poll() -> None:
                     continue
 
                 try:
-                    parsed = parse_report_email(raw_mime)
+                    parsed = await in_parse_thread(parse_report_email, raw_mime)
                 except UnparseableReportError:
                     errors += 1
                     continue
@@ -350,7 +351,7 @@ async def _store(db, address_map: dict, raw: bytes, message_id: str, sender, sta
         stats["unmatched"] += 1
         return "unmatched"
     try:
-        parsed = parse_report_email(raw)
+        parsed = await in_parse_thread(parse_report_email, raw)
     except UnparseableReportError:
         stats["errors"] += 1
         return "unparseable"

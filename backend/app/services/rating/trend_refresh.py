@@ -26,22 +26,27 @@ _TREND_REFRESH_LOCK_KEY = 0x54524E44  # "TRND"
 async def refresh_trends(db: AsyncSession, today: date | None = None) -> int:
     today = today or datetime.now(timezone.utc).date()
     since = datetime.combine(today - timedelta(days=RECENT_DAYS + BASELINE_DAYS), datetime.min.time(), tzinfo=timezone.utc)
-    domains = (
+    domain_ids = (
         await db.execute(
-            select(Domain).where(
+            select(Domain.id).where(
                 Domain.verification_status == DomainVerificationStatus.verified, Domain.is_active.is_(True)
             )
         )
     ).scalars().all()
     refreshed = 0
-    for domain in domains:
+    for domain_id in domain_ids:
         try:
-            rows = await daily_totals_excluding_blocked(db, domain.id, since)
-            result = compute_trend([DayCounts(day, total, passed) for day, total, passed in rows], today)
-            await upsert_trend(db, domain, result)
+            # One domain's failure (e.g. deleted meanwhile) rolls back only its own work.
+            async with db.begin_nested():
+                domain = await db.get(Domain, domain_id)
+                if domain is None:
+                    continue
+                rows = await daily_totals_excluding_blocked(db, domain.id, since)
+                result = compute_trend([DayCounts(day, total, passed) for day, total, passed in rows], today)
+                await upsert_trend(db, domain, result)
             refreshed += 1
         except Exception:
-            logger.exception("trend refresh failed for domain %s", domain.id)
+            logger.exception("trend refresh failed for domain %s", domain_id)
     return refreshed
 
 

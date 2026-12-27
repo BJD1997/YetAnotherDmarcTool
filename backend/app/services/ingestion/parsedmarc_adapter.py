@@ -12,8 +12,11 @@ only); this module only turns the raw MIME bytes it hands over into a parsed
 report dict.
 """
 
+import asyncio
 import email
 import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal, TypedDict
 
 import parsedmarc
@@ -91,6 +94,21 @@ def parse_report_email(raw_mime: bytes) -> ParsedReport:
         raise UnparseableReportError(_FORENSIC_OFF)
     _check_limits(result)
     return result  # {"report_type": ..., "report": {...}}
+
+
+# Parsing is CPU work on attacker-sent mail: off the event loop, with a time
+# limit. A parse that runs over keeps its thread, so the pool is small.
+PARSE_TIMEOUT_SECONDS = 60
+_parse_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="report-parse")
+
+
+async def in_parse_thread(parse: Callable[[bytes], ParsedReport], raw_mime: bytes) -> ParsedReport:
+    """Runs `parse` (parse_report_email) in the parse pool."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(loop.run_in_executor(_parse_pool, parse, raw_mime), timeout=PARSE_TIMEOUT_SECONDS)
+    except TimeoutError as exc:
+        raise UnparseableReportError(f"parsing took longer than {PARSE_TIMEOUT_SECONDS} seconds") from exc
 
 
 def valid_domain_name(name: object) -> bool:
