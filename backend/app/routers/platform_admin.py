@@ -51,6 +51,7 @@ from app.schemas.platform_admin import (
     OrganizationCreateRequest,
     OrganizationUpdateRequest,
 )
+from app.services.auth import known_browser
 from app.services.auth import account_reset, oidc, session_manager, totp
 from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.account_removal import removal_blocker
@@ -209,13 +210,14 @@ def _forget_admin_choice(response: Response) -> None:
     )
 
 
-def _set_admin_session_cookies(response: Response, raw_token: str) -> None:
+def _set_admin_session_cookies(response: Response, raw_token: str, email: str) -> None:
     """Signing in to the break-glass account is an explicit choice to use it,
     so record that too — no "which sign-in?" prompt straight after logging in
     when the browser also holds an operator org session."""
     max_age = session_manager.admin_cookie_max_age()
     response.set_cookie(settings.platform_admin_session_cookie_name, raw_token, max_age=max_age, **cookie_kwargs())
     response.set_cookie(settings.platform_admin_choice_cookie_name, "local", max_age=max_age, **cookie_kwargs())
+    known_browser.remember(response, known_browser.account_key(email, admin=True))
 
 
 async def _get_pending_admin(request: Request, db: AsyncSession) -> tuple[PlatformAdmin, PlatformAdminMfaPendingChallenge]:
@@ -237,7 +239,9 @@ async def _get_pending_admin(request: Request, db: AsyncSession) -> tuple[Platfo
 
 @router.post("/login", dependencies=[Depends(rate_limiter(login_limiter))])
 async def admin_login(body: AdminLoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> Response:
-    await enforce_password_account(f"admin:{body.email}")
+    await enforce_password_account(
+        known_browser.limiter_key(request, known_browser.account_key(body.email, admin=True))
+    )
     admin = await get_platform_admin_by_email(db, body.email)
     password_ok = admin is not None and await verify_password_async(body.password, admin.password_hash)
     if admin is None:
@@ -300,7 +304,7 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
 
     response = Response(status_code=204)
     response.delete_cookie(_ADMIN_MFA_PENDING_COOKIE, path="/")
-    _set_admin_session_cookies(response, raw_token)
+    _set_admin_session_cookies(response, raw_token, admin.email)
     return response
 
 
@@ -354,7 +358,7 @@ async def admin_enroll_otp_confirm(
 
     response = JSONResponse({"recovery_codes": [plaintext for plaintext, _hash in codes]})
     response.delete_cookie(_ADMIN_MFA_PENDING_COOKIE, path="/")
-    _set_admin_session_cookies(response, raw_token)
+    _set_admin_session_cookies(response, raw_token, admin.email)
     return response
 
 

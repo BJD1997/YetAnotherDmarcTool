@@ -33,6 +33,7 @@ from app.schemas.auth import (
     SetPasswordRequest,
     VerifyOtpRequest,
 )
+from app.services.auth import known_browser
 from app.services.auth import account_reset, entra_oidc, oauth_cookies, pkce, session_manager, totp
 from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.rate_limit import (
@@ -268,7 +269,7 @@ async def _get_pending_user(request: Request, db: AsyncSession) -> tuple[User, M
 
 @router.post("/local-login", dependencies=[Depends(rate_limiter(login_limiter))])
 async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> Response:
-    await enforce_password_account(body.email)
+    await enforce_password_account(known_browser.limiter_key(request, known_browser.account_key(body.email)))
     ip_address, user_agent = client_network_info(request)
     user = await _lookup_across_orgs(db, lambda: get_local_user_by_email(db, body.email))
     if user is None:
@@ -429,6 +430,7 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
 
     response = Response(status_code=204)
     response.delete_cookie(_MFA_PENDING_COOKIE, path="/")
+    known_browser.remember(response, known_browser.account_key(user.email))
     response.set_cookie(
         settings.session_cookie_name,
         raw_session_token,
@@ -542,6 +544,7 @@ async def enroll_otp_confirm(
 
     response = JSONResponse({"recovery_codes": [plaintext for plaintext, _hash in codes]})
     response.delete_cookie(_MFA_PENDING_COOKIE, path="/")
+    known_browser.remember(response, known_browser.account_key(user.email))
     response.set_cookie(
         settings.session_cookie_name,
         raw_session_token,

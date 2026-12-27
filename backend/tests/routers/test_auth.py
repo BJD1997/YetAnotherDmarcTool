@@ -487,3 +487,33 @@ async def test_microsoft_login_passes_the_email_hint(api, monkeypatch):
     monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
     response = await client.get("/api/auth/login", params={"login_hint": "jan@acme.example"}, follow_redirects=False)
     assert response.status_code == 302 and "login_hint=jan%40acme.example" in response.headers["location"]
+
+
+async def test_a_browser_that_signed_in_before_has_its_own_password_counter(api):
+    import httpx
+
+    from app.services.auth.rate_limit import password_account_limiter
+
+    client, owner_factory = api
+    org, _user = await seed_org_and_user(owner_factory, entra=False)
+    password = "correct horse battery staple"
+    local_user = await _seed_local_user_with_password(owner_factory, org, password=password)
+    await client.post("/api/auth/local-login", json={"email": local_user.email, "password": password})
+    await client.post("/api/auth/enroll-otp")
+    secret = pyotp.random_base32()
+    confirmed = await client.post("/api/auth/enroll-otp/confirm", json={"secret": secret, "code": pyotp.TOTP(secret).now()})
+    assert confirmed.status_code == 200
+    await client.post("/api/auth/logout")
+
+    # Someone fills the account's shared counter with wrong passwords.
+    for _ in range(password_account_limiter.max_events):
+        await password_account_limiter.check(local_user.email)
+
+    async with httpx.AsyncClient(
+        transport=client._transport, base_url=client.base_url, headers=client.headers
+    ) as new_browser:
+        refused = await new_browser.post("/api/auth/local-login", json={"email": local_user.email, "password": password})
+    known = await client.post("/api/auth/local-login", json={"email": local_user.email, "password": password})
+
+    assert refused.status_code == 429
+    assert known.status_code == 200
