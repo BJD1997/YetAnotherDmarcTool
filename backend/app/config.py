@@ -305,5 +305,27 @@ class Settings(BaseSettings):
             return self.hosted_reports_mailbox_address.rpartition("@")[2].strip().lower() or None
         return None
 
+    def is_hosted_mailbox(self, address: str | None, imap_host: str | None = None, imap_username: str | None = None) -> bool:
+        """Whether this is the server's shared hosted mailbox, by its address
+        (with or without a +tag) or by its IMAP sign-in. It holds every
+        organization's reports, so no organization may read it as its own:
+        only the hosted poll sorts them by recipient."""
+
+        def mailbox(value: str | None) -> tuple[str, str]:
+            local, _, domain = (value or "").strip().lower().rpartition("@")
+            return local.split("+", 1)[0], domain.rstrip(".")
+
+        if not self.hosted_reports_mailbox_address:
+            return False
+        if address and mailbox(address) == mailbox(self.hosted_reports_mailbox_address):
+            return True
+        return bool(
+            self.hosted_reports_source == "imap"
+            and imap_host
+            and imap_username
+            and imap_host.strip().lower() == (self.hosted_reports_imap_host or "").strip().lower()
+            and imap_username.strip().lower() == (self.hosted_reports_imap_username or "").strip().lower()
+        )
+
 
 settings = Settings()

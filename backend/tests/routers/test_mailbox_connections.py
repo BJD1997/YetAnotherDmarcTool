@@ -163,3 +163,28 @@ async def test_the_sign_in_tenant_is_refused_when_another_org_reads_a_mailbox_in
     response = await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@example.com"})
 
     assert response.status_code == 409
+
+
+async def test_the_hosted_mailbox_cant_be_an_organizations_own(api, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "hosted_reports_mailbox_address", "Reports@Example.com")
+    client, owner_factory = api
+    _org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
+    await login_as(client, owner_factory, user)
+
+    for address in ("reports@example.com", "reports+acme@example.com"):
+        response = await client.put("/api/mailbox-connection", json={"mailbox_address": address})
+        assert response.status_code == 409
+
+
+def test_hosted_mailbox_matches_by_imap_sign_in(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "hosted_reports_mailbox_address", "reports@example.com")
+    monkeypatch.setattr(settings, "hosted_reports_source", "imap")
+    monkeypatch.setattr(settings, "hosted_reports_imap_host", "imap.example.com")
+    monkeypatch.setattr(settings, "hosted_reports_imap_username", "reports-login")
+
+    assert settings.is_hosted_mailbox("other@example.com", "IMAP.example.com", "Reports-Login")
+    assert not settings.is_hosted_mailbox("other@example.com", "imap.example.com", "someone-else")

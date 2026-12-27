@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import text
 
+from app.config import settings
 from app.db.rls import set_org_context
 from app.db.session import async_session_factory, engine
 from app.models.enums import ConsentStatus, JobStatus, JobType, MailboxKind, SyncStatus
@@ -115,6 +116,13 @@ async def _do_poll(organization_id: uuid.UUID, tenant_id: str | None) -> None:
             ):
                 raise RuntimeError(
                     "this mailbox's domain isn't verified any more: add its _yadt-verify TXT record again"
+                )
+            # Also refused when saved; this stops a connection from before
+            # that check, or a hosted mailbox set up later.
+            if settings.is_hosted_mailbox(connection.mailbox_address, connection.imap_host, connection.imap_username):
+                raise RuntimeError(
+                    "this is the server's shared reporting mailbox, which holds every organization's reports: "
+                    "connect another mailbox, or use a hosted reporting address"
                 )
             if connection.kind in (MailboxKind.imap, MailboxKind.google):
                 poll = poll_imap_mailbox if connection.kind == MailboxKind.imap else poll_gmail_mailbox
