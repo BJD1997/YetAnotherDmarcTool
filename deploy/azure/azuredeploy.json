@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "14274028133916203310"
+      "templateHash": "8526485183416508185"
     }
   },
   "parameters": {
@@ -860,7 +860,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "4773859495651823036"
+              "templateHash": "5358986132345885389"
             }
           },
           "parameters": {
@@ -1033,7 +1033,7 @@
               "apiVersion": "2023-07-01",
               "name": "[format('{0}/{1}', parameters('keyVaultName'), 'app-database-url')]",
               "properties": {
-                "value": "[format('postgresql+asyncpg://dmarc_app:{0}@{1}:5432/{2}', parameters('dmarcAppDbPassword'), parameters('pgFqdn'), parameters('databaseName'))]"
+                "value": "[format('postgresql+asyncpg://dmarc_app:{0}@{1}:5432/{2}', uriComponent(parameters('dmarcAppDbPassword')), parameters('pgFqdn'), parameters('databaseName'))]"
               },
               "dependsOn": [
                 "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]"
@@ -1044,7 +1044,7 @@
               "apiVersion": "2023-07-01",
               "name": "[format('{0}/{1}', parameters('keyVaultName'), 'migrate-database-url')]",
               "properties": {
-                "value": "[format('postgresql+asyncpg://{0}:{1}@{2}:5432/{3}', parameters('administratorLogin'), parameters('administratorPassword'), parameters('pgFqdn'), parameters('databaseName'))]"
+                "value": "[format('postgresql+asyncpg://{0}:{1}@{2}:5432/{3}', uriComponent(parameters('administratorLogin')), uriComponent(parameters('administratorPassword')), parameters('pgFqdn'), parameters('databaseName'))]"
               },
               "dependsOn": [
                 "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]"

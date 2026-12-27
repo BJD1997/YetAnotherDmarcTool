@@ -134,7 +134,7 @@ resource sAppDbUrl 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   parent: kv
   name: 'app-database-url'
   properties: {
-    value: 'postgresql+asyncpg://dmarc_app:${dmarcAppDbPassword}@${pgFqdn}:5432/${databaseName}'
+    value: 'postgresql+asyncpg://dmarc_app:${uriComponent(dmarcAppDbPassword)}@${pgFqdn}:5432/${databaseName}'
   }
 }
 
@@ -143,7 +143,7 @@ resource sMigrateDbUrl 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   parent: kv
   name: 'migrate-database-url'
   properties: {
-    value: 'postgresql+asyncpg://${administratorLogin}:${administratorPassword}@${pgFqdn}:5432/${databaseName}'
+    value: 'postgresql+asyncpg://${uriComponent(administratorLogin)}:${uriComponent(administratorPassword)}@${pgFqdn}:5432/${databaseName}'
   }
 }
 
