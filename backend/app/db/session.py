@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 
+from fastapi import Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -69,13 +70,19 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
-async def get_read_db() -> AsyncGenerator[AsyncSession, None]:
+async def get_read_db(db: AsyncSession = Depends(get_db)) -> AsyncGenerator[AsyncSession, None]:
     """Same shape as get_db, routed to the optional read-replica engine when
     DATABASE_READ_URL is configured, or the primary otherwise — invisible to
     a deployment with no replica configured. Used only by report/analytics GET
     endpoints where a brief replica-lag window is acceptable; anything where a
     user might expect to see their own just-made write reflected stays on
     get_db. RLS's SET LOCAL context-setting works identically on a replica
-    session — it's the same schema and policies as the primary."""
+    session — it's the same schema and policies as the primary.
+
+    Without a replica it's the request's own get_db session, so a request
+    holds one connection, not two."""
+    if _read_engine is None:
+        yield db
+        return
     async with _read_session_factory() as session:
         yield session
