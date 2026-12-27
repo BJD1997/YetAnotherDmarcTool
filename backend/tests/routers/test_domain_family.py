@@ -149,3 +149,19 @@ async def test_a_verified_domain_with_reports_is_archived_not_removed(api):
 
     assert response.status_code == 409
     assert response.json()["detail"] == "This domain has report history, so it can't be removed. Archive it instead."
+
+
+async def test_a_large_family_is_capped_to_the_busiest(api, monkeypatch):
+    from app.services import domain_setup
+
+    monkeypatch.setattr(domain_setup, "MAX_FAMILY", 2)
+    client, owner_factory = api
+    org = await _admin(client, owner_factory)
+    await _seen(owner_factory, org, "brand.example", "a.brand.example", "b.brand.example", "c.brand.example")
+
+    response = await client.post("/api/domains/detected", json={"name": "brand.example"})
+
+    assert response.status_code == 201, response.text
+    assert len(response.json()["added"]) == 3  # the root and two subdomains
+    detected = [d["name"] for d in (await client.get("/api/dmarc/detected-domains")).json()]
+    assert len(detected) == 1

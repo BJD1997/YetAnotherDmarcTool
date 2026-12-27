@@ -113,12 +113,17 @@ async def attribute_reports(db: AsyncSession, organization_id: uuid.UUID, domain
     return {"reports": counts["aggregate_reports"], "records": records}
 
 
+# Detected subdomains added with their root in one go.
+MAX_FAMILY = 25
+
+
 async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name: str) -> dict:
     """Adds a domain from Detected domains together with its family:
     - a subdomain goes under its root domain: an added one, or a detected one
       that's added first (the root is then the one to verify); with neither,
       the subdomain is added on its own;
-    - other detected subdomains of that root are added under it as well;
+    - other detected subdomains of that root are added under it as well,
+      the MAX_FAMILY busiest (names in reports are the senders' choice);
     - root-level domains that are really subdomains of it move under it,
       keeping their verification.
     Returns the names added and moved, root first."""
@@ -131,7 +136,8 @@ async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name
     root = next(
         (d for d in sorted(registered_roots, key=lambda d: -len(d.name)) if name.endswith(f".{d.name}")), None
     )
-    detected = [item["name"] for item in await detected_domain_items(db, organization_id)]
+    items = sorted(await detected_domain_items(db, organization_id), key=lambda item: -item["message_volume"])
+    detected = [item["name"] for item in items]
     added: list[Domain] = []
     if root is None:
         root_name = root_domain_name(name)
@@ -147,9 +153,12 @@ async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name
     if name != root.name:
         added.append(await add_domain(db, organization_id, name, parent=root))
 
-    for other in detected:
-        if other.endswith(f".{root.name}") and other not in existing and all(d.name != other for d in added):
-            added.append(await add_domain(db, organization_id, other, parent=root))
+    siblings = [
+        other for other in detected
+        if other.endswith(f".{root.name}") and other not in existing and all(d.name != other for d in added)
+    ]
+    for other in siblings[:MAX_FAMILY]:
+        added.append(await add_domain(db, organization_id, other, parent=root))
 
     moved: list[str] = []
     for other in registered_roots:
@@ -167,6 +176,6 @@ async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name
         moved.append(other.name)
     await db.flush()
 
-    for domain in added:
-        await attribute_reports(db, organization_id, domain.name)
+    # The root's re-match covers everything under it.
+    await attribute_reports(db, organization_id, root.name)
     return {"added": [d.name for d in added], "moved": moved, "root": root.name}

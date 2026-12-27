@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,13 +28,25 @@ async def insert_if_new(
     return (await db.execute(stmt)).first() is not None
 
 
-async def open_notifications(db: AsyncSession, organization_id: uuid.UUID) -> Sequence[Notification]:
+async def open_notifications(
+    db: AsyncSession, organization_id: uuid.UUID, limit: int | None = None
+) -> Sequence[Notification]:
     result = await db.execute(
         select(Notification)
         .where(Notification.organization_id == organization_id, Notification.resolved_at.is_(None))
         .order_by(Notification.created_at.desc())
+        .limit(limit)
     )
     return result.scalars().all()
+
+
+async def count_open(db: AsyncSession, organization_id: uuid.UUID) -> int:
+    result = await db.execute(
+        select(func.count())
+        .select_from(Notification)
+        .where(Notification.organization_id == organization_id, Notification.resolved_at.is_(None))
+    )
+    return result.scalar_one()
 
 
 async def recently_resolved(db: AsyncSession, organization_id: uuid.UUID) -> Sequence[Notification]:

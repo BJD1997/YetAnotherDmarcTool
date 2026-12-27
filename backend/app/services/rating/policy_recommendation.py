@@ -50,7 +50,7 @@ def _note_inherited(recommendation: dict, inherited: InheritedPolicy | None) -> 
     parent gives it today."""
     if inherited is None or inherited.policy is None:
         return
-    if _STRENGTH[recommendation["policy"]] >= _STRENGTH[inherited.policy]:
+    if _STRENGTH.get(recommendation["policy"], 0) >= _STRENGTH.get(inherited.policy, 0):
         return
     recommendation["reasoning"] += (
         f" Today this domain is covered by {inherited.from_domain}'s {inherited.tag}={inherited.policy}: "

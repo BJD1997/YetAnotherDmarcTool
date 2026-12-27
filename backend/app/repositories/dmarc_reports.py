@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, case, column, delete, exists, func, or_, select, true, update
+from sqlalchemy import BigInteger, and_, any_, case, cast, column, delete, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -12,12 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.dismissed_detected_domain import DismissedDetectedDomain
 from app.models.dmarc_aggregate import DmarcAggregateRecord, DmarcAggregateReport
 from app.models.dmarc_forensic import DmarcForensicReport
+from app.db.arrays import INSERT_CHUNK, inet_array
 from app.models.domain import Domain
 from app.models.enums import AuthResult, Disposition, DomainVerificationStatus, ReportSenderCheck, SenderReviewStatus
 from app.models.sender_review import SenderReview
 from app.models.source_ip_identity import SourceIpIdentity
 from app.models.tls_rpt import TlsRptReport
 from app.models.trusted_reporter import TrustedReporter
+from app.services.ingestion.clean_values import policy as clean_policy
 from app.services.ingestion.sender_auth import PASSING_DMARC, decide_sql
 from app.services.pagination import keyset_paginate
 
@@ -437,7 +439,7 @@ async def sender_auth_details(db: AsyncSession, domain_id: UUID, ips: list[str],
         .join(DmarcAggregateReport, DmarcAggregateReport.id == DmarcAggregateRecord.report_id)
         .where(
             DmarcAggregateRecord.domain_id == domain_id,
-            DmarcAggregateRecord.source_ip.in_(ips),
+            DmarcAggregateRecord.source_ip == any_(inet_array(ips)),
             DmarcAggregateReport.date_range_begin >= since,
         )
     )
@@ -461,15 +463,23 @@ async def sender_auth_details(db: AsyncSession, domain_id: UUID, ips: list[str],
     return out
 
 
+def _about_the_domain_itself():
+    """Reports about the domain's own record: a report on a subdomain that
+    has none is matched to its parent, but its policy isn't the parent's."""
+    return func.lower(DmarcAggregateReport.policy_published_domain) == func.lower(Domain.name)
+
+
 async def latest_published_policy_for_domain(db: AsyncSession, domain_id: UUID) -> str | None:
-    return (
+    value = (
         await db.execute(
             select(DmarcAggregateReport.policy_p)
-            .where(DmarcAggregateReport.domain_id == domain_id)
+            .join(Domain, Domain.id == DmarcAggregateReport.domain_id)
+            .where(DmarcAggregateReport.domain_id == domain_id, _about_the_domain_itself())
             .order_by(DmarcAggregateReport.received_at.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
+    return clean_policy(value)
 
 
 async def policy_p_by_day_since(db: AsyncSession, domain_id: UUID, since: datetime) -> Sequence:
@@ -481,7 +491,12 @@ async def policy_p_by_day_since(db: AsyncSession, domain_id: UUID, since: dateti
     return (
         await db.execute(
             select(day_col, DmarcAggregateReport.policy_p)
-            .where(DmarcAggregateReport.domain_id == domain_id, DmarcAggregateReport.date_range_begin >= since)
+            .join(Domain, Domain.id == DmarcAggregateReport.domain_id)
+            .where(
+                DmarcAggregateReport.domain_id == domain_id,
+                DmarcAggregateReport.date_range_begin >= since,
+                _about_the_domain_itself(),
+            )
             .distinct()
             .order_by(day_col.desc())
         )
@@ -553,20 +568,21 @@ async def upsert_missing_sender_reviews_multi(
     tolerance."""
     if not missing:
         return
-    stmt = pg_insert(SenderReview).values(
-        [
-            {
-                "id": uuid4(),
-                "organization_id": organization_id,
-                "domain_id": domain_id,
-                "service_label": label,
-                "status": SenderReviewStatus.pending.value,
-            }
-            for domain_id, label in missing
-        ]
-    )
-    stmt = stmt.on_conflict_do_nothing(index_elements=["domain_id", "service_label"])
-    await db.execute(stmt)
+    for start in range(0, len(missing), INSERT_CHUNK):
+        stmt = pg_insert(SenderReview).values(
+            [
+                {
+                    "id": uuid4(),
+                    "organization_id": organization_id,
+                    "domain_id": domain_id,
+                    "service_label": label,
+                    "status": SenderReviewStatus.pending.value,
+                }
+                for domain_id, label in missing[start:start + INSERT_CHUNK]
+            ]
+        )
+        stmt = stmt.on_conflict_do_nothing(index_elements=["domain_id", "service_label"])
+        await db.execute(stmt)
     await db.flush()
 
 
@@ -908,7 +924,7 @@ async def unmatched_tls_rpt_domain_counts(db: AsyncSession, organization_id: UUI
         select(
             TlsRptReport.policy_domain,
             func.count(func.distinct(TlsRptReport.id)),
-            func.coalesce(func.sum(TlsRptReport.summary_success_count + TlsRptReport.summary_failure_count), 0),
+            func.coalesce(func.sum(cast(TlsRptReport.summary_success_count, BigInteger) + cast(TlsRptReport.summary_failure_count, BigInteger)), 0),
         )
         .where(TlsRptReport.organization_id == organization_id, TlsRptReport.domain_id.is_(None))
         .group_by(TlsRptReport.policy_domain)

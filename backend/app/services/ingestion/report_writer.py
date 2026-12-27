@@ -31,6 +31,7 @@ from app.repositories.dmarc_reports import (
     trusted_reporter_domains,
     update_record_domain_id_for_header_from,
 )
+from app.services.ingestion import clean_values as clean
 from app.services.ingestion.domain_matcher import match_domain
 from app.services.ingestion.sender_auth import UNCHECKED, SenderAuth, claimed_domain, decide, is_authentic_reporter
 
@@ -73,8 +74,8 @@ def aggregate_report_row(
         date_range_begin=_parse_agg_datetime(metadata["begin_date"]),
         date_range_end=_parse_agg_datetime(metadata["end_date"]),
         policy_published_domain=policy["domain"],
-        policy_p=policy.get("p"),
-        policy_sp=policy.get("sp"),
+        policy_p=clean.policy(policy.get("p")),
+        policy_sp=clean.policy(policy.get("sp")),
         policy_pct=int(policy["pct"]) if policy.get("pct") not in (None, "") else None,
         policy_adkim=policy.get("adkim"),
         policy_aspf=policy.get("aspf"),
@@ -100,14 +101,14 @@ def aggregate_record_row(
         report_id=report_id,
         domain_id=domain_id,
         source_ip=record["source"]["ip_address"],
-        count=record["count"],
+        count=clean.count(record["count"]),
         disposition=Disposition(evaluated["disposition"]),
         dkim_result=AuthResult(evaluated["dkim"]),
         spf_result=AuthResult(evaluated["spf"]),
         header_from=identifiers["header_from"],
         envelope_from=identifiers.get("envelope_from"),
         envelope_to=identifiers.get("envelope_to"),
-        auth_results=record.get("auth_results") or {},
+        auth_results=clean.auth_results(record.get("auth_results")),
         policy_evaluated_reasons=evaluated.get("policy_override_reasons") or None,
         sender_verified=verified,
         created_at=created_at,
@@ -217,8 +218,8 @@ def tls_rpt_row(
         policy_type=TlsRptPolicyType(policy["policy_type"]),
         policy_domain=policy["policy_domain"],
         policy_string={"policy_strings": policy.get("policy_strings")},
-        summary_success_count=policy.get("successful_session_count") or 0,
-        summary_failure_count=policy.get("failed_session_count") or 0,
+        summary_success_count=clean.count(policy.get("successful_session_count")),
+        summary_failure_count=clean.count(policy.get("failed_session_count")),
         failure_details=policy.get("failure_details") or None,
         source_message_id=source_message_id,
         received_at=now,
