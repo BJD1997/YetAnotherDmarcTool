@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.config import settings
 from app.db.base import Base
+from app.db.rls_keys import sync_context_keys
 import app.models  # noqa: F401  (registers all models on Base.metadata)
 
 config = context.config
@@ -37,6 +38,8 @@ def do_run_migrations(connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
         context.run_migrations()
+    with connection.begin():
+        sync_context_keys(connection)
 
 
 async def run_migrations_online() -> None:

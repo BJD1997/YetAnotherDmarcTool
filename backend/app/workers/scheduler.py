@@ -25,7 +25,7 @@ import time
 import uuid
 
 from app.config import settings
-from app.db.rls import set_platform_admin_context
+from app.db.rls import enforce_signed_context, set_platform_admin_context
 from app.db.session import assert_rls_enforced, async_session_factory
 from app.repositories.mailbox_connections import list_orgs_with_granted_mailbox_connections
 from app.services.auth.rate_limit import prune_rate_limit_hits
@@ -116,11 +116,16 @@ async def _leadership_loop(leader: LeaderLock) -> None:
     # first tick after (re)election fires everything (idempotent + deduped).
     last: dict[str, float] = {}
     last_reap = 0.0
+    signed_only = False
     while True:
         try:
             if await leader.try_acquire():
                 now = time.monotonic()
                 async with async_session_factory() as db:
+                    # Only as leader: then the previous version's worker, which
+                    # doesn't sign, has stopped.
+                    if not signed_only:
+                        signed_only = await enforce_signed_context(db)
                     for job_type, interval in _SINGLETON_INTERVALS.items():
                         if now - last.get(job_type, -1e18) >= interval:
                             await queue.enqueue(db, job_type, dedupe_key=job_type)
