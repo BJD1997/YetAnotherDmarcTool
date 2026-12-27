@@ -19,7 +19,10 @@ async def update_request(db: AsyncSession = Depends(get_db)) -> dict:
     """The release an admin asked to install, for the Azure updater job (see
     updater/azure_update.py). Public on purpose: the job has no app session,
     and the version is no secret — the job still refuses anything that isn't
-    a real release newer than what's running."""
+    a real release newer than what's running. Only that job reads it, so
+    it's served only where the job exists."""
+    if not settings.azure_self_update_available:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     state = await update_check.get_or_create_state(db)
     return {"id": state.request_id, "version": state.requested_version, "rehearsal": state.requested_rehearsal}
 

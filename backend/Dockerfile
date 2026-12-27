@@ -32,6 +32,10 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
+# uvicorn's --ws option, for whichever command starts it (compose files set
+# their own): the app has no WebSocket routes, so handshakes aren't parsed.
+ENV UVICORN_WS=none
+
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install -r requirements.txt
 

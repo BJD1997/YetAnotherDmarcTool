@@ -57,6 +57,10 @@ async def test_triggering_records_the_requested_version_for_the_updater(api, mon
         state.request_id = None
         state.latest_version = "v0.1.5-rc2"
         await db.commit()
+    # Without the Azure updater job there's no reader, so nothing to serve.
+    monkeypatch.setattr(settings, "azure_updater_job_id", None)
+    assert (await client.get("/api/update-request")).status_code == 404
+    monkeypatch.setattr(settings, "azure_updater_job_id", "/subscriptions/s/resourceGroups/rg/providers/Microsoft.App/jobs/yadt-updater")
     assert (await client.get("/api/update-request")).json() == {"id": None, "version": None, "rehearsal": False}
 
     monkeypatch.setattr(settings, "app_version", "v0.1.5-rc1")

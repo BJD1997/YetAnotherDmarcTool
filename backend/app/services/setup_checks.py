@@ -28,6 +28,8 @@ TIP_PREFIX = "SETUP TIP: "
 _CONFIG_DOCS = "https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Configuration-Reference"
 DEFAULT_PUBLIC_BASE_URL = "http://localhost:8000"
 UPDATER_TOKEN_MIN_CHARS = 32
+# UPDATE_CHECK_REPO's default (app/config.py), whose images the deployment files name.
+ORIGINAL_REPO = "BJD1997/YetAnotherDmarcTool"
 _ENV_HINT = "in the environment (the .env file, or the stack's environment variables in Portainer) and redeploy"
 # Requests from inside the stack (health checks, the updater) aren't judged.
 _UNJUDGED_PATHS = ("/api/health", "/api/update-request")
@@ -180,6 +182,12 @@ def config_problems() -> list[str]:
             "api replace the app's containers, so it should be hard to guess: generate one with: "
             f"openssl rand -hex 32 — and set it {_ENV_HINT}."
         )
+    if settings.self_update_available and not settings.update_check_enabled:
+        found.append(
+            "UPDATE_CHECK_ENABLED=false also turns off Update now: without the check no newer version is ever found, "
+            "while the updater keeps running with its access. Turn the check back on, or remove the updater "
+            f"(leave UPDATER_SHARED_SECRET unset and stop the updater container) {_ENV_HINT}."
+        )
     return found
 
 
@@ -193,6 +201,13 @@ def config_tips() -> list[str]:
             "update from the admin console instead, set UPDATER_SHARED_SECRET (openssl rand -hex 32), "
             "PORTAINER_URL, PORTAINER_API_KEY (a Portainer access token) and PORTAINER_STACK_ID (the id= in "
             "the stack's Portainer address). See https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Deploying-with-Portainer"
+        )
+    if settings.self_update_available and settings.update_check_repo.strip().lower() != ORIGINAL_REPO.lower():
+        tips.append(
+            f"UPDATE_CHECK_REPO is {settings.update_check_repo}, so the admin console shows that repository's "
+            "releases, but Update now installs the images that your deployment files name (the image: lines in "
+            "docker-compose.yml). If those are still the original project's, change them too, or Update now "
+            "replaces your build with the original's."
         )
     if not settings.entra_sso_client_id:
         tips.append(

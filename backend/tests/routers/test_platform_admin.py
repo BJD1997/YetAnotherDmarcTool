@@ -685,7 +685,7 @@ async def test_job_runs_summary_marks_last_failure_recovered_after_a_later_succe
     assert body["last_failure"]["recovered"] is True
 
 
-async def test_entra_consent_callback_success():
+async def test_entra_consent_callback_success(monkeypatch):
     """Unauthenticated, no DB fixture needed — this endpoint does no DB
     writes at all (see its own docstring)."""
     import httpx
@@ -694,18 +694,23 @@ async def test_entra_consent_callback_success():
     from app.main import app
 
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        monkeypatch.setattr(settings, "entra_mail_client_id", None)
+        off = await client.get("/api/admin/entra/consent-callback")
+        monkeypatch.setattr(settings, "entra_mail_client_id", "mail-app")
         response = await client.get("/api/admin/entra/consent-callback")
 
+    assert off.status_code == 404  # no mail app, no consent link that leads here
     assert response.status_code == 200
     assert "Mail access granted" in response.text
 
 
-async def test_entra_consent_callback_error():
+async def test_entra_consent_callback_error(monkeypatch):
     import httpx
     from httpx import ASGITransport
 
     from app.main import app
 
+    monkeypatch.setattr(settings, "entra_mail_client_id", "mail-app")
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
             "/api/admin/entra/consent-callback", params={"error": "access_denied", "error_description": "User declined"}

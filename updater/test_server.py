@@ -143,3 +143,24 @@ def test_portainer_mode_without_its_settings_says_what_is_missing(monkeypatch):
             assert "PORTAINER_API_KEY" in json.loads(exc.read())["error"]
     finally:
         httpd.shutdown()
+
+
+def test_the_floor_is_the_highest_known_version(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("FOO=1\nIMAGE_TAG=v0.3.0-beta30\n")
+    monkeypatch.setattr(server, "WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(server, "ENV_FILE", ".env")
+    monkeypatch.setattr(server, "_installed", None)
+
+    # The api reporting an older version doesn't allow a downgrade.
+    assert server.version_floor("v0.3.0-beta2") == "v0.3.0-beta30"
+    assert server.version_floor("v0.3.0-beta31") == "v0.3.0-beta31"
+    monkeypatch.setattr(server, "_installed", "v0.3.0-rc1")
+    assert server.version_floor("v0.3.0-beta31") == "v0.3.0-rc1"
+
+
+def test_a_dev_build_with_no_release_tag_stays_a_dev_build(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("IMAGE_TAG=latest\n")
+    monkeypatch.setattr(server, "WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(server, "ENV_FILE", ".env")
+    monkeypatch.setattr(server, "_installed", None)
+    assert server.version_floor("dev") == "dev"

@@ -311,6 +311,7 @@ async def _mock_entra_success(monkeypatch, *, tenant_id: str, object_id: str, em
 
     monkeypatch.setattr("app.routers.auth.entra_oidc.exchange_code_for_tokens", _fake_exchange)
     monkeypatch.setattr("app.routers.auth.entra_oidc.validate_id_token", _fake_validate)
+    monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
 
 
 async def _sign_in_with_microsoft(client, monkeypatch, *, tenant_id: str, object_id: str, email: str) -> str:
@@ -399,8 +400,30 @@ async def test_callback_organization_not_provisioned(api, monkeypatch):
     assert "organization_not_provisioned" in response.headers["location"]
 
 
-async def test_callback_invalid_state(api):
+async def test_callback_404_when_sso_disabled(api, monkeypatch):
     client, _owner_factory = api
+    called = []
+
+    async def _exchange(**kwargs):
+        called.append(kwargs)
+        return {}
+
+    monkeypatch.setattr("app.routers.auth.entra_oidc.exchange_code_for_tokens", _exchange)
+    client.cookies.set("oauth_state", "matching-state")
+    client.cookies.set("oauth_verifier", "verifier")
+    client.cookies.set("oauth_nonce", "test-nonce")
+
+    response = await client.get(
+        "/api/auth/callback", params={"code": "auth-code", "state": "matching-state"}, follow_redirects=False
+    )
+
+    assert response.status_code == 404
+    assert called == []
+
+
+async def test_callback_invalid_state(api, monkeypatch):
+    client, _owner_factory = api
+    monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
     client.cookies.set("oauth_state", "cookie-state")
     client.cookies.set("oauth_verifier", "verifier")
 
@@ -414,11 +437,19 @@ async def test_callback_invalid_state(api):
     assert "invalid_state" in response.headers["location"]
 
 
-async def test_callback_entra_error_param(api):
+async def test_callback_entra_error_param(api, monkeypatch):
     client, _owner_factory = api
+    monkeypatch.setattr("app.routers.auth.settings.entra_sso_client_id", "client-id")
+    # Without this browser's sign-in state the error isn't acted on.
     response = await client.get("/api/auth/callback", params={"error": "access_denied"}, follow_redirects=False)
+    assert response.headers["location"] == "/login?error=invalid_state"
+
+    client.cookies.set("oauth_state", "matching-state")
+    response = await client.get(
+        "/api/auth/callback", params={"error": "access_denied", "state": "matching-state"}, follow_redirects=False
+    )
     assert response.status_code == 302
-    assert "access_denied" in response.headers["location"]
+    assert response.headers["location"] == "/login?error=access_denied"
 
 
 async def test_sign_in_lookup_reads_across_orgs_only_for_that_lookup(api, app_sessionmaker):

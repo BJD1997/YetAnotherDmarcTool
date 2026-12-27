@@ -26,7 +26,7 @@ import shlex
 import subprocess
 import threading
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import portainer_update
 
@@ -76,6 +76,32 @@ def _running_version() -> str | None:
             return json.load(resp).get("version")
     except (OSError, ValueError):
         return None
+
+
+# The newest version this process installed.
+_installed: str | None = None
+
+
+def get_env_var(path: str, key: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.lstrip().startswith(f"{key}="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        return None
+    return None
+
+
+def version_floor(reported: str | None) -> str | None:
+    """The version an update must be newer than. The api reports what it
+    runs, but the api is also the caller, so the env file's IMAGE_TAG and
+    the last version installed here count too: the highest one wins."""
+    known = [v for v in (reported, get_env_var(f"{WORKSPACE}/{ENV_FILE}", "IMAGE_TAG"), _installed) if v]
+    releases = [v for v in known if _parse_version(v) is not None]
+    if not releases:
+        return reported
+    return max(releases, key=_parse_version)
 SHARED_SECRET = os.environ.get("UPDATER_SHARED_SECRET", "")
 # Both docker-compose.yml (the real instance) and docker-compose.demo.yml
 # (the isolated public demo) share this same image and mount the same
@@ -243,6 +269,9 @@ def _self_update(version: str, compose: list[str], env: dict) -> None:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # A stalled client is dropped instead of holding the server.
+    timeout = 10
+
     def do_POST(self) -> None:
         if self.path != "/trigger":
             self.send_response(404)
@@ -275,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"error": problem}).encode())
             return
 
-        refusal = check_requested_version(version, _running_version())
+        refusal = check_requested_version(version, version_floor(_running_version()))
         if refusal is not None:
             self.send_response(409)
             self.send_header("Content-Type", "application/json")
@@ -292,6 +321,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"status": "started", "version": version}).encode())
 
+        global _installed
+        _installed = version
         target = _run_portainer_update if portainer_update.portainer_mode() else _run_update
         threading.Thread(target=target, args=(version,), daemon=True).start()
 
@@ -301,12 +332,16 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     if not SHARED_SECRET:
-        print("WARNING: UPDATER_SHARED_SECRET is unset — every request will be rejected", flush=True)
+        print("UPDATER_SHARED_SECRET is unset — in-app updates are off, so nothing listens here", flush=True)
+        # Waits instead of exiting: `restart: unless-stopped` would otherwise
+        # start this container again and again.
+        threading.Event().wait()
     if portainer_update.portainer_mode():
         problem = portainer_update.config_problem()
         print(f"SETUP PROBLEM: {problem}" if problem else "configured for Portainer stack updates", flush=True)
     else:
         print(f"configured for {COMPOSE_FILE} (env: {ENV_FILE})", flush=True)
-    server = ThreadingHTTPServer(("0.0.0.0", 9999), Handler)
+    # One request at a time: only the api calls this.
+    server = HTTPServer(("0.0.0.0", 9999), Handler)
     print("updater listening on :9999", flush=True)
     server.serve_forever()

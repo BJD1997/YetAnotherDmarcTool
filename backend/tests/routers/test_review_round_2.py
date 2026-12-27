@@ -168,6 +168,7 @@ def _mock_entra(monkeypatch, *, tenant_id: str, object_id: str, exchange_error: 
 
     monkeypatch.setattr(entra_oidc, "exchange_code_for_tokens", _exchange)
     monkeypatch.setattr(entra_oidc, "validate_id_token", _validate)
+    monkeypatch.setattr(settings, "entra_sso_client_id", "client-id")
 
 
 async def _callback(client):

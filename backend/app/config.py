@@ -293,7 +293,10 @@ class Settings(BaseSettings):
             return bool(self.hosted_reports_imap_host and self.hosted_reports_imap_username and self.hosted_reports_imap_password)
         if self.hosted_reports_source == "google":
             return bool(self.google_mail_service_account_file or self.google_mail_service_account_json)
-        return bool(self.hosted_reports_tenant_id and self.entra_mail_client_id and self.entra_mail_client_secret)
+        # On Azure the api never gets the mail app's secret: only the worker
+        # does, and it reads the mailbox (see deploy/azure/modules/apps.bicep).
+        has_secret = bool(self.entra_mail_client_secret) or self.deployment_platform == "azure-container-apps"
+        return bool(self.hosted_reports_tenant_id and self.entra_mail_client_id and has_secret)
 
     @property
     def hosted_reports_domain(self) -> str | None:

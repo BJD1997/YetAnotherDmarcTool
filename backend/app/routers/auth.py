@@ -1,4 +1,5 @@
 import secrets
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -109,6 +110,9 @@ async def login(login_hint: str | None = Query(default=None, max_length=320)) ->
 
 @router.get("/callback", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])
 async def callback(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    # Same as /login: nothing below runs on a server without Microsoft sign-in.
+    if not settings.entra_sso_client_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     if request.cookies.get(oauth_cookies.MODE) == "test":
         # Settings → Sign-in testing Microsoft before saving it.
         from app.routers.sign_in_settings import finish_test
@@ -118,21 +122,23 @@ async def callback(request: Request, db: AsyncSession = Depends(get_db)) -> Resp
             return await finish_test(request, db, cookies)
     ip_address, user_agent = client_network_info(request)
 
-    if request.query_params.get("error"):
-        await record_sign_in_event(
-            db, result=SignInResult.failure, auth_method=AuthMethod.entra,
-            failure_reason="entra_error", ip_address=ip_address, user_agent=user_agent,
-        )
-        await db.commit()
-        return RedirectResponse(f"/login?error={request.query_params['error']}", status_code=302)
-
     code = request.query_params.get("code")
     state = request.query_params.get("state")
     cookie_state = request.cookies.get(_OAUTH_STATE_COOKIE)
     verifier = request.cookies.get(_OAUTH_VERIFIER_COOKIE)
     nonce = request.cookies.get(_OAUTH_NONCE_COOKIE)
+    state_matches = bool(state and cookie_state and secrets.compare_digest(state, cookie_state))
 
-    if not code or not state or not cookie_state or not secrets.compare_digest(state, cookie_state) or not verifier or not nonce:
+    # Microsoft's error answer only counts for a sign-in this browser started.
+    if state_matches and request.query_params.get("error"):
+        await record_sign_in_event(
+            db, result=SignInResult.failure, auth_method=AuthMethod.entra,
+            failure_reason="entra_error", ip_address=ip_address, user_agent=user_agent,
+        )
+        await db.commit()
+        return RedirectResponse(f"/login?{urlencode({'error': request.query_params['error'][:100]})}", status_code=302)
+
+    if not code or not state_matches or not verifier or not nonce:
         await record_sign_in_event(
             db, result=SignInResult.failure, auth_method=AuthMethod.entra,
             failure_reason="invalid_state", ip_address=ip_address, user_agent=user_agent,

@@ -170,6 +170,9 @@ async def entra_consent_callback(request: Request) -> HTMLResponse:
     set_mailbox_connection's docstring), not derived from this redirect,
     and whoever lands here (often a Global Admin, not necessarily someone
     with a dashboard login at all) has nothing to authenticate as anyway."""
+    # Without the mail app there's no consent link that leads here.
+    if not settings.entra_mail_client_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     error = request.query_params.get("error")
     if error:
         # error/error_description are attacker-controllable query params
