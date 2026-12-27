@@ -5,6 +5,13 @@ import type { Domain } from "../api/types";
 import type { ActionItem, Posture, SenderInventoryRow, SenderReviewUpdate, TrendPoint } from "../api/overview";
 import { queryKeys } from "./queryKeys";
 
+function scope(domainId: string | null, days?: number): string {
+  const query = new URLSearchParams();
+  if (days !== undefined) query.set("days", String(days));
+  if (domainId) query.set("domain_id", domainId);
+  return query.toString();
+}
+
 export function useHealth() {
   // Rechecked every 5 minutes and when the tab gets focus, so an open tab
   // notices an update (see UpdatedBanner).
@@ -18,15 +25,15 @@ export function useHealth() {
 }
 
 export function useTrend(domainId: string | null, days: number) {
-  return useQuery({ queryKey: queryKeys.trend(domainId, days), queryFn: () => api.get<TrendPoint[]>(`/dmarc/trend?days=${days}${domainId ? `&domain_id=${domainId}` : ""}`) });
+  return useQuery({ queryKey: queryKeys.trend(domainId, days), queryFn: () => api.get<TrendPoint[]>(`/dmarc/trend?${scope(domainId, days)}`) });
 }
 
 export function usePosture(domainId: string | null, days: number) {
-  return useQuery({ queryKey: queryKeys.posture(domainId, days), queryFn: () => api.get<Posture>(`/dmarc/posture?days=${days}${domainId ? `&domain_id=${domainId}` : ""}`) });
+  return useQuery({ queryKey: queryKeys.posture(domainId, days), queryFn: () => api.get<Posture>(`/dmarc/posture?${scope(domainId, days)}`) });
 }
 
 export function useOverviewActionQueue(domainId: string | null) {
-  return useQuery({ queryKey: queryKeys.actionQueue(domainId), queryFn: () => api.get<ActionItem[]>(`/action-queue${domainId ? `?domain_id=${domainId}` : ""}`) });
+  return useQuery({ queryKey: queryKeys.actionQueue(domainId), queryFn: () => api.get<ActionItem[]>(`/action-queue${domainId ? `?${scope(domainId)}` : ""}`) });
 }
 
 interface MergedSenderInventoryRow extends SenderInventoryRow { domain_id: string; domain_name: string }

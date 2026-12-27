@@ -18,9 +18,15 @@ import { useOnboardingStatus } from "../hooks/useOnboarding";
 import { useCurrentOrganization } from "../hooks/useOrganization";
 import { useAdminUpdates } from "../hooks/useAdmin";
 
+// Quoted, and text a spreadsheet would read as a formula gets a leading '.
+export function csvCell(value: string | number | null | undefined): string {
+  let text = value == null ? "" : String(value);
+  if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return typeof value === "string" ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
 export default function Overview() {
   const [params, setParams] = useSearchParams();
-  const domainId = params.get("domain");
   const requestedDays = Number(params.get("days") ?? "30");
   const days = (DATE_RANGE_PRESETS as readonly number[]).includes(requestedDays) ? requestedDays : 30;
   const { user } = useAuth();
@@ -29,6 +35,8 @@ export default function Overview() {
   // The domain picker and the Senders list only cover verified domains:
   // there's nothing to show for one until it's verified.
   const verifiedDomains = (domains ?? []).filter((d) => d.verification_status === "verified");
+  const selectedDomain = verifiedDomains.find((d) => d.id === params.get("domain"));
+  const domainId = selectedDomain?.id ?? null;
   const { data: onboarding, isLoading: onboardingLoading } = useOnboardingStatus();
   const { data: org } = useCurrentOrganization();
   // Same population that can reach /admin at all — a plain org user would
@@ -53,22 +61,25 @@ export default function Overview() {
   }
 
   async function handleExport() {
-    const suffix = `days=${days}${domainId ? `&domain_id=${domainId}` : ""}`;
+    const query = new URLSearchParams({ days: String(days) });
+    if (domainId) query.set("domain_id", domainId);
+    const suffix = query.toString();
     const [trend, posture] = await Promise.all([
       api.get<TrendPoint[]>(`/dmarc/trend?${suffix}`),
       api.get<Posture>(`/dmarc/posture?${suffix}`),
     ]);
 
-    const lines = [
-      `# YetAnotherDmarcTool overview export — ${domainId ?? "all domains"}, last ${days} days`,
-      `# compliance_pct,${posture.compliance_pct ?? ""}`,
-      `# failed_volume,${posture.failed_volume}`,
-      `# new_sender_count,${posture.new_sender_count}`,
-      `# ready_to_enforce_count,${posture.ready_to_enforce_count}`,
-      "",
-      "date,total,dmarc_pass,spf_aligned,dkim_aligned,rejected",
-      ...trend.map((t) => [t.date, t.total, t.dmarc_pass, t.spf_aligned, t.dkim_aligned, t.rejected].join(",")),
+    const rows: (string | number | null)[][] = [
+      [`# YetAnotherDmarcTool overview export — ${selectedDomain?.name ?? "all domains"}, last ${days} days`],
+      ["# compliance_pct", posture.compliance_pct],
+      ["# failed_volume", posture.failed_volume],
+      ["# new_sender_count", posture.new_sender_count],
+      ["# ready_to_enforce_count", posture.ready_to_enforce_count],
+      [],
+      ["date", "total", "dmarc_pass", "spf_aligned", "dkim_aligned", "rejected"],
+      ...trend.map((t) => [t.date, t.total, t.dmarc_pass, t.spf_aligned, t.dkim_aligned, t.rejected]),
     ];
+    const lines = rows.map((row) => row.map(csvCell).join(","));
 
     const blob = new Blob([lines.join("\n")], { type: "text/csv" });
     const url = URL.createObjectURL(blob);

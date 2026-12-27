@@ -13,12 +13,25 @@ const TABS: { to: string; label: string; end?: boolean }[] = [
   { to: "tls-reports", label: "TLS reports" },
 ];
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default function DomainDetailLayout() {
-  const { domainId } = useParams<{ domainId: string }>();
+  const { domainId: param } = useParams<{ domainId: string }>();
+  const domainId = param && UUID.test(param) ? param : undefined;
 
-  const { data: domain } = useDomain(domainId);
+  const { data: domain, isError } = useDomain(domainId);
 
-  if (!domainId) return null;
+  if (!domainId || isError) {
+    return (
+      <section>
+        <Link to="/domains" className="back-link">
+          <ArrowLeft size={14} />
+          Domains
+        </Link>
+        <p className="muted">Domain not found.</p>
+      </section>
+    );
+  }
 
   return (
     <section>

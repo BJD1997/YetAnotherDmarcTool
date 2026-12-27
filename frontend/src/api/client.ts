@@ -35,6 +35,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
 
+  // Refuse . and .. segments, plain or encoded.
+  if (/(^|\/)(\.|%2e){1,2}(\/|\?|$)/i.test(path.split("?")[0] + "/")) {
+    throw new ApiError(400, "invalid request path");
+  }
   const res = await fetch(`/api${path}`, { ...init, method, headers, credentials: "include" });
 
   if (!res.ok) {

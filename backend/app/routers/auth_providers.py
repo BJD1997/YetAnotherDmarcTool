@@ -168,7 +168,9 @@ async def oidc_start(
 ) -> RedirectResponse:
     # A link from another site goes to the sign-in page first, where the
     # visitor has to click to continue.
-    if request.headers.get("sec-fetch-site") == "cross-site":
+    # A script's fetch() can't start a sign-in either.
+    fetch_mode = request.headers.get("sec-fetch-mode")
+    if request.headers.get("sec-fetch-site") == "cross-site" or fetch_mode not in (None, "navigate"):
         return RedirectResponse(f"/login/{quote(org, safe='')}", status_code=302)
     organization = await get_organization_by_slug(db, org)
     if organization is None or organization.sign_in_provider != "oidc" or organization.status != OrganizationStatus.active:

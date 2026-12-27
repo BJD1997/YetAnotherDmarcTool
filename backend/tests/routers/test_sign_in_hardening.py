@@ -70,6 +70,17 @@ async def test_cross_site_oidc_start_goes_to_the_sign_in_page_first(api):
     assert response.headers["location"] == "/login/acme"
 
 
+async def test_oidc_start_from_a_script_goes_to_the_sign_in_page(api):
+    client, _ = api
+    response = await client.get(
+        "/api/auth/oidc/start?org=acme",
+        headers={"sec-fetch-site": "same-origin", "sec-fetch-mode": "cors"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    assert response.headers["location"] == "/login/acme"
+
+
 async def _local_member(owner_factory, org, status):
     from app.models.enums import AuthMethod, UserRole
     from app.models.user import User

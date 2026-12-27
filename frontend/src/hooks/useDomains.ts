@@ -18,7 +18,7 @@ export function useDomains(options: DomainsOptions = {}) {
 export function useDomain(domainId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.domains.detail(domainId ?? ""),
-    queryFn: () => api.get<Domain>(`/domains/${domainId}`),
+    queryFn: () => api.get<Domain>(`/domains/${encodeURIComponent(domainId ?? "")}`),
     enabled: !!domainId,
   });
 }
