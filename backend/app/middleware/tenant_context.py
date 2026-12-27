@@ -141,6 +141,8 @@ async def _operator_org_candidate(request: Request, db: AsyncSession) -> AdminPr
         and user.role == UserRole.org_admin
         and org is not None
         and org.is_operator
+        # Its login is public, and enforce_demo_read_only skips /api/admin/.
+        and not org.is_demo_read_only
         and org.status == OrganizationStatus.active
     ):
         return AdminPrincipal(id=user.id, email=user.email, auth_type="operator_org", organization_name=org.name)

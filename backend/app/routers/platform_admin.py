@@ -597,6 +597,12 @@ async def update_organization(
                 status.HTTP_400_BAD_REQUEST,
                 "you can't remove admin console access from your own organization — ask another operator or use the break-glass login",
             )
+        # The demo login's password is public and has no second factor.
+        if body.is_operator and org.is_demo_read_only:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "this is the public demo organization: anyone can sign in to it, so it can't get admin console access",
+            )
         org.is_operator = body.is_operator
     if body.name is not None:
         org.name = body.name
