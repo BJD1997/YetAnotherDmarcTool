@@ -206,11 +206,13 @@ live_dns_limiter = RateLimiter("live-dns", max_events=60, window_seconds=300)
 recheck_limiter = RateLimiter("recheck", max_events=10, window_seconds=300)
 # Adding domains, per organization.
 domain_add_limiter = RateLimiter("domain-add", max_events=60, window_seconds=3600)
+# Adding local teammates, per organization.
+teammate_add_limiter = RateLimiter("teammate-add", max_events=30, window_seconds=3600)
 # Live DNS walks from the SPF builder, per user.
 spf_evaluate_limiter = RateLimiter("spf-evaluate", max_events=60, window_seconds=300)
 
 ALL_LIMITERS = (
     login_limiter, otp_limiter, sign_in_lookup_limiter, otp_account_limiter, otp_account_daily_limiter,
     password_account_limiter, hosted_address_limiter, spf_evaluate_limiter,
-    live_dns_limiter, recheck_limiter, domain_add_limiter,
+    live_dns_limiter, recheck_limiter, domain_add_limiter, teammate_add_limiter,
 )

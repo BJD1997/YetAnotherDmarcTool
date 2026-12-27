@@ -11,12 +11,14 @@ from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.enums import SignInResult
+from app.models.enums import AuthMethod, SignInResult, UserStatus
 from app.models.mfa_pending_challenge import MfaPendingChallenge
+from app.models.organization import Organization
 from app.models.password_setup_token import PasswordSetupToken
-from app.models.user import User
+from app.models.user import DISABLED_BY_SWITCH, User
 from app.models.user_recovery_code import UserRecoveryCode
-from app.services.auth import totp
+from app.repositories.users import list_users_for_org
+from app.services.auth import session_manager, totp
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
 from app.services.auth.tokens import new_opaque_token
 
@@ -46,6 +48,41 @@ async def cancel_pending_logins(db: AsyncSession, user: User) -> None:
     """Drops half-finished logins (password checked, MFA step pending) so a
     reset can't be raced by someone already past the password step."""
     await db.execute(delete(MfaPendingChallenge).where(MfaPendingChallenge.user_id == user.id))
+
+
+async def void_setup_links(db: AsyncSession, user: User) -> None:
+    await db.execute(
+        update(PasswordSetupToken)
+        .where(PasswordSetupToken.user_id == user.id, PasswordSetupToken.used_at.is_(None))
+        .values(used_at=datetime.now(timezone.utc))
+    )
+
+
+async def end_access(db: AsyncSession, user: User) -> None:
+    """Signs the account out everywhere: sessions, half-finished logins and
+    unused setup links."""
+    await session_manager.revoke_user_sessions(db, user.id)
+    await cancel_pending_logins(db, user)
+    await void_setup_links(db, user)
+
+
+async def end_provider_sessions(db: AsyncSession, org: Organization) -> None:
+    """After a provider change: everyone signed in through a provider signs
+    in again, and other local accounts stop working (only the break-glass
+    account stays local once there's a provider)."""
+    for member in await list_users_for_org(db, org.id):
+        if member.auth_method != AuthMethod.local:
+            await session_manager.revoke_user_sessions(db, member.id)
+        elif not member.is_break_glass and org.sign_in_provider != "none":
+            member.status = UserStatus.disabled
+            member.disabled_reason = DISABLED_BY_SWITCH
+            await end_access(db, member)
+
+
+def password_sign_in_allowed(user: User, org: Organization | None) -> bool:
+    """Once an organization has a provider, only its break-glass account
+    signs in with a password."""
+    return user.is_break_glass or org is None or org.sign_in_provider == "none"
 
 
 async def replace_recovery_codes(db: AsyncSession, user: User) -> list[str]:

@@ -412,7 +412,7 @@ function ExpectedAdminField({ org }: { org: AdminOrganization }) {
   return (
     <div>
       <div className="muted" style={{ fontSize: "0.78rem" }}>
-        Admin email (becomes org admin on first sign-in)
+        Admin email (becomes org admin on first sign-in, then cleared)
       </div>
       <div className="field-row" style={{ marginTop: "0.3rem" }}>
         <input

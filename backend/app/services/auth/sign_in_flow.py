@@ -6,14 +6,14 @@ import dataclasses
 from datetime import datetime, timezone
 
 from fastapi.responses import RedirectResponse
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.rls import set_org_context
 from app.models.enums import AuthMethod, OrganizationStatus, SignInResult, UserRole, UserStatus
 from app.models.organization import Organization
-from app.models.user import User
+from app.models.user import DISABLED_BY_ADMIN, User
 from app.repositories.auth import get_user_by_subject
 from app.repositories.domains import email_on_domains, verified_domain_names
 from app.repositories.users import list_users_for_org
@@ -38,7 +38,10 @@ async def complete_sign_in(
     display_name: str | None,
     ip_address: str | None,
     user_agent: str | None,
+    email_verified: bool = True,
 ) -> SignInOutcome:
+    """email_verified=False: the provider didn't confirm the address, so it
+    neither takes over an existing account nor gets the expected-admin role."""
     await set_org_context(db, org.id)
     log = dict(auth_method=method, organization_id=org.id, attempted_email=email, ip_address=ip_address, user_agent=user_agent)
 
@@ -48,14 +51,16 @@ async def complete_sign_in(
         return SignInOutcome(None, "organization_suspended")
 
     user = await get_user_by_subject(db, org.id, method, subject)
-    if user is None:
+    if user is None and email_verified:
         user = await _account_from_previous_provider(db, org, method, subject, email)
+    if user is None and await _disabled_by_admin(db, org, email):
+        await record_sign_in_event(db, result=SignInResult.failure, failure_reason="user_disabled", **log)
+        await db.commit()
+        return SignInOutcome(None, "user_disabled")
     if user is None:
-        # Only the expected admin becomes org admin, whichever order people
-        # sign in; without one set, nobody does (the platform admin then
-        # sets it or makes someone admin).
-        expected = (org.expected_admin_email or "").strip().lower()
-        is_expected_admin = bool(expected) and email.strip().lower() == expected
+        # Only the expected admin becomes org admin, once; without one set,
+        # nobody does (the platform admin then sets it or makes someone admin).
+        is_expected_admin = email_verified and await _claim_expected_admin(db, org, email)
         user = User(
             organization_id=org.id,
             auth_method=method,
@@ -86,6 +91,32 @@ async def complete_sign_in(
     await record_sign_in_event(db, result=SignInResult.success, user_id=user.id, **log)
     await db.commit()
     return SignInOutcome(raw_token, None)
+
+
+async def _claim_expected_admin(db: AsyncSession, org: Organization, email: str) -> bool:
+    """Clears the expected admin email as it's used, so it grants the role
+    once; the conditional update keeps two parallel sign-ins from both
+    getting it."""
+    address = email.strip().lower()
+    if not address:
+        return False
+    result = await db.execute(
+        update(Organization)
+        .where(Organization.id == org.id, func.lower(Organization.expected_admin_email) == address)
+        .values(expected_admin_email=None)
+        .execution_options(synchronize_session="fetch")
+    )
+    return result.rowcount == 1
+
+
+async def _disabled_by_admin(db: AsyncSession, org: Organization, email: str) -> bool:
+    """An account an admin disabled keeps that person out, also through a
+    new provider. Accounts disabled by a provider switch don't count."""
+    address = email.strip().lower()
+    return any(
+        u.email.strip().lower() == address and u.status != UserStatus.active and u.disabled_reason == DISABLED_BY_ADMIN
+        for u in await list_users_for_org(db, org.id)
+    )
 
 
 async def _account_from_previous_provider(

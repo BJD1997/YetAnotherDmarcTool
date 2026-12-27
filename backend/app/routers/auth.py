@@ -14,6 +14,7 @@ from app.middleware.tenant_context import get_current_user
 from app.models.enums import AuthMethod, OrganizationStatus, SignInResult, UserStatus
 from app.models.mfa_pending_challenge import MfaPendingChallenge
 from app.models.organization import Organization
+from app.models.password_setup_token import PasswordSetupToken
 from app.models.user import User
 from app.models.user_recovery_code import UserRecoveryCode
 from app.repositories.auth import (
@@ -33,7 +34,7 @@ from app.schemas.auth import (
     SetPasswordRequest,
     VerifyOtpRequest,
 )
-from app.services.auth import account_reset, entra_oidc, known_browser, oauth_cookies, pkce, session_manager, totp
+from app.services.auth import account_reset, entra_oidc, known_browser, oauth_cookies, pkce, session_manager, single_use, totp
 from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.rate_limit import (
     check_account_otp,
@@ -263,6 +264,8 @@ async def _get_pending_user(request: Request, db: AsyncSession) -> tuple[User, M
     user = await _lookup_across_orgs(db, lambda: db.get(User, challenge.user_id))
     if user is None or user.status != UserStatus.active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "no pending login")
+    if not account_reset.password_sign_in_allowed(user, await get_organization(db, user.organization_id)):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "no pending login")
     return user, challenge
 
 
@@ -291,10 +294,10 @@ async def local_login(body: LocalLoginRequest, request: Request, db: AsyncSessio
         # indistinguishable, timing-wise, from a wrong password for an
         # enrolled user (the status check below short-circuits otherwise).
         await dummy_verify_async()
-    if user.status == UserStatus.active and not user.is_break_glass:
-        org = await get_organization(db, user.organization_id)
-        if org is not None and org.sign_in_provider != "none":
-            password_ok = False
+    if user.status == UserStatus.active and not account_reset.password_sign_in_allowed(
+        user, await get_organization(db, user.organization_id)
+    ):
+        password_ok = False
     if not password_ok or user.status != UserStatus.active:
         # Same generic 401 as the "no user" case above — deliberately not
         # distinguishing the response, only the logged detail, to avoid
@@ -397,19 +400,19 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
     code = body.code.strip()
     step = totp.accept_code(user.otp_secret, code, user.otp_last_used_step)
     if step is not None:
-        user.otp_last_used_step = step
+        accepted = await single_use.claim_totp_step(db, User, user.id, step)
     else:
         code_hash = totp.hash_recovery_code_for_lookup(code)
         recovery = await get_unused_recovery_code(db, user.id, code_hash)
-        if recovery is None:
-            await record_sign_in_event(
-                db, result=SignInResult.failure, auth_method=AuthMethod.local,
-                organization_id=user.organization_id, user_id=user.id, attempted_email=user.email,
-                failure_reason="invalid_totp_or_recovery_code", ip_address=ip_address, user_agent=user_agent,
-            )
-            await db.commit()
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
-        recovery.used_at = datetime.now(timezone.utc)
+        accepted = recovery is not None and await single_use.claim_unused(db, UserRecoveryCode, recovery.id)
+    if not accepted:
+        await record_sign_in_event(
+            db, result=SignInResult.failure, auth_method=AuthMethod.local,
+            organization_id=user.organization_id, user_id=user.id, attempted_email=user.email,
+            failure_reason="invalid_totp_or_recovery_code", ip_address=ip_address, user_agent=user_agent,
+        )
+        await db.commit()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
 
     _, raw_session_token = await session_manager.create_user_session(
         db,
@@ -453,11 +456,16 @@ async def set_password(body: SetPasswordRequest, db: AsyncSession = Depends(get_
     user = await _lookup_across_orgs(db, lambda: db.get(User, setup_token.user_id))
     if user is None or user.status != UserStatus.active:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "this link is invalid or has expired")
+    if not account_reset.password_sign_in_allowed(user, await get_organization(db, user.organization_id)):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "your organization signs in through its provider: sign in there instead"
+        )
     if len(body.new_password) < 12:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "password must be at least 12 characters")
+    if not await single_use.claim_unused(db, PasswordSetupToken, setup_token.id):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "this link is invalid or has expired")
 
     user.password_hash = await hash_password_async(body.new_password)
-    setup_token.used_at = now
 
     # An admin password reset leaves MFA in place, so that user signs in
     # with their existing authenticator rather than enrolling a new one.
@@ -593,6 +601,7 @@ async def change_password(
     await session_manager.revoke_user_sessions(
         db, user.id, keep_raw_token=request.cookies.get(settings.session_cookie_name)
     )
+    await account_reset.cancel_pending_logins(db, user)
     await account_reset.log_account_change(db, request, user, "password_changed")
     await db.commit()
 
@@ -630,6 +639,7 @@ async def mfa_reset_confirm(
     await session_manager.revoke_user_sessions(
         db, user.id, keep_raw_token=request.cookies.get(settings.session_cookie_name)
     )
+    await account_reset.cancel_pending_logins(db, user)
     await account_reset.log_account_change(db, request, user, "authenticator_replaced")
     await db.commit()
     return {"recovery_codes": recovery_codes}

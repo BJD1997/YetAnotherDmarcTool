@@ -12,6 +12,10 @@ from app.models.pg_enum import pg_enum
 from app.services.auth.totp_secret import EncryptedSecret
 
 
+DISABLED_BY_ADMIN = "admin"
+DISABLED_BY_SWITCH = "provider_switch"
+
+
 class User(UUIDPkMixin, TimestampMixin, Base):
     __tablename__ = "users"
     __table_args__ = (
@@ -67,4 +71,7 @@ class User(UUIDPkMixin, TimestampMixin, Base):
         pg_enum(UserStatus, "user_status"), nullable=False, default=UserStatus.active
     )
 
+    # Why the account is disabled: DISABLED_BY_ADMIN or DISABLED_BY_SWITCH;
+    # None for active accounts and ones disabled before 0052.
+    disabled_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

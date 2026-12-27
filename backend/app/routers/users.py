@@ -8,12 +8,13 @@ from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, require_org_admin
 from app.models.enums import AuthMethod, UserRole, UserStatus
 from app.models.organization import Organization
-from app.models.user import User
+from app.models.user import DISABLED_BY_ADMIN, User
 from app.repositories.organizations import get_organization
 from app.repositories.users import get_user_in_org, list_users_for_org
 from app.schemas.users import LocalUserCreateRequest, UserUpdateRequest
 from app.services.auth import account_reset, session_manager
 from app.services.auth.account_removal import removal_blocker
+from app.services.auth.rate_limit import enforce, teammate_add_limiter
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -51,6 +52,7 @@ async def create_local_user(
     platform_admin.create_local_user): a one-time link the admin shares."""
     # Local teammates only until the organization has a sign-in provider;
     # after that its only local account is the break-glass account.
+    await enforce(teammate_add_limiter, str(admin.organization_id), "too many teammates added — please wait and try again")
     org = await get_organization(db, admin.organization_id)
     if org.sign_in_provider != "none":
         raise HTTPException(
@@ -70,7 +72,8 @@ async def create_local_user(
         await db.flush()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "a user with this email already exists")
+        # Same answer whether the address is taken here or in another organization.
+        raise HTTPException(status.HTTP_409_CONFLICT, "this email can't be used for a new local account")
 
     setup_link = await account_reset.issue_password_setup_link(db, new_user)
     # refresh() must run before commit() — users is RLS-protected, and
@@ -122,6 +125,9 @@ async def update_user(
         target.role = body.role
     if body.status is not None:
         target.status = body.status
+        target.disabled_reason = None if body.status == UserStatus.active else DISABLED_BY_ADMIN
+        if body.status != UserStatus.active:
+            await account_reset.end_access(db, target)
 
     await db.flush()
     await db.refresh(target)

@@ -4,6 +4,7 @@ sign_in_flow.complete_sign_in."""
 
 import secrets
 import uuid
+from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -221,6 +222,7 @@ async def oidc_callback(org_id: uuid.UUID, request: Request, db: AsyncSession = 
     outcome = await complete_sign_in(
         db, org=org, method=method, subject=str(claims["sub"]), email=email,
         display_name=claims.get("name") or claims.get("preferred_username"), ip_address=ip_address, user_agent=user_agent,
+        email_verified=claims.get("email_verified") is True,
     )
     return session_redirect(outcome, clear_cookies=oauth_cookies.NAMES)
 
@@ -255,7 +257,7 @@ async def _org_for_email_domain(db: AsyncSession, domain: str) -> Organization |
     try:
         rows = (
             await db.execute(
-                select(Domain.name, Organization)
+                select(Domain.name, Organization, Domain.verified_at)
                 .join(Organization, Organization.id == Domain.organization_id)
                 .where(
                     Domain.name.in_(candidates),
@@ -273,7 +275,10 @@ async def _org_for_email_domain(db: AsyncSession, domain: str) -> Organization |
         await set_platform_admin_context(db, is_admin=False)
     if not rows:
         return None
-    return max(rows, key=lambda row: len(row[0]))[1]
+    # Longest name first; if two organizations verified the same name, the
+    # most recent proof wins.
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    return max(rows, key=lambda row: (len(row[0]), row[2] or oldest))[1]
 
 
 @router.post("/discover", dependencies=[Depends(rate_limiter(sign_in_lookup_limiter))])

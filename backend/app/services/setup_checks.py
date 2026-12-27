@@ -9,11 +9,12 @@ import ipaddress
 import logging
 from urllib.parse import urlsplit
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.config import settings
+from app.models.organization import Organization
 from app.services.gmail.client import GmailError, load_service_account
 from app.repositories.platform_admin import count_platform_admins
 from app.services.auth.admin_access import admin_access_problem
@@ -243,6 +244,26 @@ async def database_problems(db: AsyncSession) -> list[str]:
             "anymore. Remove it (and PLATFORM_ADMIN_BOOTSTRAP_EMAIL) from the environment so the password "
             "isn't lying around."
         )
+    found.extend(await missing_provider_problems(db))
+    return found
+
+
+async def missing_provider_problems(db: AsyncSession) -> list[str]:
+    """Organizations whose sign-in provider this server has no app for: only
+    their break-glass account can still sign in."""
+    found: list[str] = []
+    for name, variable, client_id, column in (
+        ("Microsoft", "ENTRA_SSO_CLIENT_ID", settings.entra_sso_client_id, Organization.entra_tenant_id),
+        ("Google", "GOOGLE_SSO_CLIENT_ID", settings.google_sso_client_id, Organization.google_workspace_domain),
+    ):
+        if client_id:
+            continue
+        count = (await db.execute(select(func.count()).select_from(Organization).where(column.is_not(None)))).scalar_one()
+        if count:
+            found.append(
+                f"{count} organization(s) sign in with {name}, but {variable} isn't set, so only their break-glass "
+                f"account can sign in. Set up {name} sign-in {_ENV_HINT}, or clear the provider in the admin console."
+            )
     return found
 
 

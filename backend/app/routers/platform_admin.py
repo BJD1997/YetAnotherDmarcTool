@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +23,7 @@ from app.models.organization import Organization
 from app.models.platform_admin import PlatformAdmin
 from app.models.platform_admin_mfa_pending_challenge import PlatformAdminMfaPendingChallenge
 from app.models.platform_admin_recovery_code import PlatformAdminRecoveryCode
-from app.models.user import User
+from app.models.user import DISABLED_BY_SWITCH, User
 from app.repositories.auth import get_organization_by_google_domain, get_organization_by_slug
 from app.repositories.domains import list_hosted_domain_names_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
@@ -53,7 +53,7 @@ from app.schemas.platform_admin import (
     OrganizationCreateRequest,
     OrganizationUpdateRequest,
 )
-from app.services.auth import account_reset, known_browser, oidc, session_manager, totp
+from app.services.auth import account_reset, known_browser, oidc, session_manager, single_use, totp
 from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.account_removal import removal_blocker
 from app.services.auth.rate_limit import (
@@ -303,15 +303,15 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
     code = body.code.strip()
     step = totp.accept_code(admin.otp_secret, code, admin.otp_last_used_step)
     if step is not None:
-        admin.otp_last_used_step = step
+        accepted = await single_use.claim_totp_step(db, PlatformAdmin, admin.id, step)
     else:
         code_hash = totp.hash_recovery_code_for_lookup(code)
         recovery = await get_unused_admin_recovery_code(db, admin.id, code_hash)
-        if recovery is None:
-            await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_totp_or_recovery_code")
-            await db.commit()
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
-        recovery.used_at = datetime.now(timezone.utc)
+        accepted = recovery is not None and await single_use.claim_unused(db, PlatformAdminRecoveryCode, recovery.id)
+    if not accepted:
+        await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_totp_or_recovery_code")
+        await db.commit()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
 
     _, raw_token = await session_manager.create_platform_admin_session(
         db,
@@ -451,13 +451,14 @@ async def admin_session_choice(
     return response
 
 
-@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(rate_limiter(login_limiter))])
 async def change_password(
     body: ChangePasswordRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
     admin: PlatformAdmin = Depends(get_current_platform_admin_local),
 ) -> None:
+    await enforce_password_account(f"admin-change-password:{admin.id}")
     if not await verify_password_async(body.current_password, admin.password_hash):
         await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_current_password")
         await db.commit()
@@ -468,6 +469,7 @@ async def change_password(
     await session_manager.revoke_platform_admin_sessions(
         db, admin.id, keep_raw_token=request.cookies.get(settings.platform_admin_session_cookie_name)
     )
+    await db.execute(delete(PlatformAdminMfaPendingChallenge).where(PlatformAdminMfaPendingChallenge.platform_admin_id == admin.id))
     await _log_admin_sign_in(db, request, SignInResult.account_change, admin.email, "password_changed")
     await db.commit()
 
@@ -633,7 +635,15 @@ async def update_organization(
         org.name = body.name
     # Sent as null means "clear it" (the org goes back to local sign-in
     # only); left out means "leave it alone".
+    provider_before = (org.entra_tenant_id, org.google_workspace_domain, org.oidc_issuer)
     await _apply_sign_in_fields(db, org, body, creating=False)
+    if (org.entra_tenant_id, org.google_workspace_domain, org.oidc_issuer) != provider_before:
+        try:
+            await db.flush()
+        except IntegrityError:
+            await db.rollback()
+            raise HTTPException(status.HTTP_409_CONFLICT, "that Microsoft tenant ID is already used by another organization")
+        await account_reset.end_provider_sessions(db, org)
     if body.status is not None:
         org.status = body.status
     if "expected_admin_email" in body.model_fields_set:
@@ -872,16 +882,24 @@ async def make_break_glass(
     admin: AdminPrincipal = Depends(get_current_platform_admin),
 ) -> dict:
     """Lockout help: another local account of the organization becomes its
-    break-glass account (an active org admin); the previous one stays an
-    ordinary local account."""
+    break-glass account (an active org admin). The previous one is signed
+    out; with a provider it's also disabled, like other local accounts."""
     target = await _resettable_user(db, admin, org_id, user_id)
     current = await get_break_glass_user(db, org_id)
     if current is not None and current.id != target.id:
         current.is_break_glass = False
+        org = await get_organization(db, org_id)
+        if org is not None and org.sign_in_provider != "none":
+            current.status = UserStatus.disabled
+            current.disabled_reason = DISABLED_BY_SWITCH
+        await account_reset.end_access(db, current)
         await db.flush()
     target.is_break_glass = True
     target.role = UserRole.org_admin
     target.status = UserStatus.active
+    target.disabled_reason = None
+    if current is not None and current.id != target.id:
+        await account_reset.log_account_change(db, request, current, "break_glass_moved_by_platform_admin", actor_email=admin.email)
     await account_reset.log_account_change(db, request, target, "made_break_glass_by_platform_admin", actor_email=admin.email)
     await db.flush()
     await db.refresh(target)

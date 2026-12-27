@@ -21,16 +21,15 @@ from app.config import settings
 from app.db.rls import set_org_context, set_platform_admin_context
 from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, require_break_glass
-from app.models.enums import AuthMethod, UserStatus
+from app.models.enums import AuthMethod
 from app.models.organization import Organization
 from app.models.user import User
 from app.repositories.auth import get_organization_by_entra_tenant_id, get_organization_by_google_domain
 from app.repositories.domains import email_on_domains, verified_domain_names
 from app.repositories.mailbox_connections import other_org_using_microsoft_tenant
 from app.repositories.organizations import get_organization
-from app.repositories.users import list_users_for_org
 from app.routers.auth_providers import checked_claims, google_provider, redirect_to_provider
-from app.services.auth import entra_oidc, oauth_cookies, oidc, pkce, session_manager, sign_in_test
+from app.services.auth import account_reset, entra_oidc, oauth_cookies, oidc, pkce, sign_in_test
 from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.session_manager import cookie_kwargs
 from app.services.auth.sign_in_test import Passed, PendingSignIn
@@ -263,18 +262,6 @@ async def microsoft_tenant_taken(db: AsyncSession, tenant_id: uuid.UUID, org_id:
         await set_org_context(db, org_id)
 
 
-async def _end_provider_sessions(db: AsyncSession, org: Organization) -> None:
-    """After a provider change: everyone signed in through a provider signs
-    in again, and other local accounts stop working (only the break-glass
-    account stays local once there's a provider)."""
-    for member in await list_users_for_org(db, org.id):
-        if member.auth_method != AuthMethod.local:
-            await session_manager.revoke_user_sessions(db, member.id)
-        elif not member.is_break_glass and org.sign_in_provider != "none":
-            member.status = UserStatus.disabled
-            await session_manager.revoke_user_sessions(db, member.id)
-
-
 @router.put("/organizations/current/sign-in")
 async def save_provider(
     body: ProviderSaveRequest, db: AsyncSession = Depends(get_db), user: User = Depends(require_break_glass)
@@ -303,7 +290,7 @@ async def save_provider(
     if old_issuer and old_issuer != org.oidc_issuer:
         await unlink_oidc_accounts(db, org.id)
     await db.flush()
-    await _end_provider_sessions(db, org)
+    await account_reset.end_provider_sessions(db, org)
     out = sign_in_out(org, user)
     await db.commit()
     return out
@@ -319,7 +306,7 @@ async def remove_provider(db: AsyncSession = Depends(get_db), user: User = Depen
         await unlink_oidc_accounts(db, org.id)
     org.oidc_issuer = org.oidc_client_id = org.oidc_client_secret = None
     await db.flush()
-    await _end_provider_sessions(db, org)
+    await account_reset.end_provider_sessions(db, org)
     out = sign_in_out(org, user)
     await db.commit()
     return out
