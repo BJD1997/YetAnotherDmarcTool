@@ -188,3 +188,19 @@ def test_hosted_mailbox_matches_by_imap_sign_in(monkeypatch):
 
     assert settings.is_hosted_mailbox("other@example.com", "IMAP.example.com", "Reports-Login")
     assert not settings.is_hosted_mailbox("other@example.com", "imap.example.com", "someone-else")
+
+
+async def test_the_operator_organization_may_use_the_hosted_mailbox(api, monkeypatch):
+    from app.config import settings
+    from app.models.organization import Organization
+
+    monkeypatch.setattr(settings, "hosted_reports_mailbox_address", "reports@example.com")
+    client, owner_factory = api
+    org, user = await _seed(owner_factory, role=UserRole.org_admin, entra=True)
+    async with owner_factory() as db:
+        (await db.get(Organization, org.id)).is_operator = True
+        await db.commit()
+    await login_as(client, owner_factory, user)
+
+    response = await client.put("/api/mailbox-connection", json={"mailbox_address": "reports@example.com"})
+    assert response.status_code == 200

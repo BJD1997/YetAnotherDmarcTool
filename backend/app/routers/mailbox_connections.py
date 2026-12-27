@@ -28,8 +28,13 @@ from app.services.jobs import queue
 router = APIRouter(prefix="/mailbox-connection", tags=["mailbox-connection"])
 
 
-def _refuse_hosted_mailbox(address: str | None, imap_host: str | None = None, imap_username: str | None = None) -> None:
-    if settings.is_hosted_mailbox(address, imap_host, imap_username):
+async def _refuse_hosted_mailbox(
+    db: AsyncSession, organization_id, address: str | None, imap_host: str | None = None, imap_username: str | None = None
+) -> None:
+    # The operator organization runs the server and sees every report anyway.
+    if settings.is_hosted_mailbox(address, imap_host, imap_username) and not (
+        await get_organization(db, organization_id)
+    ).is_operator:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "this is the server's shared reporting mailbox, which holds every organization's reports: use another mailbox, "
@@ -152,7 +157,7 @@ async def set_mailbox_connection(
     connection = await get_org_mailbox_connection(db, user.organization_id)
     if not email_on_domains(body.mailbox_address, await verified_domain_names(db, org.id)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "the mailbox must be on one of your verified domains")
-    _refuse_hosted_mailbox(body.mailbox_address)
+    await _refuse_hosted_mailbox(db, user.organization_id, body.mailbox_address)
     # The mailbox's tenant: the organization's Microsoft sign-in tenant; or
     # one proven by a test sign-in with Microsoft (organizations that sign
     # in another way); or the one this mailbox already had.
@@ -240,7 +245,7 @@ async def _google_mailbox_checked(db: AsyncSession, organization_id, address: st
     mailbox. Then signs in as it; returns the inbox's message count."""
     if not email_on_domains(address, await verified_domain_names(db, organization_id)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "the mailbox must be on one of your verified domains")
-    _refuse_hosted_mailbox(address)
+    await _refuse_hosted_mailbox(db, organization_id, address)
     try:
         return await test_gmail_mailbox(address)
     except GmailError as exc:
@@ -296,7 +301,7 @@ async def _imap_settings(db: AsyncSession, organization_id, body: ImapConnection
     """The settings to test or save. Without a new password, the stored one
     is reused, but only for the same server and username: otherwise a
     changed server could be sent the old password."""
-    _refuse_hosted_mailbox(body.mailbox_address, body.host, body.username)
+    await _refuse_hosted_mailbox(db, organization_id, body.mailbox_address, body.host, body.username)
     password = body.password
     if password is None:
         current = await get_org_mailbox_connection(db, organization_id)

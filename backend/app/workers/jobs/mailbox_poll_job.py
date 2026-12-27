@@ -42,6 +42,7 @@ from app.db.session import async_session_factory, engine, lock_engine
 from app.models.enums import ConsentStatus, JobStatus, JobType, MailboxKind, SyncStatus
 from app.models.job_run import JobRun
 from app.repositories.mailbox_connections import get_org_mailbox_connection
+from app.repositories.organizations import get_organization
 from app.repositories.domains import email_on_domains, verified_domain_names
 from app.services.graph.mailbox_poller import (
     GraphUnavailableError,
@@ -118,8 +119,11 @@ async def _do_poll(organization_id: uuid.UUID, tenant_id: str | None) -> None:
                     "this mailbox's domain isn't verified any more: add its _yadt-verify TXT record again"
                 )
             # Also refused when saved; this stops a connection from before
-            # that check, or a hosted mailbox set up later.
-            if settings.is_hosted_mailbox(connection.mailbox_address, connection.imap_host, connection.imap_username):
+            # that check, or a hosted mailbox set up later. The operator
+            # organization may use it: it sees every report anyway.
+            if settings.is_hosted_mailbox(
+                connection.mailbox_address, connection.imap_host, connection.imap_username
+            ) and not (await get_organization(db, organization_id)).is_operator:
                 raise RuntimeError(
                     "this is the server's shared reporting mailbox, which holds every organization's reports: "
                     "connect another mailbox, or use a hosted reporting address"
