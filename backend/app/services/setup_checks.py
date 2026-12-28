@@ -97,14 +97,14 @@ def config_problems() -> list[str]:
             "unencrypted. Put a reverse proxy with HTTPS in front and use its https:// address."
         )
 
-    if not _together(("id", settings.entra_sso_client_id), ("secret", settings.entra_sso_client_secret)):
+    if not _together(("id", settings.entra_sso_client_id), ("secret", settings.entra_sso_client_secret or (settings.entra_federated_credential and settings.entra_sso_client_id))):
         found.append(
             "Microsoft sign-in is half set up: ENTRA_SSO_CLIENT_ID and ENTRA_SSO_CLIENT_SECRET go together. "
             f"Set both, or neither, {_ENV_HINT}."
         )
     # On Azure only the worker gets the mail app's secret (it does the syncs).
     if settings.deployment_platform != "azure-container-apps" and not _together(
-        ("id", settings.entra_mail_client_id), ("secret", settings.entra_mail_client_secret)
+        ("id", settings.entra_mail_client_id), ("secret", settings.entra_mail_client_secret or (settings.entra_federated_credential and settings.entra_mail_client_id))
     ):
         found.append(
             "The mailbox app is half set up: ENTRA_MAIL_CLIENT_ID and ENTRA_MAIL_CLIENT_SECRET go together. "

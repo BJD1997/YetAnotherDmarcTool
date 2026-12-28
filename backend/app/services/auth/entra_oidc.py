@@ -1,3 +1,4 @@
+import asyncio
 import time
 from urllib.parse import urlencode
 
@@ -6,6 +7,7 @@ import jwt
 from jwt import PyJWKClient
 
 from app.config import settings
+from app.services.azure_identity import client_proof
 
 _DISCOVERY_CACHE: dict[str, tuple[float, dict]] = {}
 _DISCOVERY_TTL_SECONDS = 3600
@@ -61,7 +63,7 @@ def build_authorization_url(
 async def exchange_code_for_tokens(*, code: str, code_verifier: str, redirect_uri: str) -> dict:
     data = {
         "client_id": settings.entra_sso_client_id,
-        "client_secret": settings.entra_sso_client_secret,
+        **await asyncio.to_thread(client_proof, settings.entra_sso_client_secret),
         "grant_type": "authorization_code",
         "code": code,
         "redirect_uri": redirect_uri,

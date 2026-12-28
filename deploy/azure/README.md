@@ -71,7 +71,9 @@ button uses.
 | `postgresHighAvailability` | optional (default `Disabled`) | `Disabled` / `ZoneRedundant`. Independent of `deploymentSize` — roughly doubles Postgres compute cost when enabled. Not offered (hidden) in the wizard for `test`/`small`: Azure's Burstable Postgres SKU (both tiers) doesn't support zone-redundant HA at all — only General Purpose/Memory Optimized (`medium`/`large`) do. Also requires a region with Availability Zone support; an incompatible region surfaces as an Azure deployment-time validation error, not a wizard warning. |
 | `administratorLogin` / `administratorPassword` | password required (login defaults to `dmarcadmin`) | Postgres admin, used only by the migrate job. Azure's Postgres admin is not a superuser; the migrate job is written for that. |
 | `dmarcAppDbPassword` | yes | Password for the non-owner `dmarc_app` role the app connects as. To change it, redeploy with a new value: the migrate job updates the role and the apps get the new connection string. |
-| `fernetKey` | yes | Encrypts TOTP secrets/credentials at rest. |
+| `fernetKey` | yes, except with `wrapSecretsWithKeyVault` | Encrypts TOTP secrets/credentials at rest. |
+| `wrapSecretsWithKeyVault` | optional (default `false`) | Stored secrets get a key that only this Key Vault can unwrap. See [Without secrets in the settings](#without-secrets-in-the-settings). |
+| `entraFederatedCredential` | optional (default `false`) | The Microsoft apps trust the deployment's managed identity instead of a client secret. Not in the portal wizard. See the same section. |
 | `platformAdminBootstrapEmail` / `…Password` | recommended | First platform-admin login, created if none exists. |
 | `entra*` | optional | Entra SSO (api) and/or Graph mailbox ingestion (worker). Leave blank for local auth + DNS-checks-only. |
 | `hostedReportsTenantId` / `hostedReportsMailboxAddress` | optional | One mailbox in your own Microsoft 365 tenant that gives each domain its own `mailbox+tag@<mailbox's domain>` reporting address. Needs the Entra Mail client. Both or neither. |
@@ -95,6 +97,41 @@ The button deploys on the default `*.azurecontainerapps.io` domain with automati
 2. `az containerapp hostname add` then `az containerapp hostname bind --environment <env> --validation-method CNAME` (issues a free **ACA managed certificate**).
 3. Redeploy with `publicBaseUrlOverride=https://your.domain` (or `az containerapp update --set-env-vars PUBLIC_BASE_URL=…`) so cookies/HSTS use the real URL.
 
+### Without secrets in the settings
+Two options from v0.4.0, both off by default. Test them on a deployment you
+can throw away first.
+
+**Key Vault protects the key for stored secrets**
+(`wrapSecretsWithKeyVault=true`). The migrate job makes a new key, has a Key
+Vault key wrap it, and stores only the wrapped form in the database. The apps
+unwrap it at startup with their managed identity. A copy of the database and
+the settings then isn't enough to read 2FA secrets, mailbox passwords or
+saved server settings.
+
+1. Redeploy with `wrapSecretsWithKeyVault=true` and your current `fernetKey`.
+2. Wait until **Server settings** in the platform admin says every stored
+   secret uses the new key (within a day).
+3. Redeploy without `fernetKey`, and delete the old `fernet-key` secret from
+   the Key Vault.
+
+A new deployment can leave `fernetKey` empty from the start. There is no way
+back: without this Key Vault key the secrets can't be read, also in a restored
+backup. The vault therefore gets purge protection, which Azure can't turn off.
+
+**No client secret for the Microsoft apps** (`entraFederatedCredential=true`).
+The app registrations must be in the same tenant as this deployment;
+customers' tenants keep working.
+
+1. Take the `identityPrincipalId` output of the deployment.
+2. On both app registrations: **Certificates & secrets → Federated
+   credentials → Add credential → Managed identity**, and pick
+   `<namePrefix>-id`. By hand: issuer
+   `https://login.microsoftonline.com/<tenant id>/v2.0`, subject the
+   principal ID, audience `api://AzureADTokenExchange`.
+3. Redeploy with `entraFederatedCredential=true`.
+4. Check it with the **Test** button under Server settings, then remove the
+   client secrets from the app registrations.
+
 ### Updating
 **From the admin console:** Updates → **Update now**, the same as on Docker
 Compose. The `<namePrefix>-updater` job checks for the request every 15
@@ -107,7 +144,10 @@ How it's locked down:
 - The api has no Azure permissions: it only saves the request. Each request
   is handled once, also when it fails.
 - The job reads the requested release from the api and refuses anything
-  that isn't a real release tag newer than what's running.
+  that isn't a real release tag newer than what's running. From v0.4.0 it
+  shows the api a secret for that, which each deployment makes anew.
+- From v0.4.0 it only installs images that this project's release workflow
+  built and signed for that release.
 - The job's identity (`<namePrefix>-updater-id`) has a custom role limited to
   this resource group's container apps and jobs: read, update, start, and read
   job runs. No delete, no exec, no assigning identities.

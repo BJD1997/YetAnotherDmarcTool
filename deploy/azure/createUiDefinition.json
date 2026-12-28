@@ -103,6 +103,12 @@
             "options": {
               "hideConfirmation": true
             }
+          },
+          {
+            "name": "wrapSecretsWithKeyVault",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Let Key Vault protect the key for stored secrets",
+            "toolTip": "The server makes its own key and only stores it wrapped by a Key Vault key, so a copy of the database and the settings can't read the secrets. Can't be turned off again, and restoring a database backup elsewhere needs this Key Vault."
           }
         ]
       },
@@ -551,6 +557,7 @@
       "administratorPassword": "[steps('secrets').administratorPassword]",
       "dmarcAppDbPassword": "[steps('secrets').dmarcAppDbPassword]",
       "fernetKey": "[steps('secrets').fernetKey]",
+      "wrapSecretsWithKeyVault": "[steps('secrets').wrapSecretsWithKeyVault]",
       "platformAdminBootstrapEmail": "[steps('admin').platformAdminBootstrapEmail]",
       "platformAdminBootstrapPassword": "[steps('admin').platformAdminBootstrapPassword]",
       "entraSsoClientId": "[steps('entra').entraSsoClientId]",

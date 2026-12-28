@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.services.azure_identity import ManagedIdentityError, client_proof
 from app.models.organization import Organization
 from app.services.gmail import client as gmail
 from app.services.graph.client_credentials import GraphAuthError, get_graph_token
@@ -36,14 +37,18 @@ async def _operator_tenant(db: AsyncSession) -> str | None:
     ).scalar_one_or_none()
 
 
-async def _microsoft_app(tenant: str, client_id: str, secret: str) -> str:
+async def _microsoft_app(tenant: str, client_id: str, secret: str | None) -> str:
+    try:
+        proof = await asyncio.to_thread(client_proof, secret)
+    except ManagedIdentityError as exc:
+        raise CheckFailed(f"{exc}.") from exc
     async with client_factory() as client:
         response = await client.post(
             f"https://login.microsoftonline.com/{quote(tenant, safe='')}/oauth2/v2.0/token",
             data={
                 "grant_type": "client_credentials",
                 "client_id": client_id,
-                "client_secret": secret,
+                **proof,
                 "scope": "https://graph.microsoft.com/.default",
             },
         )
@@ -71,7 +76,7 @@ async def _sso_app(db: AsyncSession) -> str:
 
 
 async def _microsoft(db: AsyncSession, client_id: str | None, secret: str | None) -> str:
-    if not client_id or not secret:
+    if not client_id or not (secret or settings.entra_federated_credential):
         raise CheckFailed("Fill in both the ID and the secret.")
     tenant = await _operator_tenant(db)
     if not tenant:
@@ -149,7 +154,9 @@ async def _report_mailbox(_db: AsyncSession) -> str:
         return f"Signed in to {address}: {count} messages in the inbox."
     if not settings.hosted_reports_tenant_id:
         raise CheckFailed("Fill in the mailbox's Microsoft tenant.")
-    if not settings.entra_mail_client_id or not settings.entra_mail_client_secret:
+    if not settings.entra_mail_client_id or not (
+        settings.entra_mail_client_secret or settings.entra_federated_credential
+    ):
         raise CheckFailed("Add the mail access app under Microsoft 365 first.")
     token = await get_graph_token(settings.hosted_reports_tenant_id)
     async with client_factory() as client:

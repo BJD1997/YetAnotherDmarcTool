@@ -49,6 +49,10 @@ async def assert_rls_enforced() -> None:
     show every tenant's data to every other tenant. (Table owners are fine —
     the migrations FORCE ROW LEVEL SECURITY — only superusers and BYPASSRLS
     roles skip it.)"""
+    from app.services.crypto.wrapped_key import use_wrapped_key
+
+    async with engine.connect() as connection:
+        await connection.run_sync(use_wrapped_key)
     engines = {"DATABASE_URL": engine}
     if _read_engine is not None:
         engines["DATABASE_READ_URL"] = _read_engine

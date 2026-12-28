@@ -241,6 +241,15 @@ class Settings(BaseSettings):
     # templates from before v0.3.0-beta29, where the api started the job.
     azure_updater_job_id: str | None = None
     azure_update_client_id: str | None = None
+    # The managed identity the api, worker and migrate job run as.
+    azure_client_id: str | None = None
+    # A Key Vault key that wraps the key for stored secrets, e.g.
+    # https://my-vault.vault.azure.net/keys/yadt-secrets (see
+    # app/services/crypto/wrapped_key.py). Can't be turned off again.
+    azure_key_vault_key_url: str | None = None
+    # The Microsoft apps trust that identity (a federated credential on the
+    # app registration), so they need no client secret.
+    entra_federated_credential: bool = False
     # How often that job looks for a request (the Azure wizard's choice).
     update_check_minutes: int = 15
 
@@ -317,7 +326,7 @@ class Settings(BaseSettings):
             return bool(self.google_mail_service_account_file or self.google_mail_service_account_json)
         # On Azure the api never gets the mail app's secret: only the worker
         # does, and it reads the mailbox (see deploy/azure/modules/apps.bicep).
-        has_secret = bool(self.entra_mail_client_secret) or self.deployment_platform == "azure-container-apps"
+        has_secret = bool(self.entra_mail_client_secret) or self.entra_federated_credential or self.deployment_platform == "azure-container-apps"
         return bool(self.hosted_reports_tenant_id and self.entra_mail_client_id and has_secret)
 
     @property

@@ -35,12 +35,14 @@ param apiConcurrentRequests string = '50'
 // Optional Entra (Azure AD). Client IDs are plain; secrets come from Key Vault
 // and are only wired when the corresponding secret was created (see main.bicep).
 param entraSsoClientId string = ''
+param deployEntraSso bool = false
 param deployEntraSsoSecret bool = false
 // Optional Google sign-in; the secret comes from Key Vault like Entra's.
 param googleSsoClientId string = ''
 param deployGoogleSsoSecret bool = false
 param oidcAllowPrivateIssuers bool = false
 param entraMailClientId string = ''
+param deployEntraMail bool = false
 param deployEntraMailSecret bool = false
 
 // Optional hosted reporting mailbox (api issues the addresses, worker polls
@@ -72,6 +74,25 @@ param updateCheckMinutes int = 15
 param updaterToken string
 @description('Where the STARTTLS result comes from: tls_rpt, probe (needs outbound port 25) or off.')
 param starttlsCheckMode string = 'tls_rpt'
+
+@description('Whether a FERNET_KEY was given (optional once Key Vault wraps the key).')
+param deployFernetSecret bool
+@description('Settings for using the managed identity itself.')
+param identityEnv array
+
+var fernetSecrets = deployFernetSecret ? [
+  {
+    name: 'fernet-key'
+    keyVaultUrl: '${vaultUri}secrets/fernet-key'
+    identity: identityId
+  }
+] : []
+var fernetEnv = deployFernetSecret ? [
+  {
+    name: 'FERNET_KEY'
+    secretRef: 'fernet-key'
+  }
+] : []
 
 // STARTTLS_CHECK_ENABLED is set to true explicitly so a v0.1.7 "false" left
 // on the app can't override the mode.
@@ -170,15 +191,11 @@ var resolverContainer = {
 // --- api ---
 
 var apiSecrets = concat(
+  fernetSecrets,
   [
     {
       name: 'app-database-url'
       keyVaultUrl: '${vaultUri}secrets/app-database-url'
-      identity: identityId
-    }
-    {
-      name: 'fernet-key'
-      keyVaultUrl: '${vaultUri}secrets/fernet-key'
       identity: identityId
     }
     {
@@ -211,14 +228,12 @@ var apiSecrets = concat(
 )
 
 var apiEnv = concat(
+  fernetEnv,
+  identityEnv,
   [
     {
       name: 'DATABASE_URL'
       secretRef: 'app-database-url'
-    }
-    {
-      name: 'FERNET_KEY'
-      secretRef: 'fernet-key'
     }
     {
       name: 'PUBLIC_BASE_URL'
@@ -268,11 +283,13 @@ var apiEnv = concat(
       value: string(updateCheckMinutes)
     }
   ],
-  deployEntraSsoSecret ? [
+  deployEntraSso ? [
     {
       name: 'ENTRA_SSO_CLIENT_ID'
       value: entraSsoClientId
     }
+  ] : [],
+  deployEntraSsoSecret ? [
     {
       name: 'ENTRA_SSO_CLIENT_SECRET'
       secretRef: 'entra-sso-client-secret'
@@ -297,7 +314,7 @@ var apiEnv = concat(
   // The api only needs the mail app's client ID (for the admin-consent
   // links in onboarding); the secret stays with the worker, which does the
   // mailbox syncs.
-  deployEntraMailSecret ? [
+  deployEntraMail ? [
     {
       name: 'ENTRA_MAIL_CLIENT_ID'
       value: entraMailClientId
@@ -390,16 +407,12 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
 // --- worker ---
 
 var workerSecrets = concat(
+  fernetSecrets,
   mailSourceSecrets,
   [
     {
       name: 'app-database-url'
       keyVaultUrl: '${vaultUri}secrets/app-database-url'
-      identity: identityId
-    }
-    {
-      name: 'fernet-key'
-      keyVaultUrl: '${vaultUri}secrets/fernet-key'
       identity: identityId
     }
     {
@@ -418,14 +431,12 @@ var workerSecrets = concat(
 )
 
 var workerEnv = concat(
+  fernetEnv,
+  identityEnv,
   [
     {
       name: 'DATABASE_URL'
       secretRef: 'app-database-url'
-    }
-    {
-      name: 'FERNET_KEY'
-      secretRef: 'fernet-key'
     }
     {
       name: 'DNS_RESOLVER_HOST'
@@ -436,11 +447,13 @@ var workerEnv = concat(
       value: 'postgres'
     }
   ],
-  deployEntraMailSecret ? [
+  deployEntraMail ? [
     {
       name: 'ENTRA_MAIL_CLIENT_ID'
       value: entraMailClientId
     }
+  ] : [],
+  deployEntraMailSecret ? [
     {
       name: 'ENTRA_MAIL_CLIENT_SECRET'
       secretRef: 'entra-mail-client-secret'

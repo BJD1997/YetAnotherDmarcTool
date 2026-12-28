@@ -46,7 +46,11 @@ param administratorPassword string
 param dmarcAppDbPassword string
 @secure()
 @description('Fernet key for encrypting TOTP secrets/credentials at rest. Generate: openssl rand -base64 32 | tr "+/" "-_"')
-param fernetKey string
+param fernetKey string = ''
+@description('Encrypt stored secrets with a key that only this deployment\'s Key Vault can unwrap. The database alone, or a copy of the settings, then isn\'t enough to read them. Can\'t be turned off again, and a database backup needs this Key Vault to be readable.')
+param wrapSecretsWithKeyVault bool = false
+@description('The Microsoft apps trust this deployment\'s managed identity (federated credential) instead of a client secret. Add the credential to the app registrations first, see the README.')
+param entraFederatedCredential bool = false
 
 // --- platform admin bootstrap (optional but recommended for first login) ---
 param platformAdminBootstrapEmail string = ''
@@ -225,9 +229,12 @@ var updaterImage = 'ghcr.io/bjd1997/yetanotherdmarctool-updater:${imageTag}'
 var imageRepos = 'ghcr.io/bjd1997/yetanotherdmarctool,ghcr.io/bjd1997/yetanotherdmarctool-resolver,ghcr.io/bjd1997/yetanotherdmarctool-updater'
 
 var deployBootstrapSecret = !empty(platformAdminBootstrapPassword)
-var deployEntraSsoSecret = !empty(entraSsoClientId) && !empty(entraSsoClientSecret)
+var deployFernetSecret = !empty(fernetKey)
+var deployEntraSso = !empty(entraSsoClientId) && (entraFederatedCredential || !empty(entraSsoClientSecret))
+var deployEntraMail = !empty(entraMailClientId) && (entraFederatedCredential || !empty(entraMailClientSecret))
+var deployEntraSsoSecret = deployEntraSso && !entraFederatedCredential
 var deployGoogleSsoSecret = !empty(googleSsoClientId) && !empty(googleSsoClientSecret)
-var deployEntraMailSecret = !empty(entraMailClientId) && !empty(entraMailClientSecret)
+var deployEntraMailSecret = deployEntraMail && !entraFederatedCredential
 var deployGoogleMailSecret = !empty(googleMailServiceAccountJson)
 var deployHostedReports = !empty(hostedReportsMailboxAddress) && (hostedReportsSource == 'imap'
   ? (!empty(hostedReportsImapHost) && !empty(hostedReportsImapUsername) && !empty(hostedReportsImapPassword))
@@ -279,15 +286,29 @@ module keyvault 'modules/keyvault.bicep' = {
     administratorPassword: administratorPassword
     dmarcAppDbPassword: dmarcAppDbPassword
     fernetKey: fernetKey
+    wrapSecrets: wrapSecretsWithKeyVault
     platformAdminBootstrapPassword: platformAdminBootstrapPassword
-    entraMailClientSecret: entraMailClientSecret
+    entraMailClientSecret: deployEntraMailSecret ? entraMailClientSecret : ''
     cloudflareApiToken: deployCloudflareSecret ? cloudflareApiToken : ''
-    entraSsoClientSecret: entraSsoClientSecret
+    entraSsoClientSecret: deployEntraSsoSecret ? entraSsoClientSecret : ''
     googleSsoClientSecret: deployGoogleSsoSecret ? googleSsoClientSecret : ''
     googleMailServiceAccountJson: googleMailServiceAccountJson
     hostedReportsImapPassword: deployHostedImapSecret ? hostedReportsImapPassword : ''
   }
 }
+
+// What api, worker and migrate need to use the managed identity themselves.
+var identityEnv = concat(
+  wrapSecretsWithKeyVault || entraFederatedCredential ? [
+    { name: 'AZURE_CLIENT_ID', value: keyvault.outputs.identityClientId }
+  ] : [],
+  wrapSecretsWithKeyVault ? [
+    { name: 'AZURE_KEY_VAULT_KEY_URL', value: keyvault.outputs.wrappingKeyUrl }
+  ] : [],
+  entraFederatedCredential ? [
+    { name: 'ENTRA_FEDERATED_CREDENTIAL', value: 'true' }
+  ] : []
+)
 
 module environment 'modules/environment.bicep' = {
   name: 'environment'
@@ -300,6 +321,8 @@ module environment 'modules/environment.bicep' = {
     appImage: appImage
     platformAdminBootstrapEmail: platformAdminBootstrapEmail
     deployBootstrapSecret: deployBootstrapSecret
+    deployFernetSecret: deployFernetSecret
+    identityEnv: identityEnv
     logRetentionDays: tier.logRetentionDays
   }
 }
@@ -400,11 +423,15 @@ module apps 'modules/apps.bicep' = {
     workerMinReplicas: 1
     workerMaxReplicas: resolvedWorkerMaxReplicas
     entraSsoClientId: entraSsoClientId
+    deployFernetSecret: deployFernetSecret
+    identityEnv: identityEnv
+    deployEntraSso: deployEntraSso
     deployEntraSsoSecret: deployEntraSsoSecret
     googleSsoClientId: googleSsoClientId
     deployGoogleSsoSecret: deployGoogleSsoSecret
     oidcAllowPrivateIssuers: oidcAllowPrivateIssuers
     entraMailClientId: entraMailClientId
+    deployEntraMail: deployEntraMail
     deployEntraMailSecret: deployEntraMailSecret
     hostedReportsTenantId: deployHostedReports ? hostedReportsTenantId : ''
     hostedReportsMailboxAddress: deployHostedReports ? hostedReportsMailboxAddress : ''
@@ -448,5 +475,7 @@ module updater 'modules/updater.bicep' = {
 
 output apiUrl string = apps.outputs.apiUrl
 output apiFqdn string = apps.outputs.apiFqdn
+@description('Subject for a federated credential on the Microsoft app registrations.')
+output identityPrincipalId string = keyvault.outputs.identityPrincipalId
 output keyVaultName string = keyVaultName
 output postgresServerName string = postgres.outputs.serverName
