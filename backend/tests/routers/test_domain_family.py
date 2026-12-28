@@ -8,7 +8,9 @@ from sqlalchemy import select
 
 from app.models.dmarc_aggregate import DmarcAggregateRecord, DmarcAggregateReport
 from app.models.domain import Domain
-from app.models.enums import DomainVerificationStatus, UserRole
+from app.models.dmarc_forensic import DmarcForensicReport
+from app.models.enums import DomainVerificationStatus, TlsRptPolicyType, UserRole
+from app.models.tls_rpt import TlsRptReport
 
 from tests.conftest import login_as, seed_org_and_user
 from tests.routers.test_dmarc_reports import _add_aggregate_record, _add_aggregate_report, _add_domain, _fast_ip_fallback  # noqa: F401
@@ -148,7 +150,52 @@ async def test_a_verified_domain_with_reports_is_archived_not_removed(api):
     response = await client.delete(f"/api/domains/{domain.id}")
 
     assert response.status_code == 409
-    assert response.json()["detail"] == "This domain has report history, so it can't be removed. Archive it instead."
+    assert response.json()["detail"].startswith("This domain has report history. Archive it first")
+    # Asking for it isn't enough while it's active, archiving isn't without asking.
+    assert (await client.delete(f"/api/domains/{domain.id}?delete_reports=true")).status_code == 409
+    await client.patch(f"/api/domains/{domain.id}", json={"is_active": False})
+    assert (await client.delete(f"/api/domains/{domain.id}")).status_code == 409
+
+
+async def test_an_archived_domain_is_deleted_with_its_reports(api):
+    client, owner_factory = api
+    org = await _admin(client, owner_factory)
+    verified = {"verification_status": DomainVerificationStatus.verified, "verified_at": datetime.now(timezone.utc)}
+    old = await _add_domain(owner_factory, org, name="old.example", is_active=False, **verified)
+    sub = await _add_domain(owner_factory, org, name="mail.old.example", **verified)
+    other = await _add_domain(owner_factory, org, name="other.example", **verified)
+    for domain in (old, other):
+        report = await _add_aggregate_report(owner_factory, org, domain)
+        await _add_aggregate_record(owner_factory, org, domain, report)
+    shared = await _add_aggregate_report(owner_factory, org, old)
+    await _add_aggregate_record(owner_factory, org, old, shared)
+    kept = await _add_aggregate_record(owner_factory, org, sub, shared, header_from=sub.name)
+    now = datetime.now(timezone.utc)
+    async with owner_factory() as db:
+        for domain in (old, other):
+            db.add(TlsRptReport(
+                organization_id=org.id, domain_id=domain.id, org_name="google.com", policy_domain=domain.name,
+                policy_type=TlsRptPolicyType.sts, date_range_begin=now, date_range_end=now, received_at=now, created_at=now,
+            ))
+            db.add(DmarcForensicReport(
+                organization_id=org.id, domain_id=domain.id, reported_domain=domain.name, arrival_date=now,
+                source_message_id=domain.name, created_at=now,
+            ))
+        await db.commit()
+
+    response = await client.delete(f"/api/domains/{old.id}?delete_reports=true")
+
+    assert response.status_code == 204, response.text
+    assert set(await _domains(owner_factory, org)) == {"mail.old.example", "other.example"}
+    async with owner_factory() as db:
+        async def left(model):
+            return set((await db.execute(select(model.domain_id).where(model.organization_id == org.id))).scalars())
+
+        assert await left(TlsRptReport) == await left(DmarcForensicReport) == {other.id}
+        assert await left(DmarcAggregateRecord) == {sub.id, other.id}
+        # Another domain's mail in one of its reports is kept.
+        assert (await db.get(DmarcAggregateRecord, kept.id)).report_id == shared.id
+        assert await left(DmarcAggregateReport) == {None, other.id}
 
 
 async def test_a_large_family_is_capped_to_the_busiest(api, monkeypatch):
