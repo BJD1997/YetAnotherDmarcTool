@@ -13,7 +13,7 @@ from app.models.hosted_reports_poll_state import HostedReportsPollState
 from app.models.server_setting import ServerSetting, ServerSettingChange
 from app.schemas.server_settings import SettingsChange, UnlockRequest
 from app.services import server_settings, server_settings_checks
-from app.services.auth import step_up
+from app.services.auth import passkeys, step_up
 from app.services.auth.sign_in_log import client_network_info
 
 router = APIRouter(prefix="/admin/server-settings", tags=["platform-admin"])
@@ -117,7 +117,7 @@ async def save_section(
     for key, value in body.values.items():
         name = key.upper()
         if key not in allowed:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{name} isn't a setting of this section")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} isn't a setting of this section")
         if server_settings.set_by_environment(key):
             raise HTTPException(status.HTTP_409_CONFLICT, f"{name} is set by the server's environment")
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -126,7 +126,10 @@ async def save_section(
         try:
             parsed[key] = server_settings.parse(key, value)
         except server_settings.InvalidSetting as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{name} {exc}") from exc
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} {exc}") from exc
+
+    if parsed.get("require_admin_passkey"):
+        passkeys.require_available()
 
     await set_platform_admin_context(db, is_admin=True)
     ip_address, _ = client_network_info(request)

@@ -5,6 +5,8 @@ import { DateRangeFilter, EMPTY_DATE_RANGE, setDateRangeParams } from "../shared
 
 const ACCOUNT_CHANGES: Record<string, string> = {
   password_changed: "Changed their password",
+  passkey_added: "Added a passkey",
+  passkey_removed: "Removed a passkey",
   authenticator_replaced: "Replaced their authenticator",
   password_reset_by_admin: "Password reset",
   mfa_reset_by_admin: "Two-factor authentication reset",

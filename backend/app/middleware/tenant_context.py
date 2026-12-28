@@ -11,7 +11,29 @@ from app.models.enums import AuthMethod, OrganizationStatus, UserRole, UserStatu
 from app.models.organization import Organization
 from app.models.platform_admin import PlatformAdmin
 from app.models.user import User
-from app.services.auth import session_manager
+from app.services.auth import passkeys, session_manager
+
+
+# What an account that still has to add a passkey can use.
+_WITHOUT_PASSKEY = ("/api/auth/me", "/api/auth/logout", "/api/auth/passkeys", "/api/admin/me", "/api/admin/logout")
+
+
+def _works_without_passkey(request: Request) -> bool:
+    path = request.url.path
+    return any(path == allowed or path.startswith(f"{allowed}/") for allowed in _WITHOUT_PASSKEY)
+
+
+async def user_needs_passkey(db: AsyncSession, user: User, org: Organization) -> bool:
+    return (
+        org.require_passkey
+        and user.auth_method == AuthMethod.local
+        and passkeys.available()
+        and not await passkeys.has_passkey(db, user)
+    )
+
+
+async def admin_needs_passkey(db: AsyncSession, admin: PlatformAdmin) -> bool:
+    return settings.require_admin_passkey and passkeys.available() and not await passkeys.has_passkey(db, admin)
 
 
 async def get_current_user(request: Request, db: AsyncSession = Depends(get_db)) -> User:
@@ -49,6 +71,8 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
         raise HTTPException(status.HTTP_403_FORBIDDEN, "organization not found")
     if org.status == OrganizationStatus.suspended:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "organization suspended")
+    if not _works_without_passkey(request) and await user_needs_passkey(db, user, org):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, passkeys.NEEDED)
 
     return user
 
@@ -89,6 +113,9 @@ async def get_current_platform_admin_local(request: Request, db: AsyncSession = 
     admin = await db.get(PlatformAdmin, session.platform_admin_id)
     if admin is None or not admin.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "admin not active")
+    # Its password change stays closed too, until there's a passkey.
+    if not request.url.path.startswith("/api/admin/passkeys") and await admin_needs_passkey(db, admin):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, passkeys.NEEDED)
     return admin
 
 
@@ -144,6 +171,8 @@ async def _operator_org_candidate(request: Request, db: AsyncSession) -> AdminPr
         # Its login is public, and enforce_demo_read_only skips /api/admin/.
         and not org.is_demo_read_only
         and org.status == OrganizationStatus.active
+        # They add it in their dashboard.
+        and not await user_needs_passkey(db, user, org)
     ):
         return AdminPrincipal(id=user.id, email=user.email, auth_type="operator_org", organization_name=org.name)
     return None
@@ -193,6 +222,10 @@ async def get_current_platform_admin(request: Request, db: AsyncSession = Depend
             raise HTTPException(status.HTTP_409_CONFLICT, CHOOSE_SIGN_IN)
         principal = candidates[choice]
         principal.can_switch = True
+
+    if principal.auth_type == "local" and not _works_without_passkey(request):
+        if await admin_needs_passkey(db, await db.get(PlatformAdmin, principal.id)):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, passkeys.NEEDED)
 
     await set_platform_admin_context(db, is_admin=True)
     return principal

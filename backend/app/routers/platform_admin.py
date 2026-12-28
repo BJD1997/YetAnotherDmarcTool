@@ -13,6 +13,7 @@ from app.db.rls import set_platform_admin_context
 from app.db.session import get_db
 from app.middleware.tenant_context import (
     AdminPrincipal,
+    admin_needs_passkey,
     admin_sign_in_candidates,
     get_current_platform_admin,
     get_current_platform_admin_local,
@@ -53,7 +54,7 @@ from app.schemas.platform_admin import (
     OrganizationCreateRequest,
     OrganizationUpdateRequest,
 )
-from app.services.auth import account_reset, known_browser, oidc, session_manager, single_use, totp
+from app.services.auth import account_reset, known_browser, oidc, passkeys, session_manager, single_use, totp
 from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.account_removal import removal_blocker
 from app.services.auth.rate_limit import (
@@ -304,7 +305,9 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
         )
 
     code = body.code.strip()
-    step = totp.accept_code(admin.otp_secret, code, admin.otp_last_used_step)
+    # A code can be phished, so it doesn't stand in for a required passkey.
+    passkey_only = settings.require_admin_passkey and passkeys.available() and await passkeys.has_passkey(db, admin)
+    step = None if passkey_only else totp.accept_code(admin.otp_secret, code, admin.otp_last_used_step)
     if step is not None:
         accepted = await single_use.claim_totp_step(db, PlatformAdmin, admin.id, step)
     else:
@@ -314,7 +317,9 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
     if not accepted:
         await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_totp_or_recovery_code")
         await db.commit()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "sign in with your passkey, or use a recovery code" if passkey_only else "invalid code"
+        )
 
     _, raw_token = await session_manager.create_platform_admin_session(
         db,
@@ -401,13 +406,17 @@ async def admin_logout(request: Request, db: AsyncSession = Depends(get_db)) -> 
 
 
 @router.get("/me")
-async def admin_me(admin: AdminPrincipal = Depends(get_current_platform_admin)) -> dict:
+async def admin_me(
+    db: AsyncSession = Depends(get_db), admin: AdminPrincipal = Depends(get_current_platform_admin)
+) -> dict:
+    account = await db.get(PlatformAdmin, admin.id) if admin.auth_type == "local" else None
     return {
         "id": str(admin.id),
         "email": admin.email,
         "auth_type": admin.auth_type,
         "organization_name": admin.organization_name,
         "can_switch": admin.can_switch,
+        "needs_passkey": account is not None and await admin_needs_passkey(db, account),
     }
 
 

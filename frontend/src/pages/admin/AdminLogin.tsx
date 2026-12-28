@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../../api/client";
 import type { LocalLoginResponse } from "../../api/localAuth";
 import { useAdminAuth } from "../../auth/AdminAuthContext";
+import PasskeySignInButton from "../../components/auth/PasskeySignInButton";
 import EnrollOtpStep from "../../components/auth/EnrollOtpStep";
 import RecoveryCodesStep from "../../components/auth/RecoveryCodesStep";
 
@@ -94,6 +95,8 @@ export default function AdminLogin() {
             </button>
           </form>
         )}
+
+        {phase === "password" && <PasskeySignInButton realm="/admin" onSignedIn={handleRecoveryContinue} />}
 
         {phase === "otp" && (
           <form onSubmit={handleOtpSubmit} className="auth-form" style={{ marginTop: "1rem" }}>

@@ -6,6 +6,7 @@ import { MIN_MESSAGES_CHOICES } from "../../api/types";
 import type { MinMessagesToEnforce, Organization, RatingWindowDays, ReportSenderCheck, SpfAllQualifierMode } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import { ASK_AI_EXPLANATION, AskAiToggle } from "../../components/settings/AskAiToggle";
+import RequirePasskeyToggle from "../../components/settings/RequirePasskeyToggle";
 import MailboxConnectionSection from "../../components/settings/MailboxConnectionSection";
 import { useDomains } from "../../hooks/useDomains";
 import { useMailboxConnection } from "../../hooks/useMailboxConnection";
@@ -106,6 +107,18 @@ export default function GeneralTab() {
           <h3 className="section-title">Ask AI</h3>
           <p className="section-hint">{ASK_AI_EXPLANATION}</p>
           <AskAiToggle org={org} />
+
+          {org.passkeys_available && (
+            <>
+              <hr className="divider" />
+              <h3 className="section-title">Passkeys</h3>
+              <p className="section-hint">
+                For accounts that sign in with a password here. Anyone without a passkey adds one at their next sign-in;
+                after that, a password and code no longer work, only the passkey or a recovery code.
+              </p>
+              <RequirePasskeyToggle org={org} />
+            </>
+          )}
 
           <hr className="divider" />
           <h3 className="section-title">Report sender check</h3>

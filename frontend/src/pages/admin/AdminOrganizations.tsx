@@ -1,3 +1,4 @@
+import PasskeysSection from "../../components/auth/PasskeysSection";
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, Trash2, UserPlus } from "lucide-react";
 import { ApiError } from "../../api/client";
@@ -61,7 +62,15 @@ export default function AdminOrganizations() {
         <h1>Organizations</h1>
       </div>
 
-      {admin?.auth_type === "local" && <ChangePassword />}
+      {admin?.auth_type === "local" && (
+        <>
+          <ChangePassword />
+          <details style={{ marginBottom: "1.25rem" }}>
+            <summary className="section-hint" style={{ cursor: "pointer" }}>Passkeys for this admin account</summary>
+            <PasskeysSection realm="/admin" />
+          </details>
+        </>
+      )}
 
       <div className="card">
         <form

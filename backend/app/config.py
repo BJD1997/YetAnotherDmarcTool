@@ -184,6 +184,9 @@ class Settings(BaseSettings):
     # IPs, which it needs for security auditing (see the sign-in-events page).
     mask_sign_in_ips: bool = False
 
+    # The platform's own admin accounts need a passkey.
+    require_admin_passkey: bool = False
+
     # Makes the Server settings page read-only, for installs that keep
     # everything in the environment.
     server_settings_locked: bool = False

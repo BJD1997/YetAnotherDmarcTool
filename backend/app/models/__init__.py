@@ -17,6 +17,7 @@ from app.models.mailbox_connection import MailboxConnection
 from app.models.mfa_pending_challenge import MfaPendingChallenge
 from app.models.notification import Notification
 from app.models.organization import Organization
+from app.models.passkey import Passkey, PasskeyChallenge
 from app.models.password_setup_token import PasswordSetupToken
 from app.models.platform_admin import PlatformAdmin
 from app.models.platform_admin_mfa_pending_challenge import PlatformAdminMfaPendingChallenge
@@ -48,6 +49,8 @@ __all__ = [
     "MfaPendingChallenge",
     "Notification",
     "Organization",
+    "Passkey",
+    "PasskeyChallenge",
     "PasswordSetupToken",
     "PlatformAdmin",
     "PlatformAdminMfaPendingChallenge",

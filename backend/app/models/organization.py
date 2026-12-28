@@ -87,6 +87,9 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
         default=ReportSenderCheck.standard,
     )
 
+    # Local accounts need a passkey (app/services/auth/passkeys.py).
+    require_passkey: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
     # How far back each domain's grade, failing-message count, readiness and
     # the Senders list's default look (Settings, org admins): 30/60/90/180.
     # Ask AI buttons (Settings → General, the onboarding wizard, or a one-time

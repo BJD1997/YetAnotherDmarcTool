@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import type { LocalLoginResponse } from "../api/localAuth";
 import { useAuth } from "../auth/AuthContext";
+import PasskeySignInButton from "../components/auth/PasskeySignInButton";
 import EnrollOtpStep from "../components/auth/EnrollOtpStep";
 import RecoveryCodesStep from "../components/auth/RecoveryCodesStep";
 
@@ -213,6 +214,7 @@ export default function Login() {
               </form>
             )}
 
+            <PasskeySignInButton realm="/auth" onSignedIn={handleRecoveryContinue} />
             <button
               className="btn btn--ghost btn--sm"
               onClick={() => setPhase("password")}
@@ -257,6 +259,8 @@ export default function Login() {
             )}
           </form>
         )}
+
+        {phase === "password" && <PasskeySignInButton realm="/auth" onSignedIn={handleRecoveryContinue} />}
 
         {phase === "otp" && (
           <form onSubmit={handleOtpSubmit} className="auth-form" style={{ marginTop: "1rem" }}>

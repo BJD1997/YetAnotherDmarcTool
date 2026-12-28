@@ -32,6 +32,7 @@ from app.routers import (
     notifications,
     onboarding,
     organizations,
+    passkeys,
     platform_admin,
     selectors,
     server_settings,
@@ -164,6 +165,8 @@ async def health() -> dict[str, str]:
 
 api_router.include_router(auth.router)
 api_router.include_router(auth_providers.router)
+api_router.include_router(passkeys.user_router)
+api_router.include_router(passkeys.admin_router)
 api_router.include_router(sign_in_settings.router)
 api_router.include_router(platform_admin.router)
 api_router.include_router(organizations.router)

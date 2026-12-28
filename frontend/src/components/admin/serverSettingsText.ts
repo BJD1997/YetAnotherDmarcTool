@@ -62,6 +62,7 @@ export const FIELD_TEXT: Record<string, { label: string; help?: string; multilin
   },
   cloudflare_zone_id: { label: "Zone ID" },
   cloudflare_api_token: { label: "API token", help: "Give it only DNS edit rights, for this one zone." },
+  require_admin_passkey: { label: "Require a passkey for platform admin accounts" },
   security_contact_email: { label: "Security contact", help: "Shown in /.well-known/security.txt. Leave empty to have no such page." },
   mta_sts_policy_hostname: { label: "MTA-STS host name", help: "Serves your own domain's MTA-STS policy, for example mta-sts.example.com." },
   mta_sts_policy_body: { label: "MTA-STS policy", multiline: true },

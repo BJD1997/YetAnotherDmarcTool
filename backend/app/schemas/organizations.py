@@ -14,6 +14,7 @@ class OrganizationUpdateRequest(BaseModel):
     rating_window_days: Literal[30, 60, 90, 180] | None = None
     min_messages_to_enforce: Literal[10, 25, 50, 100] | None = None
     ask_ai_enabled: bool | None = None
+    require_passkey: bool | None = None
 
 
 class TrustedReporterRequest(BaseModel):

@@ -7,6 +7,8 @@ export interface CurrentUser {
   // The organization's one break-glass account (local, org admin).
   is_break_glass: boolean;
   organization_id: string;
+  // The organization requires a passkey and this account has none yet.
+  needs_passkey?: boolean;
 }
 
 export interface EntraConsentUrls {
@@ -35,6 +37,9 @@ export interface Organization {
   min_messages_to_enforce: MinMessagesToEnforce;
   // null = not answered yet (org admins get asked once).
   ask_ai_enabled: boolean | null;
+  // Local accounts need a passkey.
+  require_passkey?: boolean;
+  passkeys_available?: boolean;
   is_demo_read_only: boolean;
   entra_consent_urls: EntraConsentUrls | null;
   // A Microsoft 365 report mailbox can be connected (with a test sign-in
@@ -85,6 +90,7 @@ export interface AdminMe {
   organization_name: string | null;
   // The browser also holds the other kind of admin sign-in.
   can_switch: boolean;
+  needs_passkey?: boolean;
 }
 
 export interface AdminSessionOptions {
