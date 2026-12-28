@@ -381,30 +381,34 @@ function DomainRow({
       {confirmingDelete && deletesReports && (
         <tr>
           <td colSpan={colSpan} style={{ paddingTop: 0 }}>
-            <div className="alert alert--critical" style={{ marginTop: "0.4rem", marginBottom: "0.6rem" }}>
-              This permanently deletes <strong>{domain.name}</strong> with all its reports, sender decisions and DNS
-              check history. This can't be undone. If its DMARC record still sends reports here, the domain shows up
-              again under Detected domains. Type the domain name to confirm.
-            </div>
-            <div className="field-row" style={{ marginBottom: "0.4rem" }}>
-              <input
-                className="input"
-                aria-label="Domain name to confirm"
-                value={confirmName}
-                onChange={(e) => setConfirmName(e.target.value)}
-                placeholder={domain.name}
-                style={{ width: "260px" }}
-              />
-              <button
-                className="btn btn--danger btn--sm"
-                disabled={confirmName.trim() !== domain.name || deleteDomain.isPending}
-                onClick={() => deleteDomain.mutate({ withReports: true })}
-              >
-                {deleteDomain.isPending ? "Deleting…" : "Confirm delete"}
-              </button>
-              <button className="btn btn--ghost btn--sm" onClick={() => setConfirmingDelete(false)}>
-                Cancel
-              </button>
+            <div className="table-note">
+              <div className="alert alert--critical" style={{ marginTop: "0.4rem", marginBottom: "0.6rem" }}>
+                This permanently deletes <strong>{domain.name}</strong> with all its reports, sender decisions and DNS
+                check history. Type the domain name to confirm.
+              </div>
+              <p className="muted" style={{ fontSize: "0.8rem", margin: "0 0 0.6rem" }}>
+                If its DMARC record still sends reports here, the domain shows up again under Detected domains.
+              </p>
+              <div className="field-row" style={{ marginBottom: "0.4rem" }}>
+                <input
+                  className="input"
+                  aria-label="Domain name to confirm"
+                  value={confirmName}
+                  onChange={(e) => setConfirmName(e.target.value)}
+                  placeholder={domain.name}
+                  style={{ width: "260px" }}
+                />
+                <button
+                  className="btn btn--danger btn--sm"
+                  disabled={confirmName.trim() !== domain.name || deleteDomain.isPending}
+                  onClick={() => deleteDomain.mutate({ withReports: true })}
+                >
+                  {deleteDomain.isPending ? "Deleting…" : "Confirm delete"}
+                </button>
+                <button className="btn btn--ghost btn--sm" onClick={() => setConfirmingDelete(false)}>
+                  Cancel
+                </button>
+              </div>
             </div>
           </td>
         </tr>
@@ -412,8 +416,10 @@ function DomainRow({
       {actionError && (
         <tr>
           <td colSpan={colSpan} style={{ paddingTop: 0 }}>
-            <div className="alert alert--critical" style={{ marginTop: "0.4rem", marginBottom: 0 }}>
-              {actionError}
+            <div className="table-note">
+              <div className="alert alert--critical" style={{ marginTop: "0.4rem", marginBottom: 0 }}>
+                {actionError}
+              </div>
             </div>
           </td>
         </tr>
@@ -421,24 +427,26 @@ function DomainRow({
       {domain.ownership_recheck_deadline && (
         <tr>
           <td colSpan={colSpan} style={{ paddingTop: 0 }}>
-            <div className="alert alert--warning" style={{ marginTop: "0.4rem", marginBottom: "0.4rem" }}>
-              The MX records of {domain.name} changed and its verification record is gone. Add it again before{" "}
-              {new Date(domain.ownership_recheck_deadline).toLocaleDateString()}, or the domain goes back to
-              unverified.
-              <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
-                <CopyValue label="Host/name" value={domain.verification_record_name} />
-                <CopyValue label="TXT value" value={domain.verification_token} />
+            <div className="table-note">
+              <div className="alert alert--warning" style={{ marginTop: "0.4rem", marginBottom: "0.4rem" }}>
+                The MX records of {domain.name} changed and its verification record is gone. Add it again before{" "}
+                {new Date(domain.ownership_recheck_deadline).toLocaleDateString()}, or the domain goes back to
+                unverified.
+                <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
+                  <CopyValue label="Host/name" value={domain.verification_record_name} />
+                  <CopyValue label="TXT value" value={domain.verification_token} />
+                </div>
+                {canManage && (
+                  <button
+                    className="btn btn--secondary btn--sm"
+                    style={{ marginTop: "0.5rem" }}
+                    onClick={() => verifyDomain.mutate()}
+                    disabled={verifyDomain.isPending}
+                  >
+                    Check now
+                  </button>
+                )}
               </div>
-              {canManage && (
-                <button
-                  className="btn btn--secondary btn--sm"
-                  style={{ marginTop: "0.5rem" }}
-                  onClick={() => verifyDomain.mutate()}
-                  disabled={verifyDomain.isPending}
-                >
-                  Check now
-                </button>
-              )}
             </div>
           </td>
         </tr>
@@ -446,29 +454,31 @@ function DomainRow({
       {isPending && showInstructions && (
         <tr>
           <td colSpan={colSpan} style={{ paddingTop: 0 }}>
-            <div
-              style={{
-                marginTop: "0.4rem",
-                marginBottom: "0.4rem",
-                padding: "0.75rem 0.9rem",
-                background: "var(--plane)",
-                border: "1px solid var(--border)",
-                borderRadius: "var(--radius-sm)",
-                fontFamily: "monospace",
-                fontSize: "0.83rem",
-              }}
-            >
-              Add this DNS TXT record, then click "Check now". Keep it afterwards: it's checked again when the
-              domain's MX records change.
-              <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
-                <CopyValue label="Host/name" value={domain.verification_record_name} />
-                <CopyValue label="TXT value" value={domain.verification_token} />
+            <div className="table-note">
+              <div
+                style={{
+                  marginTop: "0.4rem",
+                  marginBottom: "0.4rem",
+                  padding: "0.75rem 0.9rem",
+                  background: "var(--plane)",
+                  border: "1px solid var(--border)",
+                  borderRadius: "var(--radius-sm)",
+                  fontFamily: "monospace",
+                  fontSize: "0.83rem",
+                }}
+              >
+                Add this DNS TXT record, then click "Check now". Keep it afterwards: it's checked again when the
+                domain's MX records change.
+                <div style={{ display: "grid", gap: "0.3rem", marginTop: "0.4rem" }}>
+                  <CopyValue label="Host/name" value={domain.verification_record_name} />
+                  <CopyValue label="TXT value" value={domain.verification_token} />
+                </div>
+                {verifyDomain.isSuccess && !verifyDomain.data.verified && (
+                  <p style={{ color: "var(--critical-text)", fontFamily: "var(--font-sans)", marginTop: "0.5rem" }}>
+                    Not found yet — DNS changes can take a few minutes to propagate.
+                  </p>
+                )}
               </div>
-              {verifyDomain.isSuccess && !verifyDomain.data.verified && (
-                <p style={{ color: "var(--critical-text)", fontFamily: "var(--font-sans)", marginTop: "0.5rem" }}>
-                  Not found yet — DNS changes can take a few minutes to propagate.
-                </p>
-              )}
             </div>
           </td>
         </tr>
