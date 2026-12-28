@@ -1,6 +1,7 @@
 """Minimal internal-only HTTP server that actually performs an update:
-docker compose pull -> run migrate -> up -d api worker -> record the new
-IMAGE_TAG in the env file -> recreate this updater itself. This is the one
+docker compose pull -> run migrate -> replace the resolver -> up -d api
+worker -> record the new IMAGE_TAG in the env file -> recreate this updater
+itself. This is the one
 piece of the updater feature with Docker socket access — mounted in
 docker-compose.yml as /var/run/docker.sock, which is host-root-equivalent
 (a container with it can control any container on the host and trivially
@@ -10,7 +11,7 @@ specific to this design. Mitigated by keeping this container as small and
 single-purpose as possible (stdlib only, no host port, shared-secret
 auth even though it's not internet-reachable, read-only project mount
 apart from the env file's IMAGE_TAG line, hardcoded command scope — never
-touches db/resolver) — but
+touches the database container) — but
 none of that eliminates the underlying risk: compromising this one
 container (a bug here, a base-image CVE, a leaked UPDATER_SHARED_SECRET)
 is equivalent to full host compromise, including whatever other
@@ -102,6 +103,9 @@ def version_floor(reported: str | None) -> str | None:
     if not releases:
         return reported
     return max(releases, key=_parse_version)
+
+
+_IMAGE = "ghcr.io/bjd1997/yetanotherdmarctool"
 SHARED_SECRET = os.environ.get("UPDATER_SHARED_SECRET", "")
 # Both docker-compose.yml (the real instance) and docker-compose.demo.yml
 # (the isolated public demo) share this same image and mount the same
@@ -169,6 +173,19 @@ def set_env_var(path: str, key: str, value: str) -> None:
         f.truncate()
 
 
+def _services(compose: list[str], env: dict) -> dict:
+    config = subprocess.run(
+        compose + ["config", "--format", "json"], cwd=WORKSPACE, env=env, check=True, capture_output=True, text=True
+    )
+    return json.loads(config.stdout)["services"]
+
+
+def _follows_updates(services: dict, version: str) -> bool:
+    """Whether the compose file runs this project's resolver on IMAGE_TAG.
+    Another resolver, or one pinned to a version, is the owner's choice."""
+    return services.get("resolver", {}).get("image") == f"{_IMAGE}-resolver:{version}"
+
+
 def _run_update(version: str) -> None:
     project = _compose_project_name()
     compose = ["docker", "compose", "-p", project, "--env-file", f"{WORKSPACE}/{ENV_FILE}", "-f", f"{WORKSPACE}/{COMPOSE_FILE}"]
@@ -194,19 +211,31 @@ def _run_update(version: str) -> None:
     # ENV instructions regardless of which image is actually running.
     env = {**os.environ, "IMAGE_TAG": version}
     try:
-        subprocess.run(compose + ["pull", "api", "worker", "migrate", "updater"], cwd=WORKSPACE, env=env, check=True)
-        # --no-deps on both: db/resolver are long-running, already-healthy
-        # services with nothing to do with an app-code update — without
+        services = _services(compose, env)
+        names = ["api", "worker", "migrate", "updater"]
+        resolver = _follows_updates(services, version)
+        if resolver:
+            names.append("resolver")
+        elif "resolver" in services:
+            print(f"the compose file runs its own resolver ({services['resolver'].get('image')}): left as it is", flush=True)
+        subprocess.run(compose + ["pull", *names], cwd=WORKSPACE, env=env, check=True)
+        # --no-deps on all: the database is a long-running, already-healthy
+        # service with nothing to do with an app-code update — without
         # this, `run`/`up` evaluate the whole dependency graph and can
-        # decide to recreate them too (confirmed live: this happened once,
+        # decide to recreate it too (confirmed live: this happened once,
         # tied to introducing this compose file's new structure — db came
         # back up cleanly on its existing volume, but a live db restart is
         # real disruption this shouldn't ever risk on a routine update).
         subprocess.run(compose + ["run", "--rm", "--no-deps", "migrate"], cwd=WORKSPACE, env=env, check=True)
+        if resolver:
+            _replace_resolver(version, services["updater"]["image"])
         subprocess.run(compose + ["up", "-d", "--no-deps", "api", "worker"], cwd=WORKSPACE, env=env, check=True)
         print(f"update to {version} completed successfully", flush=True)
     except subprocess.CalledProcessError as exc:
         print(f"update to {version} failed: {exc}", flush=True)
+        return
+    except (KeyError, ValueError) as exc:
+        print(f"update to {version} failed, nothing changed: {exc}", flush=True)
         return
 
     # Persist the tag, or the next manual `docker compose up -d` would put
@@ -217,7 +246,7 @@ def _run_update(version: str) -> None:
     except OSError as exc:
         print(f"couldn't record IMAGE_TAG={version} in {ENV_FILE} — set it by hand: {exc}", flush=True)
 
-    _self_update(version, compose, env)
+    _self_update(version, services["updater"]["image"])
 
 
 def _run_portainer_update(version: str) -> None:
@@ -231,40 +260,56 @@ def _run_portainer_update(version: str) -> None:
         print(f"update to {version} failed: {exc}", flush=True)
 
 
-def _self_update(version: str, compose: list[str], env: dict) -> None:
+def _compose_on_host(version: str, image: str, up: list[str]) -> tuple[list[str], list[str]]:
+    """(docker run options, compose command) for `docker compose up` from a
+    throwaway container of the new updater image, with the checkout at its
+    real host path: compose resolves relative bind mounts (this service's own
+    `.:/workspace`) against the project directory, and the Docker daemon reads
+    the result as a host path — so the project directory compose sees has to
+    BE the host path, or a service would come up with a mount from a
+    nonexistent host dir."""
+    host_dir = _project_host_dir()
+    options = [
+        "-v", "/var/run/docker.sock:/var/run/docker.sock",
+        "-v", f"{host_dir}:{host_dir}:ro",
+        "-e", f"IMAGE_TAG={version}",
+    ]
+    command = [
+        "docker", "compose", "-p", _compose_project_name(), "--project-directory", host_dir,
+        "--env-file", f"{host_dir}/{ENV_FILE}", "-f", f"{host_dir}/{COMPOSE_FILE}",
+        "up", "-d", "--no-deps", *up,
+    ]
+    return options, command
+
+
+def _replace_resolver(version: str, image: str) -> None:
+    """Before the api and worker, so they start with it running. DNS checks
+    fail for the few seconds in between; the rest of the update goes on if
+    this doesn't work."""
+    try:
+        options, command = _compose_on_host(version, image, ["--wait", "--wait-timeout", "60", "resolver"])
+        subprocess.run(
+            ["docker", "run", "--rm", *options, "--entrypoint", command[0], image, *command[1:]], check=True, timeout=180
+        )
+        print(f"resolver updated to {version}", flush=True)
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"resolver update to {version} failed (the app is still updated): {exc}", flush=True)
+
+
+def _self_update(version: str, image: str) -> None:
     """Replaces this container with the new updater image. It can't
     recreate itself directly (stopping this container kills the compose
     process mid-way), so a throwaway container from the NEW image does it,
-    after a short delay so this process can finish logging.
-
-    That helper is a plain `docker run`, not `compose run`, and mounts the
-    checkout at its real host path: compose resolves relative bind mounts
-    (this service's own `.:/workspace`) against the project directory, and
-    the Docker daemon reads the result as a host path — so the project
-    directory compose sees has to BE the host path, or the new updater
-    would come up with /workspace mounted from a nonexistent host dir."""
+    after a short delay so this process can finish logging."""
     try:
-        config = subprocess.run(
-            compose + ["config", "--format", "json"], cwd=WORKSPACE, env=env, check=True, capture_output=True, text=True
-        )
-        image = json.loads(config.stdout)["services"]["updater"]["image"]
-        host_dir = _project_host_dir()
-        recreate = [
-            "docker", "compose", "-p", _compose_project_name(), "--project-directory", host_dir,
-            "--env-file", f"{host_dir}/{ENV_FILE}", "-f", f"{host_dir}/{COMPOSE_FILE}",
-            "up", "-d", "--no-deps", "updater",
-        ]
+        options, command = _compose_on_host(version, image, ["updater"])
         subprocess.run(
-            ["docker", "run", "-d", "--rm",
-             "-v", "/var/run/docker.sock:/var/run/docker.sock",
-             "-v", f"{host_dir}:{host_dir}:ro",
-             "-e", f"IMAGE_TAG={version}",
-             "--entrypoint", "sh", image,
-             "-c", f"sleep 3 && exec {shlex.join(recreate)}"],
+            ["docker", "run", "-d", "--rm", *options, "--entrypoint", "sh", image,
+             "-c", f"sleep 3 && exec {shlex.join(command)}"],
             check=True,
         )
         print(f"updater self-update to {version} scheduled", flush=True)
-    except (subprocess.CalledProcessError, KeyError, ValueError) as exc:
+    except subprocess.CalledProcessError as exc:
         print(f"updater self-update to {version} failed (api/worker are updated): {exc}", flush=True)
 
 

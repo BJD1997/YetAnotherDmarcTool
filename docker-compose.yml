@@ -21,16 +21,15 @@ services:
       - internal
 
   resolver:
-    # Pinned: the same version the Azure resolver image is built on.
-    image: mvance/unbound:1.22.0
+    # DNSSEC-validating Unbound, see resolver/.
+    build:
+      context: .
+      dockerfile: resolver/Dockerfile
+    image: ghcr.io/bjd1997/yetanotherdmarctool-resolver:${IMAGE_TAG:-latest}
     restart: unless-stopped
-    volumes:
-      # forward-records.conf is one of the few files the base image's
-      # entrypoint actually includes into its generated unbound.conf (see
-      # that file's own header comment) — overrides.conf is pulled in
-      # through it, not auto-loaded by being in unbound.conf.d/.
-      - ./resolver/forward-records.conf:/opt/unbound/etc/unbound/forward-records.conf:ro
-      - ./resolver/overrides.conf:/opt/unbound/etc/unbound/unbound.conf.d/overrides.conf:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
     networks:
       - internal
 

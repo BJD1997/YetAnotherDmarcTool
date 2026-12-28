@@ -8,10 +8,9 @@
 # the UI are ignored and every ${VAR} falls back to its default — which is
 # why API_HOST_PORT wouldn't take and it kept trying to bind :8000.)
 #
-# It needs nothing from the repo: the two files the CLI compose bind-mounts
-# (the Postgres init script that creates the RLS role, and the resolver
-# config) are embedded below via `configs:`, so there are no host paths to
-# mount and no `build:` — it just pulls the published image. Requires Docker
+# It needs nothing from the repo: the Postgres init script that creates the
+# RLS role is embedded below via `configs:`, so there are no host paths to
+# mount and no `build:` — it just pulls the published images. Requires Docker
 # Compose v2.23+ (for inline config `content:`), which current Portainer ships.
 #
 # Required variables: FERNET_KEY, PUBLIC_BASE_URL, POSTGRES_PASSWORD,
@@ -32,30 +31,6 @@ configs:
       set -e
       psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" -c "CREATE ROLE dmarc_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '$${DMARC_APP_DB_PASSWORD}';"
       psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" -c "GRANT CONNECT ON DATABASE \"$$POSTGRES_DB\" TO dmarc_app;"
-  # Unbound: forward over DNS-over-TLS to Cloudflare, and pull in the cache
-  # overrides below (same config the CLI compose bind-mounts).
-  unbound_forward:
-    content: |
-      forward-zone:
-          name: "."
-          forward-tls-upstream: yes
-          forward-addr: 1.1.1.1@853#cloudflare-dns.com
-          forward-addr: 1.0.0.1@853#cloudflare-dns.com
-      include: /opt/unbound/etc/unbound/unbound.conf.d/overrides.conf
-  unbound_overrides:
-    content: |
-      server:
-          # Reachable from the stack's internal network (any Docker private
-          # subnet), not just loopback.
-          access-control: 172.16.0.0/12 allow
-          access-control: 10.0.0.0/8 allow
-          access-control: 192.168.0.0/16 allow
-          # Trust origin TTLs instead of the base image's 5-min floor, and
-          # don't serve stale answers indefinitely — a just-published record
-          # must resolve promptly for the DNS checks to be accurate.
-          cache-min-ttl: 0
-          cache-max-negative-ttl: 60
-          serve-expired-client-timeout: 1800
 
 # Shared app config, merged into api/worker/migrate. Anything left unset in
 # Portainer keeps its feature switched off (same feature-gating as .env.example).
@@ -120,14 +95,11 @@ services:
       - internal
 
   resolver:
-    # Pinned: the same version the Azure resolver image is built on.
-    image: mvance/unbound:1.22.0
+    image: ghcr.io/bjd1997/yetanotherdmarctool-resolver:${IMAGE_TAG:-latest}
     restart: unless-stopped
-    configs:
-      - source: unbound_forward
-        target: /opt/unbound/etc/unbound/forward-records.conf
-      - source: unbound_overrides
-        target: /opt/unbound/etc/unbound/unbound.conf.d/overrides.conf
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
     networks:
       - internal
 

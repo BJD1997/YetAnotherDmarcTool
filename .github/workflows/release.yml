@@ -73,11 +73,7 @@ jobs:
           build-args: |
             APP_VERSION=${{ github.ref_name }}
 
-      # Custom Unbound image used as the DNSSEC-resolver sidecar in the Azure
-      # Container Apps deployment (see deploy/azure/ and resolver/Dockerfile).
-      # Tagged identically to the app image so the Bicep can pin both to one
-      # version. Docker-compose self-hosters don't use this — they mount the
-      # config onto the stock mvance/unbound image instead.
+      # The DNSSEC resolver (resolver/Dockerfile), for Compose, Portainer and Azure.
       - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta_resolver
         with:
