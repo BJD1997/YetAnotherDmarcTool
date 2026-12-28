@@ -104,6 +104,7 @@ function SettingField({ field, value, edited, disabled, onChange }: {
           <input id={id} type="checkbox" checked={!!value} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
           {text.label}
         </label>
+        {text.help && <p className="section-hint" style={{ margin: "0.25rem 0 0" }}>{text.help}</p>}
         {fromEnv && <FromEnvironment name={field.env_name} />}
       </div>
     );

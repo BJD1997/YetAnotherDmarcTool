@@ -1175,6 +1175,6 @@ select.input {
 }
 @media (max-width: 767px) {
   .visit-banner {
-    top: 4rem;
+    top: 3.75rem;
   }
 }
