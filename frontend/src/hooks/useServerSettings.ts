@@ -53,7 +53,7 @@ export function useServerSettingsActions() {
     save: useMutation({
       mutationFn: ({ section, values }: { section: SectionId; values: Record<string, SettingValue> }) =>
         api.put<ServerSettings>(`${PATH}/${section}`, { values }),
-      onSuccess: (data) => queryClient.setQueryData(queryKeys.admin.serverSettings, data),
+      onSuccess: (data) => { markChangesSeen(data); queryClient.setQueryData(queryKeys.admin.serverSettings, data); },
       // The unlock may have run out.
       onError: refresh,
     }),

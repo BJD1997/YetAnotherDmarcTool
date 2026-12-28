@@ -95,7 +95,7 @@ function SettingField({ field, value, edited, disabled, onChange }: {
   const fromEnv = field.source === "environment";
   const helpId = `${id}-help`;
   const placeholder = field.secret && field.is_set && !edited ? "Saved (not shown)" : "";
-  const common = { id, disabled, "aria-describedby": helpId, className: "input" };
+  const common = { id, disabled, "aria-describedby": helpId, className: "input", style: field.kind === "text" ? { width: "100%" } : undefined };
 
   if (field.kind === "boolean") {
     return (
