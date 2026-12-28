@@ -13,6 +13,15 @@ ENV = {
     "API_APP": "yadt-api", "WORKER_APP": "yadt-worker", "MIGRATE_JOB": "yadt-migrate", "UPDATER_JOB": "yadt-updater",
     "SUBSCRIPTION_ID": "sub", "RESOURCE_GROUP": "rg", "AZURE_CLIENT_ID": "client",
 }
+
+
+@pytest.fixture(autouse=True)
+def verified(monkeypatch):
+    seen = []
+    monkeypatch.setattr(azure_update, "verify", lambda image, version: seen.append((image, version)))
+    return seen
+
+
 SCHEDULED = {k: v for k, v in ENV.items() if k != "TARGET_VERSION"}
 
 
@@ -68,6 +77,21 @@ def test_refuses_anything_but_a_newer_release(monkeypatch, target, running):
 
     with pytest.raises(UpdateError, match="refusing update"):
         update({**ENV, "TARGET_VERSION": target}, arm)
+    assert arm.calls == []
+
+
+def test_every_image_is_checked_before_anything_changes(monkeypatch, verified):
+    _running(monkeypatch, "v0.1.5-rc1")
+    update(ENV, FakeArm())
+    assert verified == [(f"{repo}:v0.1.5-rc2", "v0.1.5-rc2") for repo in ENV["IMAGE_REPOS"].split(",")]
+
+    def refuse(_image, _version):
+        raise azure_update.UnverifiedImage("not ours")
+
+    monkeypatch.setattr(azure_update, "verify", refuse)
+    arm = FakeArm()
+    with pytest.raises(UpdateError, match="nothing changed: not ours"):
+        update(ENV, arm)
     assert arm.calls == []
 
 

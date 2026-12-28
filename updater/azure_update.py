@@ -9,9 +9,10 @@ container apps and jobs, does the actual update through Azure Resource
 Manager:
 
 1. refuse anything but a newer release tag (server.check_requested_version);
-2. move the migrate job to the new image and run it, waiting for success;
-3. move the worker, then the api, to the new image (resolver sidecar too);
-4. move this updater job to the new image, so the next update runs it (and
+2. check that the images come from the release workflow (verify_image.py);
+3. move the migrate job to the new image and run it, waiting for success;
+4. move the worker, then the api, to the new image (resolver sidecar too);
+5. move this updater job to the new image, so the next update runs it (and
    switch it to the schedule if it was still started by the api).
 
 Stdlib only, like server.py: this identity can change what runs in the
@@ -26,6 +27,7 @@ import urllib.error
 import urllib.request
 
 from server import _parse_version, check_requested_version
+from verify_image import UnverifiedImage, verify
 
 ARM = "https://management.azure.com"
 API_VERSION = "2024-03-01"
@@ -233,6 +235,11 @@ def update(env: dict, arm: Arm | None = None) -> None:
         raise UpdateError(f"refusing {'test ' if rehearsal else ''}update: {refusal}")
 
     log(f"test update: every step on the running {version}, nothing changes" if rehearsal else f"updating to {version}")
+    try:
+        for repo in repos:
+            verify(f"{repo}:{version}", version)
+    except UnverifiedImage as exc:
+        raise UpdateError(f"refusing update, nothing changed: {exc}") from exc
     log("1/4 database migrations")
     arm.retag(f"jobs/{env['MIGRATE_JOB']}", repos, version)
     arm.run_job(env["MIGRATE_JOB"])

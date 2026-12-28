@@ -29,6 +29,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import portainer_update
+from verify_image import UnverifiedImage, verify
 
 WORKSPACE = "/workspace"
 # The running app's own health endpoint, which reports its baked-in version
@@ -104,6 +105,10 @@ def version_floor(reported: str | None) -> str | None:
     if not releases:
         return reported
     return max(releases, key=_parse_version)
+
+_IMAGE = "ghcr.io/bjd1997/yetanotherdmarctool"
+# What docker-compose.portainer.yml runs on IMAGE_TAG.
+PORTAINER_IMAGES = (_IMAGE, f"{_IMAGE}-resolver", f"{_IMAGE}-updater")
 SHARED_SECRET = os.environ.get("UPDATER_SHARED_SECRET", "")
 # Both docker-compose.yml (the real instance) and docker-compose.demo.yml
 # (the isolated public demo) share this same image and mount the same
@@ -171,7 +176,27 @@ def set_env_var(path: str, key: str, value: str) -> None:
         f.truncate()
 
 
-def _run_update(version: str) -> None:
+def _verify_pulled(compose: list[str], env: dict, version: str) -> None:
+    """Checks the images just pulled by digest, so what gets checked is what
+    runs, whatever the tag points at by then."""
+    config = subprocess.run(
+        compose + ["config", "--format", "json"], cwd=WORKSPACE, env=env, check=True, capture_output=True, text=True
+    )
+    services = json.loads(config.stdout)["services"]
+    for image in sorted({services[name]["image"] for name in ("api", "worker", "migrate", "updater")}):
+        inspected = subprocess.run(
+            ["docker", "image", "inspect", image, "--format", "{{json .RepoDigests}}"],
+            check=True, capture_output=True, text=True,
+        )
+        repo = image.rpartition(":")[0]
+        digests = [d for d in json.loads(inspected.stdout) or [] if d.startswith(f"{repo}@")]
+        if not digests:
+            raise UnverifiedImage(f"{image} didn't come from a registry")
+        for digest in digests:
+            verify(digest, version)
+
+
+def _run_update(version: str) -> bool:
     project = _compose_project_name()
     compose = ["docker", "compose", "-p", project, "--env-file", f"{WORKSPACE}/{ENV_FILE}", "-f", f"{WORKSPACE}/{COMPOSE_FILE}"]
     # Overrides whatever IMAGE_TAG the env file might (not) define —
@@ -197,6 +222,7 @@ def _run_update(version: str) -> None:
     env = {**os.environ, "IMAGE_TAG": version}
     try:
         subprocess.run(compose + ["pull", "api", "worker", "migrate", "updater"], cwd=WORKSPACE, env=env, check=True)
+        _verify_pulled(compose, env, version)
         # --no-deps on both: db/resolver are long-running, already-healthy
         # services with nothing to do with an app-code update — without
         # this, `run`/`up` evaluate the whole dependency graph and can
@@ -209,7 +235,10 @@ def _run_update(version: str) -> None:
         print(f"update to {version} completed successfully", flush=True)
     except subprocess.CalledProcessError as exc:
         print(f"update to {version} failed: {exc}", flush=True)
-        return
+        return False
+    except (UnverifiedImage, KeyError, ValueError) as exc:
+        print(f"update to {version} refused, nothing changed: {exc}", flush=True)
+        return False
 
     # Persist the tag, or the next manual `docker compose up -d` would put
     # api/worker back on the old image — on top of the newer schema the
@@ -220,17 +249,36 @@ def _run_update(version: str) -> None:
         print(f"couldn't record IMAGE_TAG={version} in {ENV_FILE} — set it by hand: {exc}", flush=True)
 
     _self_update(version, compose, env)
+    return True
 
 
-def _run_portainer_update(version: str) -> None:
+def _run_portainer_update(version: str) -> bool:
     """Portainer mode: Portainer redeploys the whole stack, this updater
     included, so this process usually ends before the answer comes back."""
+    try:
+        for repo in PORTAINER_IMAGES:
+            verify(f"{repo}:{version}", version)
+    except UnverifiedImage as exc:
+        print(f"update to {version} refused, nothing changed: {exc}", flush=True)
+        return False
     print(f"asking Portainer to redeploy the stack on {version}", flush=True)
     try:
         portainer_update.Portainer.from_env().redeploy(version)
         print(f"Portainer accepted the update to {version}: it pulls the images and redeploys the stack", flush=True)
     except portainer_update.PortainerError as exc:
         print(f"update to {version} failed: {exc}", flush=True)
+        return False
+    return True
+
+
+def _install(version: str) -> None:
+    """Remembers the version from the start, so a second click can't start
+    it twice, and forgets it when it failed, so it can be tried again."""
+    global _installed
+    before, _installed = _installed, version
+    run = _run_portainer_update if portainer_update.portainer_mode() else _run_update
+    if not run(version):
+        _installed = before
 
 
 def _self_update(version: str, compose: list[str], env: dict) -> None:
@@ -323,10 +371,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"status": "started", "version": version}).encode())
 
-        global _installed
-        _installed = version
-        target = _run_portainer_update if portainer_update.portainer_mode() else _run_update
-        threading.Thread(target=target, args=(version,), daemon=True).start()
+        threading.Thread(target=_install, args=(version,), daemon=True).start()
 
     def log_message(self, format: str, *args) -> None:
         print(f"{self.address_string()} - {format % args}", flush=True)
