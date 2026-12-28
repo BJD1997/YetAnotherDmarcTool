@@ -4,7 +4,7 @@ import csv
 import io
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -22,10 +22,11 @@ from app.models.organization import Organization
 from app.models.session import UserSession
 from app.models.user import User
 from app.repositories import msp as msp_repo
+from app.repositories.domains import accept_pending_domains
 from app.repositories.notifications import insert_if_new
 from app.repositories.organizations import get_organization
 from app.repositories.users import get_user_in_org
-from app.schemas.msp import MspAccessRequest, StaffRoleRequest, VisitDecision, VisitRequest
+from app.schemas.msp import MspAccessRequest, StaffRoleRequest, VerificationRequest, VisitDecision, VisitRequest
 from app.services import msp
 from app.services.auth import account_reset, session_manager
 from app.services.auth.rate_limit import enforce, msp_request_limiter
@@ -73,7 +74,10 @@ async def list_customers(db: AsyncSession = Depends(get_db), user: User = Depend
     requests = await msp_repo.latest_requests(db, user.id)
     rows = await db.execute(select(Organization).order_by(Organization.name))
     return [
-        {"id": str(o.id), "name": o.name, "access": o.msp_access, "request": _request_state(requests.get(o.id))}
+        {
+            "id": str(o.id), "name": o.name, "access": o.msp_access, "request": _request_state(requests.get(o.id)),
+            "verification_off_until": msp.verification_off_until(o),
+        }
         for o in rows.scalars() if msp.can_be_visited(o)
     ]
 
@@ -148,6 +152,36 @@ async def open_customer(
     await db.commit()
 
 
+@router.put("/customers/{organization_id}/verification", status_code=status.HTTP_204_NO_CONTENT)
+async def set_verification(
+    organization_id: uuid.UUID, body: VerificationRequest, request: Request,
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_own_user),
+) -> None:
+    """Skip DNS verification for one customer for a while, or turn it back on."""
+    role, org = await _staff_role(db, user)
+    if role != msp.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only an MSP admin can do this")
+    customer = await _customer(db, organization_id)
+    await set_org_context(db, customer.id)
+    details = ""
+    if body.off_for_days is None:
+        if not msp.verification_off(customer):
+            return
+        customer.verification_off_until = None
+        action = "Turned DNS verification back on"
+    else:
+        until = datetime.now(timezone.utc) + timedelta(days=body.off_for_days)
+        customer.verification_off_until = until
+        action = f"Turned DNS verification off until {until:%Y-%m-%d %H:%M} UTC"
+        if accepted := await accept_pending_domains(db, customer.id):
+            details = f"{accepted} waiting domain{'s' if accepted > 1 else ''} added without verification"
+    await msp_repo.add_event(
+        db, organization_id=customer.id, msp_organization_id=org.id, user_id=user.id, user_email=user.email,
+        kind="change", action=action, details=details, ip_address=client_network_info(request)[0],
+    )
+    await db.commit()
+
+
 @router.post("/leave", status_code=status.HTTP_204_NO_CONTENT)
 async def leave(request: Request, db: AsyncSession = Depends(get_db), _user: User = Depends(get_own_user)) -> None:
     await msp_repo.end_visit(db, await _own_session(request, db), client_network_info(request)[0])
@@ -193,6 +227,7 @@ async def get_access(db: AsyncSession = Depends(get_db), user: User = Depends(re
     )
     return {
         "access": org.msp_access,
+        "verification_off_until": msp.verification_off_until(org),
         "requests": [
             {
                 "id": str(r.id),
@@ -228,6 +263,7 @@ async def set_access(
     if org.msp_access != body.access:
         org.msp_access = body.access
         if body.access == "off":
+            org.verification_off_until = None
             await db.execute(
                 update(MspVisit)
                 .where(MspVisit.organization_id == org.id, MspVisit.ended_at.is_(None))

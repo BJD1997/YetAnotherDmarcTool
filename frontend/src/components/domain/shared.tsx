@@ -1,8 +1,15 @@
 import type { CheckStatus } from "../../api/dnsChecks";
 import type { Domain, DomainMailProfile } from "../../api/types";
 
-export function VerificationBadge({ status }: { status: Domain["verification_status"] }) {
-  const verified = status === "verified";
+export function VerificationBadge({ domain }: { domain: Domain }) {
+  if (domain.added_without_verification) {
+    return (
+      <span className="badge badge--neutral" title="Works like a verified domain, but doesn't count for signing in or a Google mailbox until its DNS record is found.">
+        added without verification
+      </span>
+    );
+  }
+  const verified = domain.verification_status === "verified";
   return <span className={`badge ${verified ? "badge--good" : "badge--warning"}`}>{verified ? "verified" : "unverified"}</span>;
 }
 

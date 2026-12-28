@@ -264,6 +264,7 @@ async def _org_for_email_domain(db: AsyncSession, domain: str) -> Organization |
                 .where(
                     Domain.name.in_(candidates),
                     Domain.verification_status == DomainVerificationStatus.verified,
+                    Domain.added_without_verification.is_(False),
                     Organization.status == OrganizationStatus.active,
                     or_(
                         Organization.entra_tenant_id.is_not(None),

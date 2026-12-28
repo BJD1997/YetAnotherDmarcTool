@@ -2,7 +2,7 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -52,6 +52,11 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
         String(64), unique=True, nullable=False, default=_generate_verification_token
     )
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Verified, but nobody proved who controls it (MSP mode): never counts for
+    # signing in or a Google mailbox, see repositories.domains.verified_domain_names.
+    added_without_verification: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     # Ownership is checked again when the MX records change (see
     # domain_verification.recheck_ownership): the MX hosts seen while
     # verified, and since when the verification record has been missing.

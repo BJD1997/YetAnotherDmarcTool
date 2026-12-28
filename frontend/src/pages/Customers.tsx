@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
-import { useAskAccess, useMspCustomers, useOpenCustomer, type MspCustomer } from "../hooks/useMsp";
+import { useAskAccess, useMspCustomers, useOpenCustomer, useSetVerification, type MspCustomer } from "../hooks/useMsp";
 
 function CustomerAction({ customer, busy, onOpen, onAsk }: {
   customer: MspCustomer;
@@ -30,12 +30,38 @@ function CustomerAction({ customer, busy, onOpen, onAsk }: {
   );
 }
 
+function VerificationForm({ customer, onDone }: { customer: MspCustomer; onDone: () => void }) {
+  const [days, setDays] = useState(7);
+  const set = useSetVerification();
+  const save = (value: number | null) => set.mutate({ id: customer.id, days: value }, { onSuccess: onDone });
+  return (
+    <div style={{ marginTop: "0.5rem", maxWidth: "36rem" }}>
+      <p className="muted" style={{ margin: "0 0 0.5rem" }}>
+        Domains work without the DNS record, also the ones waiting now. They stay marked "added without verification"
+        until the record is found, and don't count for signing in. The customer sees this in their log.
+      </p>
+      {set.error && <div className="alert alert--critical">{set.error.message}</div>}
+      <div className="field-row">
+        <select className="input" aria-label="Turn off for" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+          {[1, 7, 14, 30].map((n) => <option key={n} value={n}>{n === 1 ? "1 day" : `${n} days`}</option>)}
+        </select>
+        <button className="btn btn--primary btn--sm" disabled={set.isPending} onClick={() => save(days)}>Turn off</button>
+        {customer.verification_off_until && (
+          <button className="btn btn--secondary btn--sm" disabled={set.isPending} onClick={() => save(null)}>Turn back on now</button>
+        )}
+        <button className="btn btn--ghost btn--sm" onClick={onDone}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 export default function Customers() {
   const { data: customers, isLoading, error } = useMspCustomers();
   const open = useOpenCustomer();
   const ask = useAskAccess();
   const [asking, setAsking] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const [verifying, setVerifying] = useState<string | null>(null);
   const { user } = useAuth();
   const [search, setSearch] = useState("");
   const [params] = useSearchParams();
@@ -74,7 +100,13 @@ export default function Customers() {
                   {shown.map((customer) => (
                     <tr key={customer.id}>
                       <td>
-                        {customer.name}
+                        {customer.name}{" "}
+                        {customer.verification_off_until && (
+                          <span className="badge badge--warning">
+                            DNS verification off until {new Date(customer.verification_off_until).toLocaleDateString()}
+                          </span>
+                        )}
+                        {verifying === customer.id && <VerificationForm customer={customer} onDone={() => setVerifying(null)} />}
                         {asking === customer.id && (
                           <form
                             className="field-row"
@@ -94,6 +126,14 @@ export default function Customers() {
                         )}
                       </td>
                       <td style={{ textAlign: "right" }}>
+                        {user?.msp_role === "admin" && customer.access !== "off" && (
+                          <button
+                            className="btn btn--ghost btn--sm" aria-label={`DNS verification for ${customer.name}`}
+                            onClick={() => setVerifying(verifying === customer.id ? null : customer.id)}
+                          >
+                            DNS verification
+                          </button>
+                        )}
                         <CustomerAction
                           customer={customer}
                           busy={open.isPending || ask.isPending}

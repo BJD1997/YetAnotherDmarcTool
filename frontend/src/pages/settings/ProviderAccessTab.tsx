@@ -67,6 +67,12 @@ export default function ProviderAccessTab() {
           ))}
         </div>
       )}
+      {data?.verification_off_until && (
+        <div className="alert alert--neutral">
+          Your provider turned off DNS verification until {time(data.verification_off_until)}. Domains added until then
+          are marked "added without verification". Choosing "Not at all" turns verification back on.
+        </div>
+      )}
       {!!data?.visits.length && (
         <>
           <hr className="divider" />

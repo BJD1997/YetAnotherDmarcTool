@@ -46,6 +46,7 @@ from app.services.rating.domain_rating import (
     rating_window_days,
 )
 from app.services.rating.score import tally_worst_status
+from app.services.msp import verification_off_until
 from app.services.outbound import gather_bounded, outside_transaction
 from app.services.report_destination import report_destination
 
@@ -61,6 +62,7 @@ def _domain_out(domain: Domain) -> dict:
         "is_active": domain.is_active,
         "created_at": domain.created_at.isoformat(),
         "verification_status": domain.verification_status.value,
+        "added_without_verification": domain.added_without_verification,
         "verified_at": domain.verified_at.isoformat() if domain.verified_at else None,
         # Set when the MX records changed and the verification record is gone:
         # the domain goes back to unverified on this date.
@@ -154,8 +156,12 @@ async def add_detected(
 async def domain_usage_route(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
     """How many domains the organization has, and may have."""
     total, pending = await domain_usage(db, user.organization_id)
-    max_domains, max_pending = domain_limits(await get_organization(db, user.organization_id))
-    return {"domains": total, "pending": pending, "max_domains": max_domains, "max_pending": max_pending}
+    org = await get_organization(db, user.organization_id)
+    max_domains, max_pending = domain_limits(org)
+    return {
+        "domains": total, "pending": pending, "max_domains": max_domains, "max_pending": max_pending,
+        "verification_off_until": verification_off_until(org),
+    }
 
 
 @router.get("/ranked")

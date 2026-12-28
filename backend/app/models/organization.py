@@ -67,6 +67,9 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
     # always | ask (approve each visit) | off
     msp_access: Mapped[str] = mapped_column(String(8), nullable=False, default="off", server_default="off")
 
+    # Until then domains need no DNS record (MSP mode, see msp.verification_off).
+    verification_off_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Set in the admin console; None means the default in domain_setup.py.
     max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_pending_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)

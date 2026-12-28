@@ -64,3 +64,28 @@ it("has no banner in your own organization", () => {
   show(<VisitBanner />);
   expect(screen.queryByRole("status")).toBeNull();
 });
+
+it("lets an MSP admin turn a customer's DNS verification off and on", async () => {
+  user = { msp_role: "admin" };
+  const customer = { id: "a", name: "Bakery", access: "always", request: null, verification_off_until: null as string | null };
+  vi.spyOn(api, "get").mockImplementation(async () => [{ ...customer }]);
+  const put = vi.spyOn(api, "put").mockImplementation(async () => { customer.verification_off_until = "2027-01-11T12:00:00Z"; });
+  show(<Customers />);
+  fireEvent.click(await screen.findByRole("button", { name: "DNS verification for Bakery" }));
+  expect(screen.queryByRole("button", { name: "Turn back on now" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Turn off for"), { target: { value: "14" } });
+  fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+  expect(await screen.findByText(/DNS verification off until/)).toBeTruthy();
+  expect(put).toHaveBeenCalledWith("/msp/customers/a/verification", { off_for_days: 14 });
+  fireEvent.click(screen.getByRole("button", { name: "DNS verification for Bakery" }));
+  fireEvent.click(screen.getByRole("button", { name: "Turn back on now" }));
+  await waitFor(() => expect(put).toHaveBeenLastCalledWith("/msp/customers/a/verification", { off_for_days: null }));
+});
+
+it("shows engineers no DNS verification switch", async () => {
+  user = { msp_role: "engineer" };
+  vi.spyOn(api, "get").mockResolvedValue([{ id: "a", name: "Bakery", access: "always", request: null }]);
+  show(<Customers />);
+  await screen.findByRole("button", { name: "Open Bakery" });
+  expect(screen.queryByRole("button", { name: /DNS verification/ })).toBeNull();
+});

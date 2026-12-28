@@ -20,6 +20,7 @@ from app.models.domain import Domain
 from app.models.organization import Organization
 from app.models.enums import DomainMailProfile, DomainVerificationStatus
 from app.repositories.domains import count_subdomains, list_domains_for_org
+from app.services.msp import verification_off
 from app.services.ingestion.report_writer import resweep_domain_records, resweep_unmatched_reports
 from app.services.notifications.sources import detected_domain_items
 
@@ -86,8 +87,11 @@ async def add_domain(
     mail_profile: DomainMailProfile | None = None,
 ) -> Domain:
     """Inserts the domain (flushes; an existing name raises IntegrityError).
-    A subdomain of a verified root is verified straight away."""
-    verified = parent is not None and parent.verification_status == DomainVerificationStatus.verified
+    A subdomain of a verified root is verified straight away, and so is any
+    domain while DNS verification is off for the organization."""
+    from_parent = parent is not None and parent.verification_status == DomainVerificationStatus.verified
+    proven = from_parent and not parent.added_without_verification
+    verified = from_parent or verification_off(await db.get(Organization, organization_id))
     await _check_domain_limits(db, organization_id, verified=verified)
     domain = Domain(
         organization_id=organization_id,
@@ -98,7 +102,8 @@ async def add_domain(
     )
     if verified:
         domain.verification_status = DomainVerificationStatus.verified
-        domain.verified_at = datetime.now(timezone.utc)
+        domain.verified_at = datetime.now(timezone.utc) if proven else None
+        domain.added_without_verification = not proven
     db.add(domain)
     await db.flush()
     return domain
@@ -167,12 +172,14 @@ async def add_detected_domain(db: AsyncSession, organization_id: uuid.UUID, name
         if await count_subdomains(db, other.id) > 0:
             continue  # it has subdomains of its own; nesting is one level only
         other.parent_domain_id = root.id
-        if (
-            root.verification_status == DomainVerificationStatus.verified
-            and other.verification_status != DomainVerificationStatus.verified
+        root_proven = not root.added_without_verification
+        if root.verification_status == DomainVerificationStatus.verified and (
+            other.verification_status != DomainVerificationStatus.verified
+            or (other.added_without_verification and root_proven)
         ):
             other.verification_status = DomainVerificationStatus.verified
-            other.verified_at = datetime.now(timezone.utc)
+            other.verified_at = datetime.now(timezone.utc) if root_proven else None
+            other.added_without_verification = not root_proven
         moved.append(other.name)
     await db.flush()
 

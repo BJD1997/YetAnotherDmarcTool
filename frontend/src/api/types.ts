@@ -65,6 +65,8 @@ export interface Domain {
   is_active: boolean;
   created_at: string;
   verification_status: "pending" | "verified";
+  // Verified, but nobody proved who controls it (MSP mode).
+  added_without_verification?: boolean;
   verified_at: string | null;
   ownership_recheck_deadline: string | null;
   verification_token: string;

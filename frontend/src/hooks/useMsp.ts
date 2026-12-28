@@ -13,6 +13,8 @@ export interface MspCustomer {
   access: MspAccess;
   // Your own request to visit, when they approve each one.
   request: "waiting" | "approved" | "refused" | null;
+  // Set while their domains need no DNS verification.
+  verification_off_until?: string | null;
 }
 
 export interface MspVisit {
@@ -65,6 +67,16 @@ export function useAskAccess() {
   });
 }
 
+// days: 1, 7, 14 or 30; null turns verification back on.
+export function useSetVerification() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, days }: { id: string; days: number | null }) =>
+      api.put(`/msp/customers/${id}/verification`, { off_for_days: days }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.msp.customers }),
+  });
+}
+
 // A full page load after both: nothing of the other organization stays in memory.
 export function useOpenCustomer() {
   return useMutation({
@@ -83,7 +95,7 @@ export function useLeaveCustomer() {
 export function useMspAccess() {
   return useQuery({
     queryKey: queryKeys.msp.access,
-    queryFn: () => api.get<{ access: MspAccess; requests: MspRequest[]; visits: MspVisit[] }>("/msp/access"),
+    queryFn: () => api.get<{ access: MspAccess; verification_off_until?: string | null; requests: MspRequest[]; visits: MspVisit[] }>("/msp/access"),
     refetchInterval: 30_000,
   });
 }

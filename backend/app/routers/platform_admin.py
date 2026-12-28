@@ -54,6 +54,7 @@ from app.schemas.platform_admin import (
     OrganizationCreateRequest,
     OrganizationUpdateRequest,
 )
+from app.services import msp
 from app.services.auth import account_reset, known_browser, oidc, passkeys, session_manager, single_use, totp
 from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.account_removal import removal_blocker
@@ -111,6 +112,7 @@ async def _org_out(db: AsyncSession, org: Organization, aggregates: dict | None 
         "oidc_secret_set": bool(org.oidc_client_secret),
         "status": org.status.value,
         "is_operator": org.is_operator,
+        "verification_off_until": msp.verification_off_until(org),
         "expected_admin_email": org.expected_admin_email,
         "has_org_admin": await count_org_admins(db, org.id) > 0,
         "has_break_glass": await get_break_glass_user(db, org.id) is not None,

@@ -5,6 +5,7 @@ import { queryKeys } from "./queryKeys";
 import { useCursorPage } from "./useCursorPage";
 
 export interface AdminOrganization {
+  verification_off_until?: string | null;
   id: string;
   name: string;
   entra_tenant_id: string | null;

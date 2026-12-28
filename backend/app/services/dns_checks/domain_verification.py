@@ -48,12 +48,12 @@ async def verify_domain_ownership(domain_name: str, token: str) -> bool:
 
 async def apply_domain_verification(db: AsyncSession, domain: Domain) -> bool:
     """Runs the DNS TXT ownership check for one domain and, if it passes,
-    marks it verified — propagating to any still-pending subdomains if this
-    is an apex, same as before. Returns whether the domain ends this call
-    verified. Does not commit — caller controls the transaction boundary.
+    marks it verified — propagating to any not yet proven subdomains if this
+    is an apex, same as before. Returns whether control of the domain is
+    proven at the end of this call. Does not commit — caller controls the transaction boundary.
     Shared by the manual POST /domains/{id}/verify endpoint and the
     background sweep below."""
-    if domain.verification_status == DomainVerificationStatus.verified:
+    if domain.verification_status == DomainVerificationStatus.verified and not domain.added_without_verification:
         if domain.ownership_recheck_since is not None and await verify_domain_ownership(
             domain.name, domain.verification_token
         ):
@@ -66,6 +66,7 @@ async def apply_domain_verification(db: AsyncSession, domain: Domain) -> bool:
     now = datetime.now(timezone.utc)
     domain.verification_status = DomainVerificationStatus.verified
     domain.verified_at = now
+    domain.added_without_verification = False
 
     if domain.parent_domain_id is None:
         await mark_pending_subdomains_verified(db, domain.id, now)
@@ -82,6 +83,8 @@ async def recheck_ownership(db: AsyncSession, domain: Domain, now: datetime | No
     Without it the domain shows a warning for OWNERSHIP_RECHECK_GRACE, then
     goes back to pending, with its subdomains. Does not commit."""
     if domain.verification_status != DomainVerificationStatus.verified or domain.parent_domain_id is not None:
+        return
+    if domain.added_without_verification:
         return
     now = now or datetime.now(timezone.utc)
     try:
@@ -161,7 +164,10 @@ async def _verify_pending_domains() -> None:
             try:
                 await set_platform_admin_context(db, is_admin=True)
                 domain = await db.get(Domain, domain_id)
-                if domain is None or domain.verification_status != DomainVerificationStatus.pending:
+                if domain is None or (
+                    domain.verification_status == DomainVerificationStatus.verified
+                    and not domain.added_without_verification
+                ):
                     await db.rollback()
                     continue
                 async with asyncio.timeout(VERIFY_TIMEOUT_SECONDS):

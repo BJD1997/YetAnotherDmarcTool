@@ -176,6 +176,11 @@ function OrgRow({ org, expanded, onToggle }: { org: AdminOrganization; expanded:
           <strong style={{ fontSize: "0.92rem" }}>{org.name}</strong>
           <span className={`badge badge--${STATUS_ROLE[org.status]}`}>{org.status}</span>
           {org.is_operator && <span className="badge badge--neutral">operator</span>}
+          {org.verification_off_until && (
+            <span className="badge badge--warning">
+              DNS verification off until {new Date(org.verification_off_until).toLocaleDateString()}
+            </span>
+          )}
           {!org.has_org_admin && org.status === "active" && (
             <span className="badge badge--warning" title="Nobody in this organization is org admin yet">
               no org admin

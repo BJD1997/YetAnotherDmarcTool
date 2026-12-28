@@ -230,7 +230,7 @@ function DomainRow({
     }
   }
 
-  const isPending = domain.verification_status === "pending";
+  const isPending = domain.verification_status === "pending" || !!domain.added_without_verification;
   const hasReports = !!ranked && !ranked.not_verified && !ranked.insufficient_data;
   const counts = ranked?.check_status_counts;
   const reportHours = ranked?.last_report_at ? (Date.now() - new Date(ranked.last_report_at).getTime()) / 3_600_000 : null;
@@ -246,7 +246,7 @@ function DomainRow({
               <strong>{domain.name}</strong>
             </Link>
             {!domain.is_active && <span className="badge badge--neutral">archived</span>}
-            <VerificationBadge status={domain.verification_status} />
+            <VerificationBadge domain={domain} />
             {domain.mail_profile !== "sends_mail" && (
               <span className="badge badge--neutral">{MAIL_PROFILE_LABELS[domain.mail_profile]}</span>
             )}

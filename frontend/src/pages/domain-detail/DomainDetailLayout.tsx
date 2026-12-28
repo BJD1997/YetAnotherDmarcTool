@@ -42,7 +42,7 @@ export default function DomainDetailLayout() {
       <div className="page-header">
         <h1 style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
           {domain?.name ?? "…"}
-          {domain && <VerificationBadge status={domain.verification_status} />}
+          {domain && <VerificationBadge domain={domain} />}
         </h1>
       </div>
 

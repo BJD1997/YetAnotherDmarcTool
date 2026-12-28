@@ -53,6 +53,16 @@ def can_be_visited(customer: Organization) -> bool:
     return customer.status == OrganizationStatus.active and not customer.is_operator and not customer.is_demo_read_only
 
 
+def verification_off(org: Organization) -> bool:
+    """Domains of this customer need no DNS record for now."""
+    until = org.verification_off_until
+    return settings.msp_mode and until is not None and until > datetime.now(timezone.utc)
+
+
+def verification_off_until(org: Organization) -> str | None:
+    return org.verification_off_until.isoformat() if verification_off(org) else None
+
+
 def is_running(visit: MspVisit | None) -> bool:
     return visit is not None and visit.ended_at is None and visit.started_at > datetime.now(timezone.utc) - VISIT_MAX
 
