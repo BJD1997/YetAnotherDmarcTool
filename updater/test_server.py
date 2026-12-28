@@ -60,6 +60,64 @@ def test_set_env_var_appends_when_missing(tmp_path):
     assert env.read_text() == "OTHER=1\nIMAGE_TAG=v0.1.5\n"
 
 
+RESOLVER = "ghcr.io/bjd1997/yetanotherdmarctool-resolver"
+
+
+def _config(resolver: str | None = None) -> str:
+    app = {"image": "ghcr.io/x/app:v0.1.5"}
+    services = {"api": app, "worker": app, "migrate": app, "updater": {"image": "ghcr.io/x/updater:v0.1.5"}}
+    if resolver:
+        services["resolver"] = {"image": resolver}
+    return json.dumps({"services": services})
+
+
+def _update(tmp_path, monkeypatch, resolver, failing=lambda cmd: False):
+    """Runs an update to v0.1.5; returns (result, commands, verified images)."""
+    (tmp_path / ".env").write_text("IMAGE_TAG=v0.1.4\n")
+    monkeypatch.setattr(server, "WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(server, "_compose_project_name", lambda: "proj")
+    monkeypatch.setattr(server, "_project_host_dir", lambda: "/srv/dmarc")
+    calls, verified = [], []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if failing(cmd):
+            raise subprocess.CalledProcessError(1, cmd)
+        digests = json.dumps([cmd[3].rpartition(":")[0] + "@sha256:abc"]) if "inspect" in cmd else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=digests or _config(resolver))
+
+    monkeypatch.setattr(server.subprocess, "run", fake_run)
+    monkeypatch.setattr(server, "verify", lambda image, version: verified.append(image))
+    return server._run_update("v0.1.5"), calls, verified
+
+
+def test_our_resolver_is_checked_and_replaced_before_the_app(tmp_path, monkeypatch):
+    done, calls, verified = _update(tmp_path, monkeypatch, f"{RESOLVER}:v0.1.5")
+    assert done and f"{RESOLVER}@sha256:abc" in verified
+    pull, helper, app = (
+        next(i for i, cmd in enumerate(calls) if wanted <= set(cmd))
+        for wanted in ({"pull", "resolver"}, {"--wait", "resolver"}, {"up", "api", "worker"})
+    )
+    assert pull < helper < app
+    # In a container of the new updater, with the checkout at its host path.
+    assert calls[helper][:3] == ["docker", "run", "--rm"] and "ghcr.io/x/updater:v0.1.5" in calls[helper]
+    assert "/srv/dmarc:/srv/dmarc:ro" in calls[helper] and "--no-deps" in calls[helper]
+
+
+@pytest.mark.parametrize("image", ["mvance/unbound:1.22.0", f"{RESOLVER}:v0.1.0", None])
+def test_another_or_pinned_resolver_is_left_alone(tmp_path, monkeypatch, capsys, image):
+    done, calls, _ = _update(tmp_path, monkeypatch, image)
+    assert done and not any("resolver" in cmd for cmd in calls)
+    assert ("left as it is" in capsys.readouterr().out) == bool(image)
+
+
+def test_a_failing_resolver_doesnt_stop_the_update(tmp_path, monkeypatch, capsys):
+    done, calls, _ = _update(tmp_path, monkeypatch, f"{RESOLVER}:v0.1.5", failing=lambda cmd: "--wait" in cmd)
+    assert done and any({"up", "api", "worker"} <= set(cmd) for cmd in calls)
+    assert (tmp_path / ".env").read_text() == "IMAGE_TAG=v0.1.5\n"
+    assert "resolver update to v0.1.5 failed" in capsys.readouterr().out
+
+
 def test_run_update_pulls_migrates_restarts_records_tag_then_self_updates(tmp_path, monkeypatch):
     (tmp_path / ".env").write_text("IMAGE_TAG=v0.1.4\n")
     monkeypatch.setattr(server, "WORKSPACE", str(tmp_path))
@@ -72,10 +130,7 @@ def test_run_update_pulls_migrates_restarts_records_tag_then_self_updates(tmp_pa
         assert kwargs.get("env", {"IMAGE_TAG": "v0.1.5"})["IMAGE_TAG"] == "v0.1.5"
         if "inspect" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps([cmd[3].rpartition(":")[0] + "@sha256:abc"]))
-        app = {"image": "ghcr.io/x/app:v0.1.5"}
-        services = {"api": app, "worker": app, "migrate": app, "updater": {"image": "ghcr.io/x/updater:v0.1.5"}}
-        stdout = json.dumps({"services": services})
-        return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+        return subprocess.CompletedProcess(cmd, 0, stdout=_config())
 
     monkeypatch.setattr(server.subprocess, "run", fake_run)
     verified = []
@@ -88,11 +143,10 @@ def test_run_update_pulls_migrates_restarts_records_tag_then_self_updates(tmp_pa
     compose_file = f"{tmp_path}/docker-compose.yml"
     compose_steps = [cmd[cmd.index(compose_file) + 1:] for cmd in calls if compose_file in cmd]
     assert compose_steps == [
-        ["pull", "api", "worker", "migrate", "updater"],
         ["config", "--format", "json"],
+        ["pull", "api", "worker", "migrate", "updater"],
         ["run", "--rm", "--no-deps", "migrate"],
         ["up", "-d", "--no-deps", "api", "worker"],
-        ["config", "--format", "json"],
     ]
     assert (tmp_path / ".env").read_text() == "IMAGE_TAG=v0.1.5\n"
 
@@ -115,13 +169,14 @@ def test_failed_update_leaves_tag_and_updater_alone(tmp_path, monkeypatch):
         calls.append(cmd)
         if "migrate" in cmd and "run" in cmd:
             raise server.subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=_config())
 
     monkeypatch.setattr(server.subprocess, "run", fake_run)
     monkeypatch.setattr(server, "_verify_pulled", lambda *_args: None)
 
     assert server._run_update("v0.1.5") is False
 
-    assert len(calls) == 2  # pull, then the failing migrate — nothing after
+    assert len(calls) == 3  # config, pull, then the failing migrate — nothing after
     assert (tmp_path / ".env").read_text() == "IMAGE_TAG=v0.1.4\n"
 
 
@@ -130,14 +185,14 @@ def test_an_image_from_elsewhere_is_not_run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(server, "WORKSPACE", str(tmp_path))
     monkeypatch.setattr(server, "_compose_project_name", lambda: "proj")
     calls = []
-    monkeypatch.setattr(server.subprocess, "run", lambda cmd, **_kw: calls.append(cmd))
+    monkeypatch.setattr(server.subprocess, "run", lambda cmd, **_kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout=_config()))
 
     def refuse(*_args):
         raise verify_image.UnverifiedImage("not ours")
 
     monkeypatch.setattr(server, "_verify_pulled", refuse)
     assert server._run_update("v0.1.5") is False
-    assert len(calls) == 1  # only the pull
+    assert len(calls) == 2  # config and the pull
     assert (tmp_path / ".env").read_text() == "IMAGE_TAG=v0.1.4\n"
     assert "refused, nothing changed: not ours" in capsys.readouterr().out
 
