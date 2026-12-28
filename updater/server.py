@@ -26,6 +26,7 @@ import re
 import shlex
 import subprocess
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -81,6 +82,8 @@ def _running_version() -> str | None:
 
 # The newest version this process installed.
 _installed: str | None = None
+# One change to the containers at a time.
+_busy = threading.Lock()
 
 
 def get_env_var(path: str, key: str) -> str | None:
@@ -186,9 +189,51 @@ def _follows_updates(services: dict, version: str) -> bool:
     return services.get("resolver", {}).get("image") == f"{_IMAGE}-resolver:{version}"
 
 
+# The resolver in compose files from before v0.3.1, and what its two config
+# files said.
+_OLD_RESOLVERS = {"mvance/unbound:1.22.0", "mvance/unbound:latest"}
+_OLD_TARGETS = {
+    "/opt/unbound/etc/unbound/forward-records.conf",
+    "/opt/unbound/etc/unbound/unbound.conf.d/overrides.conf",
+}
+_OLD_SETTINGS = {
+    "forward-zone:", 'name: "."', "forward-tls-upstream: yes",
+    "forward-addr: 1.1.1.1@853", "forward-addr: 1.0.0.1@853",
+    "include: /opt/unbound/etc/unbound/unbound.conf.d/overrides.conf",
+    "server:", "access-control: 172.28.0.0/24 allow", "cache-min-ttl: 0", "cache-max-negative-ttl: 60",
+    "serve-expired-client-timeout: 1800",
+}
+RESOLVER_OVERRIDE = "/resolver.override.yml"
+
+
+def _runs_old_default(services: dict) -> bool:
+    """Whether the compose file still runs the resolver as we used to ship
+    it. One with other settings is the owner's choice."""
+    service = services.get("resolver", {})
+    volumes = service.get("volumes") or []
+    if service.get("image") not in _OLD_RESOLVERS or {v.get("target") for v in volumes} != _OLD_TARGETS:
+        return False
+    if service.get("command") or service.get("entrypoint") or service.get("environment"):
+        return False
+    settings = set()
+    try:
+        for volume in volumes:
+            with open(volume["source"], encoding="utf-8") as f:
+                settings |= {line.split("#", 1)[0].strip() for line in f}
+    except (OSError, KeyError, UnicodeDecodeError):
+        return False
+    return settings - {""} == _OLD_SETTINGS
+
+
+def _compose_command() -> list[str]:
+    return [
+        "docker", "compose", "-p", _compose_project_name(),
+        "--env-file", f"{WORKSPACE}/{ENV_FILE}", "-f", f"{WORKSPACE}/{COMPOSE_FILE}",
+    ]
+
+
 def _run_update(version: str) -> None:
-    project = _compose_project_name()
-    compose = ["docker", "compose", "-p", project, "--env-file", f"{WORKSPACE}/{ENV_FILE}", "-f", f"{WORKSPACE}/{COMPOSE_FILE}"]
+    compose = _compose_command()
     # Overrides whatever IMAGE_TAG the env file might (not) define —
     # process environment takes precedence over --env-file in compose's
     # substitution order, so THIS is what actually controls which tag gets
@@ -213,6 +258,10 @@ def _run_update(version: str) -> None:
     try:
         services = _services(compose, env)
         names = ["api", "worker", "migrate", "updater"]
+        old_default = _runs_old_default(services)
+        if old_default:
+            compose += ["-f", RESOLVER_OVERRIDE]
+            services = _services(compose, env)
         resolver = _follows_updates(services, version)
         if resolver:
             names.append("resolver")
@@ -228,7 +277,7 @@ def _run_update(version: str) -> None:
         # real disruption this shouldn't ever risk on a routine update).
         subprocess.run(compose + ["run", "--rm", "--no-deps", "migrate"], cwd=WORKSPACE, env=env, check=True)
         if resolver:
-            _replace_resolver(version, services["updater"]["image"])
+            _replace_resolver(version, services["updater"]["image"], old_default)
         subprocess.run(compose + ["up", "-d", "--no-deps", "api", "worker"], cwd=WORKSPACE, env=env, check=True)
         print(f"update to {version} completed successfully", flush=True)
     except subprocess.CalledProcessError as exc:
@@ -260,7 +309,13 @@ def _run_portainer_update(version: str) -> None:
         print(f"update to {version} failed: {exc}", flush=True)
 
 
-def _compose_on_host(version: str, image: str, up: list[str]) -> tuple[list[str], list[str]]:
+def _install(version: str) -> None:
+    run = _run_portainer_update if portainer_update.portainer_mode() else _run_update
+    with _busy:
+        run(version)
+
+
+def _compose_on_host(version: str, image: str, up: list[str], override: bool = False) -> tuple[list[str], list[str]]:
     """(docker run options, compose command) for `docker compose up` from a
     throwaway container of the new updater image, with the checkout at its
     real host path: compose resolves relative bind mounts (this service's own
@@ -277,23 +332,75 @@ def _compose_on_host(version: str, image: str, up: list[str]) -> tuple[list[str]
     command = [
         "docker", "compose", "-p", _compose_project_name(), "--project-directory", host_dir,
         "--env-file", f"{host_dir}/{ENV_FILE}", "-f", f"{host_dir}/{COMPOSE_FILE}",
+        *(["-f", RESOLVER_OVERRIDE] if override else []),
         "up", "-d", "--no-deps", *up,
     ]
     return options, command
 
 
-def _replace_resolver(version: str, image: str) -> None:
+def _start_resolver(version: str, image: str, override: bool) -> None:
+    options, command = _compose_on_host(version, image, ["--wait", "--wait-timeout", "60", "resolver"], override)
+    subprocess.run(
+        ["docker", "run", "--rm", *options, "--entrypoint", command[0], image, *command[1:]], check=True, timeout=180
+    )
+
+
+def _replace_resolver(version: str, image: str, old_default: bool = False) -> None:
     """Before the api and worker, so they start with it running. DNS checks
     fail for the few seconds in between; the rest of the update goes on if
-    this doesn't work."""
+    this doesn't work. With old_default the compose file still names the old
+    resolver, which then comes back."""
     try:
-        options, command = _compose_on_host(version, image, ["--wait", "--wait-timeout", "60", "resolver"])
-        subprocess.run(
-            ["docker", "run", "--rm", *options, "--entrypoint", command[0], image, *command[1:]], check=True, timeout=180
-        )
+        _start_resolver(version, image, old_default)
         print(f"resolver updated to {version}", flush=True)
+        if old_default:
+            print(f"{COMPOSE_FILE} still names the old resolver: `docker compose up` brings that one back", flush=True)
+        return
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"resolver update to {version} failed (the app is still updated): {exc}", flush=True)
+    if old_default:
+        try:
+            _start_resolver(version, image, False)
+            print("the old resolver is running again", flush=True)
+        except (subprocess.SubprocessError, OSError) as exc:
+            print(f"couldn't start the old resolver again: {exc}", flush=True)
+
+
+def _replace_old_resolver() -> None:
+    """When this updater starts: an update from before this version was run by
+    the old updater, which left the old resolver in place."""
+    try:
+        image = subprocess.run(
+            ["docker", "inspect", os.environ.get("HOSTNAME", ""), "--format", "{{.Config.Image}}"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        repo, _, version = image.rpartition(":")
+        if repo != f"{_IMAGE}-updater" or _parse_version(version) is None:
+            return
+        env = {**os.environ, "IMAGE_TAG": version}
+        compose = _compose_command()
+        if not _runs_old_default(_services(compose, env)):
+            return
+        running = subprocess.run(
+            ["docker", "ps", "--filter", f"label=com.docker.compose.project={_compose_project_name()}",
+             "--filter", "label=com.docker.compose.service=resolver", "--format", "{{.Image}}"],
+            check=True, capture_output=True, text=True,
+        ).stdout.split()
+        if len(running) != 1 or running[0] not in _OLD_RESOLVERS:
+            return
+        compose += ["-f", RESOLVER_OVERRIDE]
+        subprocess.run(compose + ["pull", "resolver"], cwd=WORKSPACE, env=env, check=True)
+    except (subprocess.SubprocessError, OSError, KeyError, ValueError) as exc:
+        print(f"the old resolver stays: {exc}", flush=True)
+        return
+    _replace_resolver(version, image, True)
+
+
+def _replace_old_resolver_soon() -> None:
+    # Whatever started this container may still be starting the others.
+    time.sleep(30)
+    with _busy:
+        _replace_old_resolver()
 
 
 def _self_update(version: str, image: str) -> None:
@@ -368,8 +475,7 @@ class Handler(BaseHTTPRequestHandler):
 
         global _installed
         _installed = version
-        target = _run_portainer_update if portainer_update.portainer_mode() else _run_update
-        threading.Thread(target=target, args=(version,), daemon=True).start()
+        threading.Thread(target=_install, args=(version,), daemon=True).start()
 
     def log_message(self, format: str, *args) -> None:
         print(f"{self.address_string()} - {format % args}", flush=True)
@@ -386,6 +492,7 @@ if __name__ == "__main__":
         print(f"SETUP PROBLEM: {problem}" if problem else "configured for Portainer stack updates", flush=True)
     else:
         print(f"configured for {COMPOSE_FILE} (env: {ENV_FILE})", flush=True)
+        threading.Thread(target=_replace_old_resolver_soon, daemon=True).start()
     # One request at a time: only the api calls this.
     server = HTTPServer(("0.0.0.0", 9999), Handler)
     print("updater listening on :9999", flush=True)

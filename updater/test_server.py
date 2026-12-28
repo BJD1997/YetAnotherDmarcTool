@@ -101,7 +101,7 @@ def test_our_resolver_is_replaced_before_the_app(tmp_path, monkeypatch):
     assert "/srv/dmarc:/srv/dmarc:ro" in calls[helper] and "--no-deps" in calls[helper]
 
 
-@pytest.mark.parametrize("image", ["mvance/unbound:1.22.0", f"{RESOLVER}:v0.1.0", None])
+@pytest.mark.parametrize("image", ["mvance/unbound:1.22.0", "example/unbound:1", f"{RESOLVER}:v0.1.0", None])
 def test_another_or_pinned_resolver_is_left_alone(tmp_path, monkeypatch, capsys, image):
     calls = _update(tmp_path, monkeypatch, image)
     assert not any("resolver" in cmd for cmd in calls)
@@ -221,3 +221,114 @@ def test_a_dev_build_with_no_release_tag_stays_a_dev_build(tmp_path, monkeypatch
     monkeypatch.setattr(server, "ENV_FILE", ".env")
     monkeypatch.setattr(server, "_installed", None)
     assert server.version_floor("dev") == "dev"
+
+
+# As shipped until v0.3.0, comments shortened.
+FORWARD = """# Cloudflare
+forward-zone:
+    name: "."
+    forward-tls-upstream: yes
+    forward-addr: 1.1.1.1@853#cloudflare-dns.com
+    forward-addr: 1.0.0.1@853#cloudflare-dns.com
+    #forward-addr: 2606:4700:4700::1111@853#cloudflare-dns.com
+include: /opt/unbound/etc/unbound/unbound.conf.d/overrides.conf
+"""
+OVERRIDES = """server:
+    access-control: 172.28.0.0/24 allow
+    cache-min-ttl: 0
+    cache-max-negative-ttl: 60
+    serve-expired-client-timeout: 1800
+"""
+OLD = "mvance/unbound:1.22.0"
+UPDATER = "ghcr.io/bjd1997/yetanotherdmarctool-updater:v0.3.2"
+
+
+def _old_install(tmp_path, monkeypatch, *, forward=FORWARD, running=OLD, updater=UPDATER, failing=lambda cmd: False, **extra):
+    """An install whose compose file still has the old resolver."""
+    (tmp_path / ".env").write_text("IMAGE_TAG=v0.3.0\n")
+    (tmp_path / "forward.conf").write_text(forward)
+    (tmp_path / "overrides.conf").write_text(OVERRIDES)
+    monkeypatch.setattr(server, "WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(server, "_compose_project_name", lambda: "proj")
+    monkeypatch.setattr(server, "_project_host_dir", lambda: "/srv/dmarc")
+    volumes = [
+        {"source": str(tmp_path / "forward.conf"), "target": "/opt/unbound/etc/unbound/forward-records.conf"},
+        {"source": str(tmp_path / "overrides.conf"), "target": "/opt/unbound/etc/unbound/unbound.conf.d/overrides.conf"},
+    ]
+    app = {"image": "ghcr.io/x/app:v0.3.2"}
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if failing(cmd):
+            raise subprocess.CalledProcessError(1, cmd)
+        out = ""
+        if "config" in cmd:
+            ours = server.RESOLVER_OVERRIDE in cmd
+            resolver = {"image": f"{RESOLVER}:v0.3.2"} if ours else {"image": OLD, "volumes": volumes, **extra}
+            services = {"api": app, "worker": app, "migrate": app, "updater": {"image": UPDATER}, "resolver": resolver}
+            out = json.dumps({"services": services})
+        elif cmd[:2] == ["docker", "inspect"]:
+            out = updater + "\n"
+        elif cmd[:2] == ["docker", "ps"]:
+            out = running + "\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out)
+
+    monkeypatch.setattr(server.subprocess, "run", fake_run)
+    return calls
+
+
+def _started(calls):
+    """For each time the resolver was started: whether it was ours."""
+    return [server.RESOLVER_OVERRIDE in cmd for cmd in calls if "--wait" in cmd]
+
+
+def test_an_update_replaces_the_old_default_resolver(tmp_path, monkeypatch, capsys):
+    calls = _old_install(tmp_path, monkeypatch)
+    server._run_update("v0.3.2")
+    assert _started(calls) == [True]
+    assert "still names the old resolver" in capsys.readouterr().out
+
+
+def test_a_new_updater_replaces_the_resolver_the_old_one_left(tmp_path, monkeypatch):
+    calls = _old_install(tmp_path, monkeypatch)
+    server._replace_old_resolver()
+    assert _started(calls) == [True]
+    assert not any({"up", "api"} <= set(cmd) or "migrate" in cmd for cmd in calls)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"forward": FORWARD.replace("1.1.1.1@853", "9.9.9.9@853")},
+        {"forward": FORWARD + "local-zone: example. static\n"},
+        {"command": ["unbound", "-c", "/mine.conf"]},
+        {"environment": {"X": "1"}},
+        {"volumes": []},
+    ],
+)
+def test_a_resolver_with_other_settings_stays(tmp_path, monkeypatch, changed):
+    calls = _old_install(tmp_path, monkeypatch, **changed)
+    server._replace_old_resolver()
+    server._run_update("v0.3.2")
+    assert _started(calls) == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{"running": f"{RESOLVER}:v0.3.2"}, {"running": ""}, {"updater": "local/updater:dev"}, {"updater": UPDATER.replace("v0.3.2", "latest")}],
+)
+def test_nothing_to_do_at_the_start(tmp_path, monkeypatch, state):
+    calls = _old_install(tmp_path, monkeypatch, **state)
+    server._replace_old_resolver()
+    assert _started(calls) == [] and not any("pull" in cmd for cmd in calls)
+
+
+def test_the_old_resolver_comes_back_when_ours_doesnt_start(tmp_path, monkeypatch, capsys):
+    calls = _old_install(
+        tmp_path, monkeypatch, failing=lambda cmd: "--wait" in cmd and server.RESOLVER_OVERRIDE in cmd
+    )
+    server._run_update("v0.3.2")
+    assert _started(calls) == [True, False]
+    assert "the old resolver is running again" in capsys.readouterr().out
+
