@@ -1,4 +1,3 @@
-import time
 
 import pyotp
 import pytest
@@ -12,7 +11,7 @@ from app.models.passkey import Passkey
 from app.models.user import User
 from app.services.auth.password import hash_password
 from app.services.crypto import secrets as crypto_secrets
-from tests.conftest import login_as, seed_org_and_user, seed_platform_admin_with_totp
+from tests.conftest import login_as, previous_code, seed_org_and_user, seed_platform_admin_with_totp
 from tests.webauthn_device import Device
 
 PASSWORD = "correct horse battery staple"
@@ -209,7 +208,7 @@ async def test_platform_admin_passkeys(api, monkeypatch):
         await client.post("/api/admin/login", json={"email": admin.email, "password": PASSWORD})
         return await client.post("/api/admin/verify-otp", json={"code": code})
 
-    assert (await with_code(pyotp.TOTP(secret).at(time.time() - 30))).status_code == 204
+    assert (await with_code(previous_code(secret))).status_code == 204
     monkeypatch.setattr(settings, "require_admin_passkey", True)
     assert (await client.get("/api/admin/organizations")).status_code == 403
     assert (await client.get("/api/admin/me")).json()["needs_passkey"] is True

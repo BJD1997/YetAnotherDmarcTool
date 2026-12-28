@@ -22,6 +22,8 @@ as. (Chosen over testcontainers-python to avoid adding a Python dependency; the
 trade-off is that local DB-test runs need a Postgres you start yourself.)
 """
 
+import time
+import pyotp
 import asyncio
 import os
 import subprocess
@@ -334,3 +336,12 @@ async def seed_platform_admin_with_totp(owner_factory) -> tuple:
         await db.refresh(admin)
         await db.commit()
         return admin, secret
+
+
+def previous_code(secret: str) -> str:
+    """The code before the current one, so the current one stays unused. Not
+    just before the clock ticks over: it would be too old on arrival."""
+    left = 30 - time.time() % 30
+    if left < 3:
+        time.sleep(left)
+    return pyotp.TOTP(secret).at(time.time() - 30)

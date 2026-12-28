@@ -1,4 +1,3 @@
-import time
 from urllib.parse import parse_qs, urlsplit
 
 import pyotp
@@ -11,7 +10,7 @@ from app.models.enums import UserRole
 from app.models.organization import Organization
 from app.models.platform_admin import PlatformAdmin
 from app.services.crypto import secrets as crypto_secrets
-from tests.conftest import login_as, seed_org_and_user, seed_platform_admin_with_totp
+from tests.conftest import login_as, previous_code, seed_org_and_user, seed_platform_admin_with_totp
 from tests.webauthn_device import Device
 
 PASSWORD = "correct horse battery staple"
@@ -34,7 +33,7 @@ async def _setup(monkeypatch, api):
 async def _signed_in(client, owner_factory):
     admin, secret = await seed_platform_admin_with_totp(owner_factory)
     await client.post("/api/admin/login", json={"email": admin.email.upper(), "password": PASSWORD})
-    code = pyotp.TOTP(secret).at(time.time() - 30)
+    code = previous_code(secret)
     assert (await client.post("/api/admin/verify-otp", json={"code": code})).status_code == 204
     return admin, secret
 

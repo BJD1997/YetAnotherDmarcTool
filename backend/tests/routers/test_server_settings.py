@@ -12,7 +12,7 @@ from app.models.server_setting import ServerSetting, ServerSettingChange
 from app.models.user import User
 from app.services import server_settings, server_settings_checks
 from app.services.crypto import secrets as crypto_secrets
-from tests.conftest import login_as, seed_org_and_user, seed_platform_admin_with_totp
+from tests.conftest import login_as, previous_code, seed_org_and_user, seed_platform_admin_with_totp
 
 BASE = "/api/admin/server-settings"
 PASSWORD = "correct horse battery staple"
@@ -34,7 +34,7 @@ async def _clean(monkeypatch, api):
 async def _signed_in(client, owner_factory) -> str:
     admin, secret = await seed_platform_admin_with_totp(owner_factory)
     await client.post("/api/admin/login", json={"email": admin.email, "password": PASSWORD})
-    previous = pyotp.TOTP(secret).at(__import__("time").time() - 30)
+    previous = previous_code(secret)
     response = await client.post("/api/admin/verify-otp", json={"code": previous})
     assert response.status_code == 204
     return secret
