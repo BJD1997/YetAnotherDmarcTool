@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +34,8 @@ async def add_event(
             subject=_clean(subject, 255), details=_clean(details, 300), result=result, ip_address=ip_address,
         )
         .on_conflict_do_nothing(
-            index_elements=["visit_id", "action", "subject"], index_where=MspEvent.kind == "view"
+            # Literal: with a bound value a cached plan no longer matches the index.
+            index_elements=["visit_id", "action", "subject"], index_where=text("kind = 'view'")
         )
     )
     return event_id

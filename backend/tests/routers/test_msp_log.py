@@ -54,12 +54,12 @@ async def test_changes_and_views_end_up_in_the_log(api, orgs):
     await client.post("/api/msp/leave")
     assert await _lines(owner_factory) == [
         ("access", "Opened as engineer", "", "", "ok"),
-        ("change", "Added a domain", "bakery.example.com", "name", "ok"),
+        ("change", "Added a domain", "bakery.example.com", "", "ok"),
         ("view", "DNS checks", "bakery.example.com", "", "ok"),
         ("change", "Changed settings", "", "rating window days, ask ai enabled", "ok"),
         ("change", "Changed settings", "", "require passkey", "refused"),
-        ("change", "Tried POST /api/users", "", "email, role", "refused"),
-        ("change", "Added a domain", "bakery.example.com", "name", "failed"),
+        ("change", "Tried POST /api/users", "", "", "refused"),
+        ("change", "Added a domain", "bakery.example.com", "", "failed"),
         ("change", "Removed a domain", "bakery.example.com", "", "ok"),
         ("access", "Left", "", "", "ok"),
     ]
@@ -68,12 +68,12 @@ async def test_changes_and_views_end_up_in_the_log(api, orgs):
 async def test_a_password_never_gets_into_the_log(api, orgs):
     client, owner_factory = api
     await _visiting(client, owner_factory, orgs, "engineer")
-    await client.post(
-        "/api/mailbox-connection/imap/test",
+    await client.put(
+        "/api/mailbox-connection/imap",
         json={"host": "imap.example.com", "username": "reports@example.com", "password": "hunter2-secret"},
     )
     [_, line] = await _lines(owner_factory)
-    assert line[1] == "Tested a report mailbox" and "password" in line[3]
+    assert line[1] == "Changed the report mailbox" and "password" in line[3]
     assert "hunter2" not in str(line) and "reports@example.com" not in str(line)
 
 
@@ -255,3 +255,24 @@ async def test_old_lines_are_deleted(api, orgs):
         await db.commit()
         assert await msp_repo.delete_older_than(db, old + timedelta(days=1)) == 2
         await db.rollback()
+
+
+async def test_many_views_on_one_connection(api, orgs, app_sessionmaker):
+    """PostgreSQL plans a repeated statement differently after a few times."""
+    _, owner_factory = api
+    _, bakery = orgs
+    jan = await _user(owner_factory, bakery)
+    async with app_sessionmaker() as db:
+        await set_org_context(db, bakery.id)
+        visit = MspVisit(
+            organization_id=bakery.id, user_id=jan.id, user_email=jan.email, msp_name="Our MSP", role="viewer",
+            started_at=datetime.now(timezone.utc),
+        )
+        db.add(visit)
+        await db.flush()
+        for n in range(24):
+            await msp_repo.add_event(
+                db, organization_id=bakery.id, msp_organization_id=None, user_id=jan.id, user_email=jan.email,
+                visit_id=visit.id, kind="view", action="DNS checks", subject=f"{n % 12}.example.com",
+            )
+        assert len((await db.execute(select(MspEvent))).scalars().all()) == 12

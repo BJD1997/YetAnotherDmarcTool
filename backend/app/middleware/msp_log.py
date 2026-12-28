@@ -59,7 +59,8 @@ async def record(request: Request, db: AsyncSession, visitor: msp.Visitor, *, re
         fields = [key for key in body if isinstance(key, str)]
         if path == "/api/organizations/current" and len(fields) > 1:
             fields = [key for key in fields if key != "name"]  # sent along with every change
-        details = ", ".join(fields).replace("_", " ")
+        if method in ("PATCH", "PUT"):
+            details = ", ".join(fields).replace("_", " ")
         if not any(names):
             names = [body[key] for key in ("name", "domain") if isinstance(body.get(key), str) and method == "POST"][:1]
     event_id = await add_event(
