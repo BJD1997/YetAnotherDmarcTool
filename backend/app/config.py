@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     environment: str = "development"
 
@@ -183,6 +183,10 @@ class Settings(BaseSettings):
     # other visitors' real IPs. Off by default — the real instance keeps full
     # IPs, which it needs for security auditing (see the sign-in-events page).
     mask_sign_in_ips: bool = False
+
+    # Makes the Server settings page read-only, for installs that keep
+    # everything in the environment.
+    server_settings_locked: bool = False
 
     # DNS resolver to send checker queries through (the `resolver` container) (Phase 3)
     dns_resolver_host: str = "resolver"

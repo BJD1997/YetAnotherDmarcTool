@@ -22,6 +22,7 @@ from app.models.platform_admin import PlatformAdmin
 from app.models.platform_admin_mfa_pending_challenge import PlatformAdminMfaPendingChallenge
 from app.models.platform_admin_recovery_code import PlatformAdminRecoveryCode
 from app.models.platform_admin_session import PlatformAdminSession
+from app.models.server_setting import ServerSetting, ServerSettingChange
 from app.models.session import UserSession
 from app.models.sign_in_event import SignInEvent
 from app.models.source_ip_identity import SourceIpIdentity
@@ -53,6 +54,8 @@ __all__ = [
     "PlatformAdminRecoveryCode",
     "PlatformAdminSession",
     "RateLimitHit",
+    "ServerSetting",
+    "ServerSettingChange",
     "UserSession",
     "SignInEvent",
     "SourceIpIdentity",

@@ -34,10 +34,12 @@ from app.routers import (
     organizations,
     platform_admin,
     selectors,
+    server_settings,
     sign_in_events,
     sign_in_settings,
     users,
 )
+from app.services import server_settings as server_settings_service
 from app.services import setup_checks
 from app.services.crypto.secrets import SecretKeyNotConfigured
 
@@ -89,14 +91,21 @@ async def _watch_worker() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await assert_rls_enforced()
+    async with async_session_factory() as db:
+        await server_settings_service.load(db)
+        await db.rollback()
     # Warn loudly rather than refuse to start: the app works, and whoever
     # set it up sees what to fix in the log they look at first.
     await _log_setup_problems()
-    watcher = asyncio.create_task(_watch_worker())
+    background = [
+        asyncio.create_task(_watch_worker()),
+        asyncio.create_task(server_settings_service.refresh_loop(async_session_factory)),
+    ]
     try:
         yield
     finally:
-        watcher.cancel()
+        for task in background:
+            task.cancel()
 
 
 app = FastAPI(
@@ -170,6 +179,7 @@ api_router.include_router(notifications.router)
 api_router.include_router(onboarding.router)
 api_router.include_router(sign_in_events.router)
 api_router.include_router(admin_updates.router)
+api_router.include_router(server_settings.router)
 api_router.include_router(admin_updates.public_router)
 
 app.include_router(api_router)

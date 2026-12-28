@@ -45,12 +45,12 @@ POLL_TOTAL_SECONDS = 15 * 60
 _test_slots = asyncio.Semaphore(4)
 
 
-async def test_connection(settings: ImapSettings) -> tuple[int, str | None]:
+async def test_connection(settings: ImapSettings, *, allow_private: bool = False) -> tuple[int, str | None]:
     """Connects, signs in and opens the folder (read-only, nothing changes).
     Returns the folder's message count and the mail server's
     Authentication-Results ID seen on its newest message (None when the
     folder is empty); raises ImapError with what's wrong."""
-    address = await resolve_address(settings)
+    address = await resolve_address(settings, allow_private=allow_private)
 
     def _run() -> tuple[int, str | None]:
         mailbox = ImapMailbox.connect(settings, address, total_seconds=TEST_TOTAL_SECONDS)

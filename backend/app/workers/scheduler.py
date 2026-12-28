@@ -28,6 +28,7 @@ from app.config import settings
 from app.db.rls import enforce_signed_context, set_platform_admin_context
 from app.db.session import assert_rls_enforced, async_session_factory
 from app.repositories.mailbox_connections import list_orgs_with_granted_mailbox_connections
+from app.services import server_settings
 from app.services.auth.rate_limit import prune_rate_limit_hits
 from app.services.dns_checks.domain_verification import run_domain_verification_sweep
 from app.services.dns_checks.scheduled_recheck import DNS_CHECK_SWEEP_TICK_SECONDS, run_dns_check_sweep
@@ -229,6 +230,9 @@ async def _run_until_stopped(stop_event: asyncio.Event, tasks: list[asyncio.Task
 
 async def main() -> None:
     await assert_rls_enforced()
+    async with async_session_factory() as db:
+        await server_settings.load(db)
+        await db.rollback()
     worker_id = f"{socket.gethostname()}:{os.getpid()}"[:64]
     _register_handlers()
     start_health_server(settings.worker_health_port)
@@ -246,6 +250,7 @@ async def main() -> None:
     tasks = [
         asyncio.create_task(_heartbeat_loop(leader)),
         asyncio.create_task(_leadership_loop(leader)),
+        asyncio.create_task(server_settings.refresh_loop(async_session_factory)),
     ]
     for _ in range(settings.worker_concurrency):
         tasks.append(asyncio.create_task(_consumer_loop(worker_id, stop_event)))
