@@ -1,0 +1,9 @@
+# Put on top of a compose file from before v0.3.1, which still names the old
+# resolver image (see _runs_old_default in server.py).
+services:
+  resolver:
+    image: ghcr.io/bjd1997/yetanotherdmarctool-resolver:${IMAGE_TAG}
+    volumes: !reset []
+    read_only: true
+    security_opt:
+      - no-new-privileges:true

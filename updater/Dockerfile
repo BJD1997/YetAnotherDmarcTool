@@ -12,6 +12,7 @@ COPY --from=ghcr.io/sigstore/cosign/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3
 
 COPY server.py /server.py
 COPY verify_image.py /verify_image.py
+COPY resolver.override.yml /resolver.override.yml
 # Azure Container Apps has no Docker socket: there the same image runs as a
 # manually started job with azure_update.py as its command instead.
 COPY azure_update.py /azure_update.py
