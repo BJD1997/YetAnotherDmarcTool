@@ -46,7 +46,8 @@ export function useVerifyDomain(domainId: string, onSuccess?: (result: VerifyDom
 export function useDeleteDomain(domainId: string, onSuccess?: () => void, onError?: (error: Error) => void) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => api.delete(`/domains/${domainId}`),
+    mutationFn: ({ withReports }: { withReports: boolean }) =>
+      api.delete(`/domains/${domainId}${withReports ? "?delete_reports=true" : ""}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.domains.all });
       queryClient.invalidateQueries({ queryKey: queryKeys.domains.ranked });

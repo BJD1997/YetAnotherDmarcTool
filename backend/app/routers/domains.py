@@ -13,7 +13,11 @@ from app.middleware.tenant_context import get_current_user, require_org_admin
 from app.models.domain import Domain
 from app.models.enums import CheckType, DomainMailProfile, DomainVerificationStatus
 from app.models.user import User
-from app.repositories.dmarc_reports import count_reports_for_domain, last_report_received_at_for_domain
+from app.repositories.dmarc_reports import (
+    count_reports_for_domain,
+    delete_reports_for_domain,
+    last_report_received_at_for_domain,
+)
 from app.repositories.domains import count_subdomains, get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
@@ -327,20 +331,27 @@ async def update_domain(
 
 @router.delete("/{domain_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_domain(
-    domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_org_admin)
+    domain_id: uuid.UUID,
+    delete_reports: bool = False,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_org_admin),
 ) -> None:
     domain = await get_owned_domain(db, domain_id, user.organization_id)
 
     if await count_subdomains(db, domain_id) > 0:
         raise HTTPException(status.HTTP_409_CONFLICT, "This domain has subdomains. Remove those first.")
 
-    # A verified domain's reports are its history: keep them, archive it. One
-    # that was never verified never owned them: they go back to its parent,
-    # or to Detected domains (the report tables set domain_id to NULL).
+    # A verified domain's reports are its history: they only go when it's
+    # archived and the caller asks for it. One that was never verified never
+    # owned them: they go back to its parent, or to Detected domains (the
+    # report tables set domain_id to NULL).
     verified = domain.verification_status == DomainVerificationStatus.verified
-    if verified and await count_reports_for_domain(db, domain_id) > 0:
+    if verified and delete_reports and not domain.is_active:
+        await delete_reports_for_domain(db, domain_id)
+    elif verified and await count_reports_for_domain(db, domain_id) > 0:
         raise HTTPException(
-            status.HTTP_409_CONFLICT, "This domain has report history, so it can't be removed. Archive it instead."
+            status.HTTP_409_CONFLICT,
+            "This domain has report history. Archive it first; an archived domain can be deleted with its reports.",
         )
 
     had_hosted_address = domain.hosted_report_address is not None
