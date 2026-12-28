@@ -1,18 +1,16 @@
-# resolver/Dockerfile
-# Custom Unbound image for the Azure Container Apps deployment, where the
-# DNSSEC-validating resolver runs as a SIDECAR inside the api/worker apps rather
-# than as its own service. ACA ingress only supports HTTP/TCP (not UDP/53), so a
-# standalone resolver app would be unreachable for DNS; a sidecar shares the
-# app's network namespace, so api/worker query it over 127.0.0.1 (see
-# DNS_RESOLVER_HOST=127.0.0.1 in the Bicep). This bakes the config that
-# docker-compose.yml bind-mounts (compose keeps using mvance/unbound:latest with
-# those mounts and is unaffected by this file).
-FROM mvance/unbound:1.22.0
+# DNSSEC-validating Unbound: a service of its own in Docker Compose, a sidecar
+# of the api and worker on Azure Container Apps (which has no UDP ingress).
+FROM alpine:3.25.1
 
-COPY resolver/forward-records.conf /opt/unbound/etc/unbound/forward-records.conf
-COPY resolver/overrides.conf /opt/unbound/etc/unbound/unbound.conf.d/overrides.conf
+# upgrade: security fixes since the base image was built.
+# setcap: port 53 as a non-root user, where the platform doesn't allow that by itself.
+RUN apk upgrade --no-cache && apk add --no-cache unbound ca-certificates libcap-setcap \
+    && setcap cap_net_bind_service=+ep /usr/sbin/unbound && apk del --no-cache libcap-setcap
+COPY resolver/unbound.conf /etc/unbound/unbound.conf
+RUN unbound-checkconf /etc/unbound/unbound.conf
 
-# Sidecar model: api/worker reach this over loopback, so allow it explicitly
-# regardless of the base image's default access-control.
-RUN printf '\n    access-control: 127.0.0.0/8 allow\n    access-control: ::1 allow\n' \
-    >> /opt/unbound/etc/unbound/unbound.conf.d/overrides.conf
+USER unbound
+EXPOSE 53/udp 53/tcp
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
+    CMD nslookup -type=soa . 127.0.0.1 >/dev/null || exit 1
+CMD ["unbound", "-d", "-c", "/etc/unbound/unbound.conf"]

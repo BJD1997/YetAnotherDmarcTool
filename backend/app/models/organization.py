@@ -87,9 +87,6 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
         default=ReportSenderCheck.standard,
     )
 
-    # Unused since v0.3.0-beta21 (hosted addresses are open to every organization); dropped in v0.4.0.
-    hosted_mailbox_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-
     # How far back each domain's grade, failing-message count, readiness and
     # the Senders list's default look (Settings, org admins): 30/60/90/180.
     # Ask AI buttons (Settings → General, the onboarding wizard, or a one-time
