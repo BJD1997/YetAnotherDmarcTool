@@ -7,7 +7,6 @@ import type { MinMessagesToEnforce, Organization, RatingWindowDays, ReportSender
 import { useAuth } from "../../auth/AuthContext";
 import { ASK_AI_EXPLANATION, AskAiToggle } from "../../components/settings/AskAiToggle";
 import RequirePasskeyToggle from "../../components/settings/RequirePasskeyToggle";
-import MspAccessSection from "../../components/settings/MspAccessSection";
 import MailboxConnectionSection from "../../components/settings/MailboxConnectionSection";
 import { useDomains } from "../../hooks/useDomains";
 import { useMailboxConnection } from "../../hooks/useMailboxConnection";
@@ -118,18 +117,6 @@ export default function GeneralTab() {
                 after that, a password and code no longer work, only the passkey or a recovery code.
               </p>
               <RequirePasskeyToggle org={org} />
-            </>
-          )}
-
-          {org.msp_mode && !org.is_operator && (
-            <>
-              <hr className="divider" />
-              <h3 className="section-title">Access for your provider</h3>
-              <p className="section-hint">
-                Staff of the company that runs this for you can open your organization to help. They can't change who
-                signs in or this setting. Turning it off ends their visits right away.
-              </p>
-              <MspAccessSection />
             </>
           )}
 

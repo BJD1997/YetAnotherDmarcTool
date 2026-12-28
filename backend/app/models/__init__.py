@@ -15,6 +15,7 @@ from app.models.hosted_reports_poll_state import HostedReportsPollState
 from app.models.job_run import JobRun
 from app.models.mailbox_connection import MailboxConnection
 from app.models.mfa_pending_challenge import MfaPendingChallenge
+from app.models.msp_log import MspEvent, MspRequest
 from app.models.msp_visit import MspVisit
 from app.models.notification import Notification
 from app.models.organization import Organization
@@ -36,6 +37,8 @@ from app.models.user import User
 from app.models.user_recovery_code import UserRecoveryCode
 
 __all__ = [
+    "MspEvent",
+    "MspRequest",
     "MspVisit",
     "BackgroundJob",
     "DkimSelector",

@@ -15,6 +15,7 @@ from app.models.enums import OrganizationStatus, SenderReviewStatus
 from app.models.organization import Organization
 from app.models.sender_review import SenderReview
 from app.repositories import dmarc_reports as dmarc_reports_repo
+from app.repositories.msp import waiting_requests
 from app.repositories.notifications import count_open, insert_if_new, open_notifications, resolve
 from app.services.ingestion.clean_values import valid_selector
 from app.repositories.selectors import known_selector_names_for_org
@@ -28,6 +29,7 @@ _NOTIFICATIONS_LOCK_KEY = 0x4E4F5446  # "NOTF"
 
 DOMAIN_DETECTED = "domain_detected"
 DKIM_SELECTOR_DETECTED = "dkim_selector_detected"
+MSP_REQUEST = "msp_request"
 # Names come from reports, which anyone can send.
 MAX_OPEN_NOTIFICATIONS = 100
 
@@ -85,18 +87,22 @@ async def resolve_handled(
     db: AsyncSession, organization_id: uuid.UUID, blocked: set[tuple[uuid.UUID, str]] | None = None
 ) -> int:
     """Resolves open notifications whose domain was added or dismissed, whose
-    selector is now monitored, or whose signing sender was blocked. Cheap
-    (four small lookups), so the API also runs it on read: the bell then
+    selector is now monitored, whose signing sender was blocked, or whose
+    visit request was answered. Cheap
+    (a few small lookups), so the API also runs it on read: the bell then
     updates as soon as something is handled, not only every 10 minutes."""
     if blocked is None:
         blocked = await _blocked_senders(db, organization_id)
     registered = set((await dmarc_reports_repo.registered_domains_by_name(db, organization_id)).keys())
     dismissed = await dmarc_reports_repo.dismissed_domain_names(db, organization_id)
     monitored = await known_selector_names_for_org(db, organization_id)
+    waiting = {str(r.id) for r in await waiting_requests(db, organization_id)}
     resolved = 0
     for notification in await open_notifications(db, organization_id):
         if notification.kind == DOMAIN_DETECTED:
             handled = notification.subject_key in registered or notification.subject_key in dismissed
+        elif notification.kind == MSP_REQUEST:
+            handled = notification.subject_key not in waiting
         else:
             payload = notification.payload or {}
             handled = (notification.domain_id, payload.get("selector")) in monitored or (

@@ -2,12 +2,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { TeamMember } from "../api/types";
 import { queryKeys } from "./queryKeys";
+import { useCursorPage } from "./useCursorPage";
+
+export type MspAccess = "always" | "ask" | "off";
 
 export interface MspCustomer {
   id: string;
   name: string;
-  // The customer lets MSP staff in.
-  access: boolean;
+  // What the customer chose: always, approve each visit, or not at all.
+  access: MspAccess;
+  // Your own request to visit, when they approve each one.
+  request: "waiting" | "approved" | "refused" | null;
 }
 
 export interface MspVisit {
@@ -21,8 +26,43 @@ export interface MspVisit {
   ended_at: string | null;
 }
 
+export interface MspRequest {
+  id: string;
+  email: string;
+  msp_name: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface MspEvent {
+  id: string;
+  created_at: string;
+  customer: string;
+  email: string;
+  kind: "access" | "view" | "change";
+  action: string;
+  subject: string;
+  details: string;
+  result: "ok" | "refused" | "failed" | "started";
+  ip_address: string | null;
+}
+
+interface MspEventsPage { events: MspEvent[]; has_more: boolean }
+
 export function useMspCustomers() {
-  return useQuery({ queryKey: queryKeys.msp.customers, queryFn: () => api.get<MspCustomer[]>("/msp/customers") });
+  return useQuery({
+    queryKey: queryKeys.msp.customers,
+    queryFn: () => api.get<MspCustomer[]>("/msp/customers"),
+    refetchInterval: (query) => (query.state.data?.some((c) => c.request === "waiting") ? 20_000 : false),
+  });
+}
+
+export function useAskAccess() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => api.post(`/msp/customers/${id}/request`, { reason }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.msp.customers }),
+  });
 }
 
 // A full page load after both: nothing of the other organization stays in memory.
@@ -43,16 +83,45 @@ export function useLeaveCustomer() {
 export function useMspAccess() {
   return useQuery({
     queryKey: queryKeys.msp.access,
-    queryFn: () => api.get<{ allowed: boolean; visits: MspVisit[] }>("/msp/access"),
+    queryFn: () => api.get<{ access: MspAccess; requests: MspRequest[]; visits: MspVisit[] }>("/msp/access"),
+    refetchInterval: 30_000,
+  });
+}
+
+function useAccessChange<T>(mutationFn: (value: T) => Promise<unknown>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.msp.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications }),
+      ]),
   });
 }
 
 export function useSetMspAccess() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (allowed: boolean) => api.put("/msp/access", { allowed }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.msp.access }),
-  });
+  return useAccessChange((access: MspAccess) => api.put("/msp/access", { access }));
+}
+
+export function useDecideRequest() {
+  return useAccessChange(({ id, approve }: { id: string; approve: boolean }) =>
+    api.post(`/msp/requests/${id}/decide`, { approve }),
+  );
+}
+
+// endpoint: "/msp/log" (an MSP's own staff, at every customer) or
+// "/msp/access/log" (the customer's side).
+export function useMspEvents(endpoint: string, filters: string) {
+  return useCursorPage<MspEventsPage>(
+    queryKeys.msp.log(`${endpoint}?${filters}`),
+    (cursor) => {
+      const qs = new URLSearchParams(filters);
+      if (cursor) qs.set("before_id", cursor);
+      return api.get<MspEventsPage>(`${endpoint}?${qs.toString()}`);
+    },
+    (lastPage) => (lastPage.has_more ? lastPage.events[lastPage.events.length - 1]?.id : undefined),
+  );
 }
 
 export function useSetStaffRole(onError: (error: Error) => void) {

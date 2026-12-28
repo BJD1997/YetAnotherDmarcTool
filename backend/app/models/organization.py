@@ -64,7 +64,8 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
     is_operator: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     # The organization lets MSP staff in (MSP mode, app/services/msp.py).
-    msp_access: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # always | ask (approve each visit) | off
+    msp_access: Mapped[str] = mapped_column(String(8), nullable=False, default="off", server_default="off")
 
     # Set in the admin console; None means the default in domain_setup.py.
     max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)

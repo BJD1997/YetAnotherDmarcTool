@@ -25,8 +25,8 @@ beforeEach(() => {
 
 it("opens a customer that allows it and says when one doesn't", async () => {
   vi.spyOn(api, "get").mockResolvedValue([
-    { id: "a", name: "Bakery", access: true },
-    { id: "b", name: "Florist", access: false },
+    { id: "a", name: "Bakery", access: "always", request: null },
+    { id: "b", name: "Florist", access: "off", request: null },
   ]);
   const post = vi.spyOn(api, "post").mockResolvedValue(undefined);
   show(<Customers />);
@@ -35,6 +35,19 @@ it("opens a customer that allows it and says when one doesn't", async () => {
   expect(post).toHaveBeenCalledWith("/msp/customers/a/open");
   expect(screen.queryByRole("button", { name: "Open Florist" })).toBeNull();
   expect(screen.getByText("Access is off")).toBeTruthy();
+});
+
+it("asks first when the customer approves each visit", async () => {
+  const customer = { id: "a", name: "Bakery", access: "ask", request: null as string | null };
+  vi.spyOn(api, "get").mockImplementation(async () => [{ ...customer }]);
+  const post = vi.spyOn(api, "post").mockImplementation(async () => { customer.request = "waiting"; });
+  show(<Customers />);
+  fireEvent.click(await screen.findByRole("button", { name: "Ask Bakery for access" }));
+  fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "DKIM fails" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("Waiting for approval")).toBeTruthy();
+  expect(post).toHaveBeenCalledWith("/msp/customers/a/request", { reason: "DKIM fails" });
+  expect(screen.queryByRole("button", { name: "Open Bakery" })).toBeNull();
 });
 
 it("shows the banner only during a visit, and leaves", async () => {

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -14,7 +14,6 @@ from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, user_needs_passkey
 from app.models.enums import AuthMethod, OrganizationStatus, SignInResult, UserStatus
 from app.models.mfa_pending_challenge import MfaPendingChallenge
-from app.models.msp_visit import MspVisit
 from app.models.organization import Organization
 from app.models.password_setup_token import PasswordSetupToken
 from app.models.user import User
@@ -26,6 +25,7 @@ from app.repositories.auth import (
     get_password_setup_token,
     get_unused_recovery_code,
 )
+from app.repositories.msp import end_visit
 from app.repositories.organizations import get_organization
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -196,13 +196,7 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)) -> Respon
     if raw_token:
         session = await session_manager.get_active_user_session(db, raw_token)
         if session is not None:
-            if session.visit_id is not None:
-                await set_org_context(db, session.visit_organization_id)
-                await db.execute(
-                    update(MspVisit)
-                    .where(MspVisit.id == session.visit_id, MspVisit.ended_at.is_(None))
-                    .values(ended_at=datetime.now(timezone.utc))
-                )
+            await end_visit(db, session, client_network_info(request)[0])
             session_manager.revoke_session(session)
             await db.commit()
     response = Response(status_code=204)

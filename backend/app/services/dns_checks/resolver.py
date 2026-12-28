@@ -6,6 +6,7 @@ resolver the container's /etc/resolv.conf points at, so DANE's DNSSEC-chain
 requirement can eventually be satisfied by trusting the response's AD flag."""
 
 import socket
+import time
 
 import dns.asyncresolver
 import dns.exception
@@ -16,6 +17,9 @@ import dns.reversename
 from app.config import settings
 
 _resolver: dns.asyncresolver.Resolver | None = None
+_resolver_until = 0.0
+# The container can get another address when it's replaced.
+_ADDRESS_SECONDS = 60
 
 
 class DnsLookupError(Exception):
@@ -28,8 +32,8 @@ class DnsLookupError(Exception):
 
 
 def _get_resolver() -> dns.asyncresolver.Resolver:
-    global _resolver
-    if _resolver is None:
+    global _resolver, _resolver_until
+    if _resolver is None or time.monotonic() > _resolver_until:
         try:
             resolver_ip = socket.gethostbyname(settings.dns_resolver_host)
         except OSError as exc:
@@ -49,6 +53,7 @@ def _get_resolver() -> dns.asyncresolver.Resolver:
         # would make resolve_tlsa's dnssec_validated always read False.
         r.use_edns(edns=0, ednsflags=dns.flags.DO)
         _resolver = r
+        _resolver_until = time.monotonic() + _ADDRESS_SECONDS
     return _resolver
 
 

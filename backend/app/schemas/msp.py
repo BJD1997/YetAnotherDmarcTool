@@ -1,11 +1,21 @@
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
+
+Access = Literal["always", "ask", "off"]
 
 
 class MspAccessRequest(BaseModel):
-    allowed: bool
+    access: Access
 
 
 class StaffRoleRequest(BaseModel):
     role: Literal["engineer", "viewer"] | None
+
+
+class VisitRequest(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
+
+
+class VisitDecision(BaseModel):
+    approve: bool

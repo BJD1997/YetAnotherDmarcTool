@@ -16,6 +16,7 @@ from app.db.session import assert_rls_enforced, async_session_factory
 from app.middleware.body_limit import BodyLimit
 from app.middleware.csrf import enforce_csrf_header
 from app.middleware.demo_read_only import enforce_demo_read_only
+from app.middleware.msp_log import finish_msp_log
 from app.middleware.mta_sts_routing import restrict_mta_sts_hostname
 from app.middleware.security_headers import add_security_headers
 from app.middleware.spa_static import make_serve_app_asset, make_serve_spa
@@ -153,6 +154,7 @@ async def _note_setup_problems(request: Request, call_next):
     return await call_next(request)
 
 
+app.middleware("http")(finish_msp_log)
 app.middleware("http")(add_security_headers)
 app.middleware("http")(enforce_csrf_header)
 app.middleware("http")(enforce_demo_read_only)

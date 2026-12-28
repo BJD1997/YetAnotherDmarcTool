@@ -1,33 +1,24 @@
 """MSP mode: staff of an operator organization work in a customer's
 organization, if that customer lets them in."""
 
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from app.config import settings
 from app.models.enums import AuthMethod, OrganizationStatus, UserRole
+from app.models.msp_log import MspRequest
 from app.models.msp_visit import MspVisit
 from app.models.organization import Organization
 from app.models.user import User
+from app.services import msp_actions
 
 VISIT_MAX = timedelta(hours=8)
+# With "ask": an approval is for one visit, started within a day.
+APPROVAL_LASTS = timedelta(hours=24)
+REQUEST_WAITS = timedelta(days=7)
 
 ADMIN, ENGINEER, VIEWER = "admin", "engineer", "viewer"
-
-# What a visitor may change; anything else is refused. Not on it for a
-# reason: people, sign-in, and MSP access itself. With those, a visitor could
-# stay after the customer closes the door.
-_ENGINEER_WRITES = re.compile(
-    r"/api/(domains(/.*)?|dmarc/.*|mailbox-connection(/.*)?|notifications/.*|onboarding/.*"
-    r"|organizations/current(/trusted-reporters(/.*)?)?)"
-)
-# Works something out, saves nothing.
-_VIEWER_WRITES = re.compile(r"/api/domains/[^/]+/dns/spf-builder/evaluate")
-# Their own account: not from inside someone else's organization.
-_OWN_ACCOUNT = re.compile(r"/api/auth/(?!me$).*")
-
 
 @dataclass
 class Visitor:
@@ -39,6 +30,8 @@ class Visitor:
     display_name: str | None
     organization_id: uuid.UUID
     msp_name: str
+    msp_organization_id: uuid.UUID
+    visit_id: uuid.UUID
     msp_role: str
     auth_method: AuthMethod
     is_break_glass: bool = False
@@ -65,8 +58,17 @@ def is_running(visit: MspVisit | None) -> bool:
 
 
 def may_request(role: str, method: str, path: str) -> bool:
-    if _OWN_ACCOUNT.fullmatch(path):
-        return False
-    if method in ("GET", "HEAD", "OPTIONS") or _VIEWER_WRITES.fullmatch(path):
-        return True
-    return role in (ADMIN, ENGINEER) and _ENGINEER_WRITES.fullmatch(path) is not None
+    return msp_actions.allowed(method, path, may_change=role in (ADMIN, ENGINEER))
+
+
+def may_use(request: MspRequest) -> bool:
+    """Approved, and not used or too old yet."""
+    return bool(
+        request.approved
+        and request.used_at is None
+        and request.decided_at > datetime.now(timezone.utc) - APPROVAL_LASTS
+    )
+
+
+def is_waiting(request: MspRequest) -> bool:
+    return request.decided_at is None and request.created_at > datetime.now(timezone.utc) - REQUEST_WAITS

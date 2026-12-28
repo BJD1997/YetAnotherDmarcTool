@@ -25,6 +25,8 @@ export const queryKeys = {
     all: ["users"] as const,
   },
   msp: {
+    all: ["msp"] as const,
+    log: (filters: string) => ["msp", "log", filters] as const,
     customers: ["msp", "customers"] as const,
     access: ["msp", "access"] as const,
   },

@@ -29,30 +29,39 @@ async def insert_if_new(
 
 
 async def open_notifications(
-    db: AsyncSession, organization_id: uuid.UUID, limit: int | None = None
+    db: AsyncSession, organization_id: uuid.UUID, limit: int | None = None, *, without: str | None = None
 ) -> Sequence[Notification]:
     result = await db.execute(
         select(Notification)
-        .where(Notification.organization_id == organization_id, Notification.resolved_at.is_(None))
+        .where(
+            Notification.organization_id == organization_id, Notification.resolved_at.is_(None),
+            Notification.kind != (without or ""),
+        )
         .order_by(Notification.created_at.desc())
         .limit(limit)
     )
     return result.scalars().all()
 
 
-async def count_open(db: AsyncSession, organization_id: uuid.UUID) -> int:
+async def count_open(db: AsyncSession, organization_id: uuid.UUID, *, without: str | None = None) -> int:
     result = await db.execute(
         select(func.count())
         .select_from(Notification)
-        .where(Notification.organization_id == organization_id, Notification.resolved_at.is_(None))
+        .where(
+            Notification.organization_id == organization_id, Notification.resolved_at.is_(None),
+            Notification.kind != (without or ""),
+        )
     )
     return result.scalar_one()
 
 
-async def recently_resolved(db: AsyncSession, organization_id: uuid.UUID) -> Sequence[Notification]:
+async def recently_resolved(
+    db: AsyncSession, organization_id: uuid.UUID, *, without: str | None = None
+) -> Sequence[Notification]:
     result = await db.execute(
         select(Notification)
-        .where(Notification.organization_id == organization_id, Notification.resolved_at.is_not(None))
+        .where(Notification.organization_id == organization_id, Notification.resolved_at.is_not(None),
+               Notification.kind != (without or ""))
         .order_by(Notification.resolved_at.desc())
         .limit(RECENTLY_RESOLVED_LIMIT)
     )

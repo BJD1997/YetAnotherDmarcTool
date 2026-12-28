@@ -21,8 +21,10 @@ const ACCOUNT_CHANGES: Record<string, string> = {
   msp_role_engineer: "MSP role set to engineer",
   msp_role_viewer: "MSP role set to viewer",
   msp_role_none: "MSP role removed",
-  msp_access_on: "Turned on access for the provider",
-  msp_access_off: "Turned off access for the provider",
+  msp_access_always: "Provider access set to always",
+  msp_access_ask: "Provider access set to approve each visit",
+  msp_access_on: "Provider access turned on",
+  msp_access_off: "Provider access turned off",
 };
 
 function reasonText(event: SignInEvent): string {

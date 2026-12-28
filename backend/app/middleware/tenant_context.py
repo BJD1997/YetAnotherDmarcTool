@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db.rls import set_org_context, set_platform_admin_context
 from app.db.session import get_db
+from app.middleware import msp_log
 from app.models.enums import AuthMethod, OrganizationStatus, UserRole, UserStatus
 from app.models.msp_visit import MspVisit
 from app.models.organization import Organization
@@ -56,11 +57,10 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
     during a visit the customer's (then a Visitor). The RLS context is that
     organization's."""
     user, org, session = await _signed_in(request, db)
-    current = user if session.visit_id is None else await _visitor(request, db, user, org, session)
-    shown = request.headers.get("X-Organization")
-    if shown and shown != str(current.organization_id):
-        raise HTTPException(status.HTTP_409_CONFLICT, OTHER_ORGANIZATION)
-    return current
+    if session.visit_id is not None:
+        return await _visitor(request, db, user, org, session)
+    _check_shown_organization(request, user.organization_id)
+    return user
 
 
 async def _visitor(request: Request, db: AsyncSession, user: User, org: Organization, session: UserSession) -> msp.Visitor:
@@ -72,22 +72,33 @@ async def _visitor(request: Request, db: AsyncSession, user: User, org: Organiza
         role is None
         or customer is None
         or not msp.can_be_visited(customer)
-        or not customer.msp_access
+        or customer.msp_access == "off"
         or not msp.is_running(visit)
         or visit.organization_id != customer.id
         or visit.user_id != user.id
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, VISIT_ENDED)
-    if not msp.may_request(role, request.method, request.url.path):
+    visitor = msp.Visitor(
+        id=user.id, email=user.email, display_name=user.display_name, organization_id=customer.id,
+        msp_name=org.name, msp_organization_id=org.id, visit_id=visit.id, msp_role=role, auth_method=user.auth_method,
+    )
+    # The page of another organization: refused before it gets into the log.
+    _check_shown_organization(request, customer.id)
+    refused = not msp.may_request(role, request.method, request.scope["path"])
+    await msp_log.record(request, db, visitor, refused=refused)
+    if refused:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "you can only look around in this organization" if role == msp.VIEWER
             else "only the organization's own admins can change this",
         )
-    return msp.Visitor(
-        id=user.id, email=user.email, display_name=user.display_name, organization_id=customer.id,
-        msp_name=org.name, msp_role=role, auth_method=user.auth_method,
-    )
+    return visitor
+
+
+def _check_shown_organization(request: Request, organization_id: uuid.UUID) -> None:
+    shown = request.headers.get("X-Organization")
+    if shown and shown != str(organization_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, OTHER_ORGANIZATION)
 
 
 async def _signed_in(request: Request, db: AsyncSession) -> tuple[User, Organization, UserSession]:

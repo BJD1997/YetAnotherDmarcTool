@@ -17,12 +17,14 @@ import FixesTab from "./pages/domain-detail/FixesTab";
 import DnsChecksTab from "./pages/domain-detail/DnsChecksTab";
 import SendersTab from "./pages/domain-detail/SendersTab";
 import InboundTab from "./pages/domain-detail/InboundTab";
+import CustomerLog from "./pages/CustomerLog";
 import Customers from "./pages/Customers";
 import Team from "./pages/Team";
 import SettingsLayout from "./pages/SettingsLayout";
 import GeneralTab from "./pages/settings/GeneralTab";
 import AccountTab from "./pages/settings/AccountTab";
 import DomainsTab from "./pages/settings/DomainsTab";
+import ProviderAccessTab from "./pages/settings/ProviderAccessTab";
 import SignInActivityTab from "./pages/settings/SignInActivityTab";
 import SignInTab from "./pages/settings/SignInTab";
 import Shell from "./components/Shell";
@@ -162,6 +164,16 @@ export default function App() {
         }
       />
       <Route
+        path="/customers/activity"
+        element={
+          <RequireAuth>
+            <Shell>
+              <CustomerLog />
+            </Shell>
+          </RequireAuth>
+        }
+      />
+      <Route
         path="/team"
         element={
           <RequireAuth>
@@ -186,6 +198,7 @@ export default function App() {
         <Route path="domains" element={<DomainsTab />} />
         <Route path="sign-in" element={<SignInTab />} />
         <Route path="sign-in-activity" element={<SignInActivityTab />} />
+        <Route path="provider-access" element={<ProviderAccessTab />} />
       </Route>
     </Routes>
   );

@@ -19,6 +19,7 @@ export default function SettingsLayout() {
           { to: "domains", label: "Domains" },
           ...(user?.visiting ? [] : [{ to: "sign-in", label: "Sign-in" }]),
           { to: "sign-in-activity", label: "Sign-in activity" },
+          ...(org?.msp_mode && !org.is_operator ? [{ to: "provider-access", label: "Provider access" }] : []),
         ]
       : []),
   ];
