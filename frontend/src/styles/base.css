@@ -16,6 +16,9 @@ body {
 html {
   overflow-y: scroll;
   scrollbar-gutter: stable;
+  /* iPhones enlarge text in anything wider than the screen, like a table. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
