@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { useAskAccess, useMspCustomers, useOpenCustomer, useSetVerification, type MspCustomer } from "../hooks/useMsp";
@@ -35,7 +35,7 @@ function VerificationForm({ customer, onDone }: { customer: MspCustomer; onDone:
   const set = useSetVerification();
   const save = (value: number | null) => set.mutate({ id: customer.id, days: value }, { onSuccess: onDone });
   return (
-    <div style={{ marginTop: "0.5rem", maxWidth: "36rem" }}>
+    <div className="table-note table-note--card">
       <p className="muted" style={{ margin: "0 0 0.5rem" }}>
         Domains work without the DNS record, also the ones waiting now. They stay marked "added without verification"
         until the record is found, and don't count for signing in. The customer sees this in their log.
@@ -45,7 +45,9 @@ function VerificationForm({ customer, onDone }: { customer: MspCustomer; onDone:
         <select className="input" aria-label="Turn off for" value={days} onChange={(e) => setDays(Number(e.target.value))}>
           {[1, 7, 14, 30].map((n) => <option key={n} value={n}>{n === 1 ? "1 day" : `${n} days`}</option>)}
         </select>
-        <button className="btn btn--primary btn--sm" disabled={set.isPending} onClick={() => save(days)}>Turn off</button>
+        <button className="btn btn--primary btn--sm" disabled={set.isPending} onClick={() => save(days)}>
+          {customer.verification_off_until ? "Change end date" : "Turn off"}
+        </button>
         {customer.verification_off_until && (
           <button className="btn btn--secondary btn--sm" disabled={set.isPending} onClick={() => save(null)}>Turn back on now</button>
         )}
@@ -98,53 +100,61 @@ export default function Customers() {
               <table className="table">
                 <tbody>
                   {shown.map((customer) => (
-                    <tr key={customer.id}>
-                      <td>
-                        {customer.name}{" "}
-                        {customer.verification_off_until && (
-                          <span className="badge badge--warning">
-                            DNS verification off until {new Date(customer.verification_off_until).toLocaleDateString()}
-                          </span>
-                        )}
-                        {verifying === customer.id && <VerificationForm customer={customer} onDone={() => setVerifying(null)} />}
-                        {asking === customer.id && (
-                          <form
-                            className="field-row"
-                            style={{ marginTop: "0.5rem" }}
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              ask.mutate({ id: customer.id, reason }, { onSuccess: () => setAsking(null) });
+                    <Fragment key={customer.id}>
+                      <tr>
+                        <td>
+                          {customer.name}{" "}
+                          {customer.verification_off_until && (
+                            <span className="badge badge--warning" style={{ whiteSpace: "normal" }}>
+                              DNS verification off until {new Date(customer.verification_off_until).toLocaleDateString()}
+                            </span>
+                          )}
+                          {asking === customer.id && (
+                            <form
+                              className="field-row"
+                              style={{ marginTop: "0.5rem" }}
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                ask.mutate({ id: customer.id, reason }, { onSuccess: () => setAsking(null) });
+                              }}
+                            >
+                              <input
+                                className="input" aria-label="Reason" placeholder="Why do you need access?" autoFocus required
+                                minLength={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)}
+                              />
+                              <button className="btn btn--primary btn--sm" disabled={ask.isPending}>Send</button>
+                              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAsking(null)}>Cancel</button>
+                            </form>
+                          )}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          {user?.msp_role === "admin" && customer.access !== "off" && (
+                            <button
+                              className="btn btn--ghost btn--sm" aria-label={`DNS verification for ${customer.name}`}
+                              onClick={() => setVerifying(verifying === customer.id ? null : customer.id)}
+                            >
+                              DNS verification
+                            </button>
+                          )}
+                          <CustomerAction
+                            customer={customer}
+                            busy={open.isPending || ask.isPending}
+                            onOpen={() => open.mutate(customer.id)}
+                            onAsk={() => {
+                              setAsking(customer.id);
+                              setReason("");
                             }}
-                          >
-                            <input
-                              className="input" aria-label="Reason" placeholder="Why do you need access?" autoFocus required
-                              minLength={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)}
-                            />
-                            <button className="btn btn--primary btn--sm" disabled={ask.isPending}>Send</button>
-                            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAsking(null)}>Cancel</button>
-                          </form>
-                        )}
-                      </td>
-                      <td style={{ textAlign: "right" }}>
-                        {user?.msp_role === "admin" && customer.access !== "off" && (
-                          <button
-                            className="btn btn--ghost btn--sm" aria-label={`DNS verification for ${customer.name}`}
-                            onClick={() => setVerifying(verifying === customer.id ? null : customer.id)}
-                          >
-                            DNS verification
-                          </button>
-                        )}
-                        <CustomerAction
-                          customer={customer}
-                          busy={open.isPending || ask.isPending}
-                          onOpen={() => open.mutate(customer.id)}
-                          onAsk={() => {
-                            setAsking(customer.id);
-                            setReason("");
-                          }}
-                        />
-                      </td>
-                    </tr>
+                          />
+                        </td>
+                      </tr>
+                      {verifying === customer.id && (
+                        <tr>
+                          <td colSpan={2}>
+                            <VerificationForm customer={customer} onDone={() => setVerifying(null)} />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>

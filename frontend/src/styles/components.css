@@ -616,6 +616,10 @@ a.issue-row:hover {
   left: 0;
   max-width: calc(100vw - 2.5rem);
 }
+/* The table sits in a card, which takes some of the width. */
+.table-note--card {
+  max-width: min(36rem, calc(100vw - 6.5rem));
+}
 @media (max-width: 767px) {
   .table-note .alert {
     padding: 0.55rem 0.7rem;

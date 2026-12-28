@@ -78,6 +78,7 @@ it("lets an MSP admin turn a customer's DNS verification off and on", async () =
   expect(await screen.findByText(/DNS verification off until/)).toBeTruthy();
   expect(put).toHaveBeenCalledWith("/msp/customers/a/verification", { off_for_days: 14 });
   fireEvent.click(screen.getByRole("button", { name: "DNS verification for Bakery" }));
+  expect(screen.getByRole("button", { name: "Change end date" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Turn back on now" }));
   await waitFor(() => expect(put).toHaveBeenLastCalledWith("/msp/customers/a/verification", { off_for_days: null }));
 });
