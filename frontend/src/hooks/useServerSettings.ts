@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { queryKeys } from "./queryKeys";
+import type { UnlockState } from "./useUnlock";
 
 export type SettingValue = string | number | boolean | null;
 
@@ -24,10 +25,8 @@ export interface ServerSettingsSection {
   fields: ServerSettingField[];
 }
 
-export interface ServerSettings {
+export interface ServerSettings extends UnlockState {
   locked: boolean;
-  can_unlock: boolean;
-  unlocked_until: string | null;
   wizard_done: boolean;
   // While FERNET_KEY has an older key next to the new one.
   key_rotation?: { remaining: number; unreadable: number } | null;
@@ -48,10 +47,6 @@ export function useServerSettingsActions() {
   const queryClient = useQueryClient();
   const refresh = () => queryClient.invalidateQueries({ queryKey: queryKeys.admin.serverSettings });
   return {
-    unlock: useMutation({
-      mutationFn: (body: { password: string; code: string }) => api.post(`${PATH}/unlock`, body),
-      onSuccess: refresh,
-    }),
     save: useMutation({
       mutationFn: ({ section, values }: { section: SectionId; values: Record<string, SettingValue> }) =>
         api.put<ServerSettings>(`${PATH}/${section}`, { values }),

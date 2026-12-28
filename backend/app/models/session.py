@@ -39,3 +39,4 @@ class UserSession(UUIDPkMixin, Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Settings can be changed until then (app/services/auth/step_up.py).
     elevated_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    elevated_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

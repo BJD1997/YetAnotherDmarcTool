@@ -1,13 +1,11 @@
-import PasskeysSection from "../../components/auth/PasskeysSection";
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, Trash2, UserPlus } from "lucide-react";
 import { ApiError } from "../../api/client";
-import { useAdminAuth } from "../../auth/AdminAuthContext";
 import { LoadMoreButton } from "../../components/shared/LoadMoreButton";
 import { ReportFreshnessValue } from "../../components/overview/widgets";
 import { Stat } from "../../components/domain/shared";
 import {
-  useAdminOrganizations, useAdminOrgUsers, useAdminResetUser, useChangeAdminPassword, useCreateAdminOrganization,
+  useAdminOrganizations, useAdminOrgUsers, useAdminResetUser, useCreateAdminOrganization,
   useCreateAdminUser, useDeleteAdminOrganization, useSetAdminMailboxConsent, useUpdateAdminOrganization,
   type AdminOrganization, type AdminOrganizationUpdate, type AdminOrganizationsPage, type AdminOrgUser,
 } from "../../hooks/useAdmin";
@@ -20,7 +18,6 @@ const STATUS_ROLE: Record<AdminOrganization["status"], "good" | "serious"> = {
 };
 
 export default function AdminOrganizations() {
-  const { admin } = useAdminAuth();
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   // Debounce: the input itself always reflects every keystroke immediately
@@ -61,16 +58,6 @@ export default function AdminOrganizations() {
       <div className="page-header">
         <h1>Organizations</h1>
       </div>
-
-      {admin?.auth_type === "local" && (
-        <>
-          <ChangePassword />
-          <details style={{ marginBottom: "1.25rem" }}>
-            <summary className="section-hint" style={{ cursor: "pointer" }}>Passkeys for this admin account</summary>
-            <PasskeysSection realm="/admin" />
-          </details>
-        </>
-      )}
 
       <div className="card">
         <form
@@ -875,76 +862,5 @@ function DeleteOrgSection({ org }: { org: AdminOrganization }) {
         </div>
       )}
     </div>
-  );
-}
-
-function ChangePassword() {
-  const [open, setOpen] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
-
-  const change = useChangeAdminPassword(
-    () => {
-      setError(null);
-      setSuccess(true);
-      setCurrentPassword("");
-      setNewPassword("");
-    },
-    (err) => {
-      setSuccess(false);
-      setError(err instanceof ApiError ? err.message : "failed to change password");
-    },
-  );
-
-  if (!open) {
-    return (
-      <p>
-        {/* Only shown for the break-glass login (auth_type "local"), which
-            can share an email address with a Microsoft account — say which
-            password this is. */}
-        <button className="btn btn--ghost btn--sm" onClick={() => setOpen(true)}>
-          Change break-glass admin password
-        </button>
-      </p>
-    );
-  }
-
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        change.mutate({ current_password: currentPassword, new_password: newPassword });
-      }}
-      className="field-row"
-      style={{ margin: "0.5rem 0 1.25rem" }}
-    >
-      <input
-        className="input"
-        type="password"
-        placeholder="current password"
-        value={currentPassword}
-        onChange={(e) => setCurrentPassword(e.target.value)}
-        required
-      />
-      <input
-        className="input"
-        type="password"
-        placeholder="new password (12+ chars)"
-        value={newPassword}
-        onChange={(e) => setNewPassword(e.target.value)}
-        required
-        minLength={12}
-      />
-      <button type="submit" className="btn btn--primary btn--sm" disabled={change.isPending}>
-        Save
-      </button>
-      <button type="button" className="btn btn--ghost btn--sm" onClick={() => setOpen(false)}>
-        Cancel
-      </button>
-      {error && <span style={{ color: "var(--critical-text)" }}>{error}</span>}
-      {success && <span style={{ color: "var(--good-text)" }}>Password changed.</span>}
-    </form>
   );
 }

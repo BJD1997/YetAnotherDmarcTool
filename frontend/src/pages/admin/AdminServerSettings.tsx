@@ -34,7 +34,11 @@ export default function AdminServerSettings() {
       {!settings ? !isError && <p className="muted">Loading…</p> : (
         <>
           {settings.key_rotation && <KeyRotation {...settings.key_rotation} />}
-          <UnlockSettings settings={settings} />
+          {settings.locked ? (
+            <div className="alert alert--neutral">
+              These settings are read-only here (<code>SERVER_SETTINGS_LOCKED</code>). Change them in the server's environment.
+            </div>
+          ) : <UnlockSettings state={settings} />}
           {settings.sections.map((section) => <ServerSettingsSection key={section.id} settings={settings} section={section} />)}
           <div className="card">
             <h3 className="section-title">Changes</h3>

@@ -214,14 +214,15 @@ async def _set_admin_mfa_pending(db: AsyncSession, response: Response, platform_
 
 
 async def _log_admin_sign_in(
-    db: AsyncSession, request: Request, result: SignInResult, email: str | None, reason: str | None = None
+    db: AsyncSession, request: Request, result: SignInResult, email: str | None, reason: str | None = None,
+    actor_email: str | None = None,
 ) -> None:
     """Break-glass sign-ins and account changes go in the sign-in log with no
     organization attached — visible in the admin console, never to an org."""
     ip_address, user_agent = client_network_info(request)
     await record_sign_in_event(
         db, result=result, auth_method=AuthMethod.platform_admin, attempted_email=email,
-        failure_reason=reason, ip_address=ip_address, user_agent=user_agent,
+        failure_reason=reason, actor_email=actor_email, ip_address=ip_address, user_agent=user_agent,
     )
 
 

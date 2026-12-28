@@ -13,6 +13,20 @@ class AdminLoginRequest(BaseModel):
     password: str = Field(max_length=1024)
 
 
+class StepUpRequest(BaseModel):
+    password: str = Field(max_length=1024)
+    code: str = Field(max_length=16)
+
+
+class AdminAccountCreateRequest(BaseModel):
+    email: EmailStr = Field(max_length=320)
+
+
+class AdminSetPasswordRequest(BaseModel):
+    token: str = Field(max_length=200)
+    new_password: str = Field(max_length=1024)
+
+
 class AdminVerifyOtpRequest(BaseModel):
     code: str
 

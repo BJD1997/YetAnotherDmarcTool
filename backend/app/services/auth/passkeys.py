@@ -171,18 +171,39 @@ async def sign_in_options(db: AsyncSession, response: Response, realm: str) -> d
     return json.loads(options_to_json(options))
 
 
+async def confirm_options(db: AsyncSession, response: Response, account: Account) -> dict:
+    """For someone already signed in: only their own passkeys."""
+    require_available()
+    options = generate_authentication_options(
+        rp_id=_host(),
+        user_verification=UserVerificationRequirement.REQUIRED,
+        allow_credentials=[PublicKeyCredentialDescriptor(id=p.credential_id) for p in await list_for(db, account)],
+    )
+    await _new_challenge(db, response, options.challenge, "confirm", _owner(account))
+    return json.loads(options_to_json(options))
+
+
+async def check_confirm(db: AsyncSession, request: Request, account: Account, credential: dict) -> bool:
+    challenge = await _take_challenge(db, request, "confirm", _owner(account))
+    return await _check(db, challenge, credential, _owner_column(account) == account.id) is not None
+
+
 async def check_sign_in(db: AsyncSession, request: Request, realm: str, credential: dict) -> Passkey | None:
     """The passkey that signed, or None when it isn't one of this realm's."""
     challenge = await _take_challenge(db, request, f"sign-in-{realm}", {})
+    owner_column = Passkey.platform_admin_id if realm == "admin" else Passkey.user_id
+    return await _check(db, challenge, credential, owner_column.is_not(None))
+
+
+async def _check(db: AsyncSession, challenge: bytes, credential: dict, belongs) -> Passkey | None:
     try:
         credential_id = base64url_to_bytes(str(credential.get("id", "")))
     except ValueError:
         return None
-    owner_column = Passkey.platform_admin_id if realm == "admin" else Passkey.user_id
     passkey = (
         await db.execute(
             select(Passkey)
-            .where(Passkey.credential_id == credential_id, owner_column.is_not(None))
+            .where(Passkey.credential_id == credential_id, belongs)
             .with_for_update()
         )
     ).scalar_one_or_none()

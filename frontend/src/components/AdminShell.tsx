@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Building2, Download, KeyRound, ListChecks, LogOut, Menu, Settings, X, ArrowLeft } from "lucide-react";
+import { Building2, Download, KeyRound, ListChecks, LogOut, Menu, Settings, UserCog, X, ArrowLeft } from "lucide-react";
 import { api } from "../api/client";
 import { useAdminAuth } from "../auth/AdminAuthContext";
 import ThemeToggle from "./ThemeToggle";
@@ -90,6 +90,10 @@ export default function AdminShell({ children }: { children: ReactNode }) {
             <KeyRound />
             Sign-ins
           </Link>
+          <Link to="/admin/accounts" onClick={closeMobile} className={`nav-link ${isActive("/admin/accounts") ? "active" : ""}`}>
+            <UserCog />
+            Accounts
+          </Link>
           <Link to="/admin/settings" onClick={closeMobile} className={`nav-link ${isActive("/admin/settings") ? "active" : ""}`}>
             <Settings />
             Server settings
@@ -129,7 +133,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
                 // The break-glass login and an operator org's own sign-in
                 // can use the same email, so always say which one this is.
                 <span className="sidebar-user-method">
-                  {admin.auth_type === "local" ? "Break-glass admin login" : "Your organization's sign-in"}
+                  {admin.auth_type === "local" ? "Platform admin account" : "Your organization's sign-in"}
                   {admin.can_switch && (
                     <>
                       {" · "}

@@ -41,7 +41,7 @@ async def _signed_in(client, owner_factory) -> str:
 
 
 async def _unlock(client, secret):
-    return await client.post(f"{BASE}/unlock", json={"password": PASSWORD, "code": pyotp.TOTP(secret).now()})
+    return await client.post("/api/admin/confirm", json={"password": PASSWORD, "code": pyotp.TOTP(secret).now()})
 
 
 def _field(body, key):
@@ -64,11 +64,11 @@ async def test_saving_needs_password_and_code_again(api):
     change = {"values": {"security_contact_email": "security@example.com"}}
     assert (await client.put(f"{BASE}/instance", json=change)).status_code == 403
 
-    wrong = await client.post(f"{BASE}/unlock", json={"password": "nope", "code": pyotp.TOTP(secret).now()})
+    wrong = await client.post("/api/admin/confirm", json={"password": "nope", "code": pyotp.TOTP(secret).now()})
     assert wrong.status_code == 400
     assert (await client.put(f"{BASE}/instance", json=change)).status_code == 403
 
-    assert (await _unlock(client, secret)).status_code == 200
+    assert (await _unlock(client, secret)).status_code == 204
     response = await client.put(f"{BASE}/instance", json=change)
     assert response.status_code == 200
     assert settings.security_contact_email == "security@example.com"
@@ -164,8 +164,8 @@ async def test_sso_operator_admins_cannot_change_settings(api):
         (await db.get(User, user.id)).auth_method = AuthMethod.entra
         await db.commit()
     await login_as(client, owner_factory, user)
-    assert (await client.get(BASE)).json()["can_unlock"] is False
-    assert (await client.post(f"{BASE}/unlock", json={"password": "x", "code": "123456"})).status_code == 409
+    assert (await client.get(BASE)).json()["unlock_with"] == {"password": False, "passkey": False}
+    assert (await client.post("/api/admin/confirm", json={"password": "x", "code": "123456"})).status_code == 409
 
 
 async def test_an_organization_cannot_read_the_table(api, app_sessionmaker):

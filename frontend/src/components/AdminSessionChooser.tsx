@@ -4,7 +4,7 @@ import { api, ApiError } from "../api/client";
 import type { AdminSessionOptions } from "../api/types";
 import { useAdminAuth } from "../auth/AdminAuthContext";
 
-// Shown when this browser is signed in both to the break-glass admin account
+// Shown when this browser is signed in both to a platform admin account
 // and to an organization with platform admin access (the two can even share
 // an email address) — the console asks instead of guessing which to act as.
 export default function AdminSessionChooser() {
@@ -53,7 +53,7 @@ export default function AdminSessionChooser() {
             )}
             {options.local && (
               <button className="btn btn--secondary" disabled={choosing} onClick={() => choose("local")} style={{ padding: "0.65rem", flexDirection: "column", alignItems: "flex-start" }}>
-                <span>Break-glass admin login</span>
+                <span>Platform admin account</span>
                 <span style={{ fontSize: "0.8rem", fontWeight: 400, opacity: 0.85 }}>{options.local.email}</span>
               </button>
             )}
@@ -63,7 +63,7 @@ export default function AdminSessionChooser() {
               </div>
             )}
             <p className="section-hint" style={{ margin: 0 }}>
-              You can switch later from the admin sidebar. Signing out of the break-glass login also ends this question.
+              You can switch later from the admin sidebar. Signing out of the platform admin account also ends this question.
             </p>
           </div>
         )}

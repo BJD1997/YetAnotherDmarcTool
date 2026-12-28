@@ -37,7 +37,11 @@ export default function AdminSetup() {
       </div>
       {section ? (
         <>
-          <UnlockSettings settings={settings} />
+          {settings.locked ? (
+            <div className="alert alert--neutral">
+              These settings are read-only here (<code>SERVER_SETTINGS_LOCKED</code>). Change them in the server's environment.
+            </div>
+          ) : <UnlockSettings state={settings} />}
           <ServerSettingsSection key={section.id} settings={settings} section={section} />
         </>
       ) : (

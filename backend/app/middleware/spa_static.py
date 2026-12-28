@@ -20,7 +20,7 @@ PRIVATE_ASSET = {"Cache-Control": "private, max-age=31536000, immutable"}
 
 
 def _is_sign_in_page(path: str) -> bool:
-    return path in ("login", "set-password", "admin/login") or path.startswith("login/")
+    return path in ("login", "set-password", "admin/login", "admin/set-password") or path.startswith("login/")
 
 
 def _file_in(root: Path, path: str) -> Path | None:

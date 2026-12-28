@@ -34,6 +34,7 @@ from app.routers import (
     organizations,
     passkeys,
     platform_admin,
+    platform_admin_accounts,
     selectors,
     server_settings,
     sign_in_events,
@@ -175,6 +176,7 @@ api_router.include_router(passkeys.user_router)
 api_router.include_router(passkeys.admin_router)
 api_router.include_router(sign_in_settings.router)
 api_router.include_router(platform_admin.router)
+api_router.include_router(platform_admin_accounts.router)
 api_router.include_router(organizations.router)
 api_router.include_router(domains.router)
 api_router.include_router(users.router)

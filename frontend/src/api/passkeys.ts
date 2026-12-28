@@ -23,7 +23,9 @@ interface JsonDescriptor { id: string; type: "public-key" }
 type JsonCreation = Omit<PublicKeyCredentialCreationOptions, "challenge" | "user" | "excludeCredentials"> & {
   challenge: string; user: { id: string; name: string; displayName: string }; excludeCredentials?: JsonDescriptor[];
 };
-type JsonRequest = Omit<PublicKeyCredentialRequestOptions, "challenge" | "allowCredentials"> & { challenge: string };
+type JsonRequest = Omit<PublicKeyCredentialRequestOptions, "challenge" | "allowCredentials"> & {
+  challenge: string; allowCredentials?: JsonDescriptor[];
+};
 
 // The browser's own error says nothing useful to the person ("The operation
 // either timed out or was not allowed").
@@ -59,13 +61,22 @@ export async function addPasskey(realm: PasskeyRealm, currentPassword: string, n
   });
 }
 
-export async function signInWithPasskey(realm: PasskeyRealm): Promise<void> {
-  const options = await api.post<JsonRequest>(`${realm}/passkey/options`);
+export const signInWithPasskey = (realm: PasskeyRealm) => askPasskeyFor(`${realm}/passkey/options`, `${realm}/passkey/verify`);
+
+// For a platform admin who is already signed in.
+export const confirmWithPasskey = () => askPasskeyFor("/admin/confirm/passkey/options", "/admin/confirm/passkey");
+
+async function askPasskeyFor(optionsPath: string, answerPath: string): Promise<void> {
+  const options = await api.post<JsonRequest>(optionsPath);
   const credential = await ask(() => navigator.credentials.get({
-    publicKey: { ...options, challenge: toBytes(options.challenge), allowCredentials: [] },
+    publicKey: {
+      ...options,
+      challenge: toBytes(options.challenge),
+      allowCredentials: (options.allowCredentials ?? []).map((c) => ({ type: c.type, id: toBytes(c.id) })),
+    },
   }));
   const response = credential.response as AuthenticatorAssertionResponse;
-  await api.post(`${realm}/passkey/verify`, {
+  await api.post(answerPath, {
     credential: {
       id: credential.id, rawId: toText(credential.rawId), type: credential.type, clientExtensionResults: {},
       response: {

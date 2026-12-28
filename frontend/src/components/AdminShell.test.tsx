@@ -23,7 +23,7 @@ describe("AdminShell", () => {
     auth.admin = { email: "admin@example.com", auth_type: "local", organization_name: null, can_switch: false };
     renderWithAppProviders(<AdminShell>content</AdminShell>);
 
-    expect(screen.getByText(/Break-glass admin login/)).toBeInTheDocument();
+    expect(screen.getByText(/Platform admin account/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
   });
 
@@ -59,7 +59,7 @@ describe("AdminShell", () => {
     auth.admin = { email: "admin@example.com", auth_type: "local", organization_name: null, can_switch: true };
     renderWithAppProviders(<AdminShell>content</AdminShell>);
 
-    expect(screen.getByText(/Break-glass admin login/)).toBeInTheDocument();
+    expect(screen.getByText(/Platform admin account/)).toBeInTheDocument();
     screen.getByRole("button", { name: "Switch" }).click();
 
     await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/session-choice", { choice: null }));

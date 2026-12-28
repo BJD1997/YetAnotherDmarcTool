@@ -24,6 +24,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="/login/:slug" element={<AuthProvider><LoginOrg /></AuthProvider>} />
           <Route path="/set-password" element={<SetPassword />} />
           <Route path="/admin/login" element={<AdminLogin />} />
+          <Route path="/admin/set-password" element={<SetPassword realm="/admin" />} />
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>

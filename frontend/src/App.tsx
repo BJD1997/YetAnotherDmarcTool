@@ -1,4 +1,5 @@
 import { Route, Routes } from "react-router-dom";
+import AdminAccounts from "./pages/admin/AdminAccounts";
 import AdminOrganizations from "./pages/admin/AdminOrganizations";
 import AdminJobRuns from "./pages/admin/AdminJobRuns";
 import AdminServerSettings from "./pages/admin/AdminServerSettings";
@@ -57,6 +58,16 @@ export default function App() {
           <RequireAdminAuth>
             <AdminShell>
               <AdminSignIns />
+            </AdminShell>
+          </RequireAdminAuth>
+        }
+      />
+      <Route
+        path="/admin/accounts"
+        element={
+          <RequireAdminAuth>
+            <AdminShell>
+              <AdminAccounts />
             </AdminShell>
           </RequireAdminAuth>
         }

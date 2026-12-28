@@ -11,7 +11,7 @@ from app.db.session import get_db
 from app.middleware.tenant_context import AdminPrincipal, get_current_platform_admin
 from app.models.hosted_reports_poll_state import HostedReportsPollState
 from app.models.server_setting import ServerSetting, ServerSettingChange
-from app.schemas.server_settings import SettingsChange, UnlockRequest
+from app.schemas.server_settings import SettingsChange
 from app.services import server_settings, server_settings_checks
 from app.services.auth import passkeys, step_up
 from app.services.auth.sign_in_log import client_network_info
@@ -44,12 +44,10 @@ async def _out(request: Request, db: AsyncSession, admin: AdminPrincipal) -> dic
     changes = (
         await db.execute(select(ServerSettingChange).order_by(ServerSettingChange.changed_at.desc()).limit(50))
     ).scalars()
-    until = await step_up.elevated_until(request, db, admin)
     keys = await key_status(db)
     return {
         "locked": settings.server_settings_locked,
-        "can_unlock": step_up.can_step_up(await step_up.admin_account(db, admin)),
-        "unlocked_until": until.isoformat() if until else None,
+        **await step_up.state(request, db, admin),
         "wizard_done": server_settings.WIZARD_DONE_KEY in saved,
         # Only while FERNET_KEY has an older key next to the new one.
         "key_rotation": keys and {"remaining": keys.remaining, "unreadable": keys.unreadable},
@@ -89,19 +87,6 @@ async def get_server_settings(
     request: Request, db: AsyncSession = Depends(get_db), admin: AdminPrincipal = Depends(get_current_platform_admin)
 ) -> dict:
     return await _out(request, db, admin)
-
-
-@router.post("/unlock")
-async def unlock(
-    body: UnlockRequest,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    admin: AdminPrincipal = Depends(get_current_platform_admin),
-) -> dict:
-    if settings.server_settings_locked:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, _LOCKED)
-    until = await step_up.step_up(request, db, admin, body.password, body.code)
-    return {"unlocked_until": until.isoformat()}
 
 
 @router.put("/{section}")

@@ -14,7 +14,7 @@ function field(key: string, over: Partial<ServerSettingField> = {}): ServerSetti
 
 function settings(over: Partial<ServerSettings> = {}): ServerSettings {
   return {
-    locked: false, can_unlock: true, unlocked_until: "2099-01-01T00:00:00+00:00", wizard_done: false,
+    locked: false, unlock_with: { password: true, passkey: false }, unlocked_until: "2099-01-01T00:00:00+00:00", wizard_done: false,
     redirect_uris: { entra_sso: "https://x/api/auth/callback", google_sso: "https://x/api/auth/google/callback" },
     sections: [
       { id: "cloudflare", testable: true, fields: [
@@ -43,7 +43,7 @@ describe("AdminServerSettings", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pw" } });
     fireEvent.change(screen.getByLabelText("Authenticator code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
-    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/server-settings/unlock", { password: "pw", code: "123456" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/confirm", { password: "pw", code: "123456" }));
   });
 
   it("sends only what was edited and doesn't show a saved secret", async () => {
