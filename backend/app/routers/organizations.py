@@ -12,6 +12,7 @@ from app.repositories.dmarc_reports import apply_report_sender_check, trust_repo
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
 from app.schemas.organizations import OrganizationUpdateRequest, TrustedReporterRequest
+from app.services import msp
 from app.services.auth import passkeys
 from app.services.auth.entra_links import entra_consent_urls
 from app.services.gmail.client import SCOPE as GMAIL_SCOPE
@@ -28,6 +29,7 @@ def _org_out(org: Organization, mailbox_tenant_id=None) -> dict:
         "entra_tenant_id": str(org.entra_tenant_id) if org.entra_tenant_id else None,
         "sign_in_provider": org.sign_in_provider,
         "is_operator": org.is_operator,
+        "msp_mode": settings.msp_mode,
         "spf_all_qualifier_mode": org.spf_all_qualifier_mode.value,
         "report_sender_check": org.report_sender_check.value,
         "rating_window_days": org.rating_window_days,
@@ -76,6 +78,8 @@ async def update_current_organization(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_org_admin),
 ) -> dict:
+    if isinstance(user, msp.Visitor) and body.require_passkey is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only the organization's own admins can change this")
     org = await get_organization(db, user.organization_id)
     org.name = body.name
     if body.spf_all_qualifier_mode is not None:

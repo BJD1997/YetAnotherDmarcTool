@@ -33,6 +33,7 @@ from app.routers import (
     onboarding,
     organizations,
     passkeys,
+    msp,
     platform_admin,
     platform_admin_accounts,
     selectors,
@@ -178,6 +179,7 @@ api_router.include_router(sign_in_settings.router)
 api_router.include_router(platform_admin.router)
 api_router.include_router(platform_admin_accounts.router)
 api_router.include_router(organizations.router)
+api_router.include_router(msp.router)
 api_router.include_router(domains.router)
 api_router.include_router(users.router)
 api_router.include_router(mailbox_connections.router)

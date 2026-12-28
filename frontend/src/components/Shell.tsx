@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { LayoutDashboard, Globe, Users, Building2, LogOut, Menu, X, Settings } from "lucide-react";
+import { LayoutDashboard, Globe, Users, Building2, Handshake, LogOut, Menu, X, Settings } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { useCurrentOrganization } from "../hooks/useOrganization";
@@ -10,6 +10,7 @@ import AskAiInvite from "./AskAiInvite";
 import NotificationsBell from "./NotificationsBell";
 import ThemeToggle from "./ThemeToggle";
 import UpdatedBanner from "./UpdatedBanner";
+import VisitBanner from "./VisitBanner";
 
 export default function Shell({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -84,6 +85,12 @@ export default function Shell({ children }: { children: ReactNode }) {
             <Settings />
             Settings
           </Link>
+          {user?.msp_role && !user.visiting && (
+            <Link to="/customers" onClick={closeMobile} className={`nav-link ${isActive("/customers") ? "active" : ""}`}>
+              <Handshake />
+              Customers
+            </Link>
+          )}
           {canSeeAdmin && (
             <Link to="/admin" onClick={closeMobile} className={`nav-link ${isActive("/admin") ? "active" : ""}`}>
               <Building2 />
@@ -114,6 +121,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       </aside>
       <main className="app-main">
         <div className="app-main-inner">
+          <VisitBanner />
           <UpdatedBanner />
           {children}
         </div>

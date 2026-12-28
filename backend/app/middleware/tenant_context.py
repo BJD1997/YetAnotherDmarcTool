@@ -8,9 +8,12 @@ from app.config import settings
 from app.db.rls import set_org_context, set_platform_admin_context
 from app.db.session import get_db
 from app.models.enums import AuthMethod, OrganizationStatus, UserRole, UserStatus
+from app.models.msp_visit import MspVisit
 from app.models.organization import Organization
 from app.models.platform_admin import PlatformAdmin
+from app.models.session import UserSession
 from app.models.user import User
+from app.services import msp
 from app.services.auth import passkeys, session_manager
 
 
@@ -36,7 +39,58 @@ async def admin_needs_passkey(db: AsyncSession, admin: PlatformAdmin) -> bool:
     return settings.require_admin_passkey and passkeys.available() and not await passkeys.has_passkey(db, admin)
 
 
-async def get_current_user(request: Request, db: AsyncSession = Depends(get_db)) -> User:
+# The page reacts to these two (frontend/src/api/client.ts).
+VISIT_ENDED = "your visit to this organization has ended"
+OTHER_ORGANIZATION = "this page shows another organization than the one you have open: reload it"
+
+
+async def get_own_user(request: Request, db: AsyncSession = Depends(get_db)) -> User:
+    """The signed-in account in its own organization, also during a visit to
+    a customer. For MSP mode itself; everything else uses get_current_user."""
+    user, _, _ = await _signed_in(request, db)
+    return user
+
+
+async def get_current_user(request: Request, db: AsyncSession = Depends(get_db)) -> User | msp.Visitor:
+    """Who is asking, in the organization they're working in: their own, or
+    during a visit the customer's (then a Visitor). The RLS context is that
+    organization's."""
+    user, org, session = await _signed_in(request, db)
+    current = user if session.visit_id is None else await _visitor(request, db, user, org, session)
+    shown = request.headers.get("X-Organization")
+    if shown and shown != str(current.organization_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, OTHER_ORGANIZATION)
+    return current
+
+
+async def _visitor(request: Request, db: AsyncSession, user: User, org: Organization, session: UserSession) -> msp.Visitor:
+    role = msp.role_of(user, org)
+    await set_org_context(db, session.visit_organization_id)
+    customer = await db.get(Organization, session.visit_organization_id)
+    visit = await db.get(MspVisit, session.visit_id)
+    if (
+        role is None
+        or customer is None
+        or not msp.can_be_visited(customer)
+        or not customer.msp_access
+        or not msp.is_running(visit)
+        or visit.organization_id != customer.id
+        or visit.user_id != user.id
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, VISIT_ENDED)
+    if not msp.may_request(role, request.method, request.url.path):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "you can only look around in this organization" if role == msp.VIEWER
+            else "only the organization's own admins can change this",
+        )
+    return msp.Visitor(
+        id=user.id, email=user.email, display_name=user.display_name, organization_id=customer.id,
+        msp_name=org.name, msp_role=role, auth_method=user.auth_method,
+    )
+
+
+async def _signed_in(request: Request, db: AsyncSession) -> tuple[User, Organization, UserSession]:
     """Resolves the session cookie to a User AND, as a side effect, sets the
     RLS `app.current_org_id` session var on the shared per-request `db`
     connection — every RLS-protected query made later in this same request
@@ -74,7 +128,7 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
     if not _works_without_passkey(request) and await user_needs_passkey(db, user, org):
         raise HTTPException(status.HTTP_403_FORBIDDEN, passkeys.NEEDED)
 
-    return user
+    return user, org, session
 
 
 async def require_org_admin(user: User = Depends(get_current_user)) -> User:

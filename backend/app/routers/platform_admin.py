@@ -575,6 +575,7 @@ async def create_organization(
         name=body.name,
         expected_admin_email=str(body.expected_admin_email).lower() if body.expected_admin_email else None,
         status=OrganizationStatus.active,
+        msp_access=settings.msp_mode,
     )
     await _apply_sign_in_fields(db, org, body, creating=True)
     db.add(org)

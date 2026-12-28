@@ -66,6 +66,10 @@ export const FIELD_TEXT: Record<string, { label: string; help?: string; multilin
   security_contact_email: { label: "Security contact", help: "Shown in /.well-known/security.txt. Leave empty to have no such page." },
   mta_sts_policy_hostname: { label: "MTA-STS host name", help: "Serves your own domain's MTA-STS policy, for example mta-sts.example.com." },
   mta_sts_policy_body: { label: "MTA-STS policy", multiline: true },
+  msp_mode: {
+    label: "MSP mode",
+    help: "Staff of your operator organization can open customer organizations that allow it. Existing organizations start with access off, new ones with access on.",
+  },
   mask_sign_in_ips: { label: "Hide part of the IP address in the sign-in log" },
   update_check_enabled: { label: "Check for new versions" },
 };

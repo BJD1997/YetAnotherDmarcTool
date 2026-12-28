@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -14,6 +14,7 @@ from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, user_needs_passkey
 from app.models.enums import AuthMethod, OrganizationStatus, SignInResult, UserStatus
 from app.models.mfa_pending_challenge import MfaPendingChallenge
+from app.models.msp_visit import MspVisit
 from app.models.organization import Organization
 from app.models.password_setup_token import PasswordSetupToken
 from app.models.user import User
@@ -35,6 +36,7 @@ from app.schemas.auth import (
     SetPasswordRequest,
     VerifyOtpRequest,
 )
+from app.services import msp
 from app.services.auth import account_reset, entra_oidc, known_browser, oauth_cookies, passkeys, pkce, session_manager, single_use, totp
 from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.rate_limit import (
@@ -194,6 +196,13 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)) -> Respon
     if raw_token:
         session = await session_manager.get_active_user_session(db, raw_token)
         if session is not None:
+            if session.visit_id is not None:
+                await set_org_context(db, session.visit_organization_id)
+                await db.execute(
+                    update(MspVisit)
+                    .where(MspVisit.id == session.visit_id, MspVisit.ended_at.is_(None))
+                    .values(ended_at=datetime.now(timezone.utc))
+                )
             session_manager.revoke_session(session)
             await db.commit()
     response = Response(status_code=204)
@@ -204,7 +213,11 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)) -> Respon
 @router.get("/me")
 async def me(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
     org = await get_organization(db, user.organization_id)
+    visiting = isinstance(user, msp.Visitor)
     return {
+        # Set during a visit to a customer's organization.
+        "visiting": {"name": org.name, "role": user.msp_role} if visiting else None,
+        "msp_role": user.msp_role if visiting else msp.role_of(user, org),
         "id": str(user.id),
         "email": user.email,
         "display_name": user.display_name,
@@ -212,7 +225,7 @@ async def me(db: AsyncSession = Depends(get_db), user: User = Depends(get_curren
         "auth_method": user.auth_method.value,
         "is_break_glass": user.is_break_glass,
         "organization_id": str(user.organization_id),
-        "needs_passkey": await user_needs_passkey(db, user, org),
+        "needs_passkey": not visiting and await user_needs_passkey(db, user, org),
     }
 
 

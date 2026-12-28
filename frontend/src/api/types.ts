@@ -9,6 +9,10 @@ export interface CurrentUser {
   organization_id: string;
   // The organization requires a passkey and this account has none yet.
   needs_passkey?: boolean;
+  // MSP staff working in a customer's organization: organization_id is the
+  // customer's then.
+  visiting?: { name: string; role: "admin" | "engineer" | "viewer" } | null;
+  msp_role?: "admin" | "engineer" | "viewer" | null;
 }
 
 export interface EntraConsentUrls {
@@ -31,6 +35,7 @@ export interface Organization {
   entra_tenant_id: string | null;
   sign_in_provider: "none" | "microsoft" | "google" | "oidc";
   is_operator: boolean;
+  msp_mode?: boolean;
   spf_all_qualifier_mode: SpfAllQualifierMode;
   report_sender_check: ReportSenderCheck;
   rating_window_days: RatingWindowDays;
@@ -111,4 +116,5 @@ export interface TeamMember {
   // Nobody can sign in with it any more (an account of a provider the
   // organization no longer uses, or a disabled local account).
   removable: boolean;
+  msp_role?: "admin" | "engineer" | "viewer" | null;
 }

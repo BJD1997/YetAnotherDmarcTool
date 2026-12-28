@@ -1160,3 +1160,21 @@ select.input {
     gap: 0.75rem;
   }
 }
+
+/* Stays in view while MSP staff work in a customer's organization. */
+.visit-banner {
+  position: sticky;
+  top: 0.5rem;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  background: linear-gradient(var(--warning-wash), var(--warning-wash)) var(--surface);
+}
+@media (max-width: 767px) {
+  .visit-banner {
+    top: 4rem;
+  }
+}

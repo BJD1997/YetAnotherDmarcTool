@@ -18,6 +18,11 @@ const ACCOUNT_CHANGES: Record<string, string> = {
   account_removed_by_platform_admin: "Account removed by platform admin",
   mfa_reset_by_platform_admin: "Two-factor authentication reset by platform admin",
   made_org_admin_by_platform_admin: "Made org admin by platform admin",
+  msp_role_engineer: "MSP role set to engineer",
+  msp_role_viewer: "MSP role set to viewer",
+  msp_role_none: "MSP role removed",
+  msp_access_on: "Turned on access for the provider",
+  msp_access_off: "Turned off access for the provider",
 };
 
 function reasonText(event: SignInEvent): string {

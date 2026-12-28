@@ -40,3 +40,8 @@ class UserSession(UUIDPkMixin, Base):
     # Settings can be changed until then (app/services/auth/step_up.py).
     elevated_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     elevated_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # MSP staff working in a customer's organization (app/services/msp.py).
+    visit_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("msp_visits.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    visit_organization_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)

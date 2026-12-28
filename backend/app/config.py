@@ -62,6 +62,8 @@ class Settings(BaseSettings):
 
     # Sessions (Phase 1)
     session_cookie_name: str = "dmarc_session"
+    # Lets staff of operator organizations work in customer organizations.
+    msp_mode: bool = False
     platform_admin_session_cookie_name: str = "dmarc_admin_session"
     session_idle_timeout_hours: int = 12
     session_absolute_timeout_days: int = 7

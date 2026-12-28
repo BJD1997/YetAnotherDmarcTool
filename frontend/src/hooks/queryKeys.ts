@@ -24,6 +24,10 @@ export const queryKeys = {
   users: {
     all: ["users"] as const,
   },
+  msp: {
+    customers: ["msp", "customers"] as const,
+    access: ["msp", "access"] as const,
+  },
   admin: {
     currentUser: ["admin-me"] as const,
     organizationsAll: ["admin-organizations"] as const,

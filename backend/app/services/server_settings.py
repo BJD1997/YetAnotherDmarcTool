@@ -62,6 +62,7 @@ SECTIONS: dict[str, tuple[Field, ...]] = {
     ),
     "cloudflare": (Field("cloudflare_zone_id"), Field("cloudflare_api_token", secret=True)),
     "instance": (
+        Field("msp_mode"),
         Field("require_admin_passkey"),
         Field("security_contact_email"),
         Field("mta_sts_policy_hostname"),

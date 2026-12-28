@@ -63,6 +63,9 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
     # login (see PlatformAdmin) stays available as a break-glass fallback.
     is_operator: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
+    # The organization lets MSP staff in (MSP mode, app/services/msp.py).
+    msp_access: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+
     # Set in the admin console; None means the default in domain_setup.py.
     max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_pending_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)

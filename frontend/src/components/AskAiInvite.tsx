@@ -18,7 +18,7 @@ export default function AskAiInvite() {
   const answer = useUpdateOrganization();
   const { data: onboarding } = useOnboardingStatus();
 
-  if (!org || user?.role !== "org_admin" || org.ask_ai_enabled !== null || org.is_demo_read_only) return null;
+  if (!org || user?.role !== "org_admin" || user.visiting || org.ask_ai_enabled !== null || org.is_demo_read_only) return null;
   // The wizard asks this itself, so only once it's finished.
   const setupDone = !!onboarding && onboarding.has_mailbox && onboarding.has_verified_domain && onboarding.wizard_completed;
   if (!setupDone || location.pathname.startsWith("/onboarding")) return null;

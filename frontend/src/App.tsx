@@ -17,6 +17,7 @@ import FixesTab from "./pages/domain-detail/FixesTab";
 import DnsChecksTab from "./pages/domain-detail/DnsChecksTab";
 import SendersTab from "./pages/domain-detail/SendersTab";
 import InboundTab from "./pages/domain-detail/InboundTab";
+import Customers from "./pages/Customers";
 import Team from "./pages/Team";
 import SettingsLayout from "./pages/SettingsLayout";
 import GeneralTab from "./pages/settings/GeneralTab";
@@ -150,6 +151,16 @@ export default function App() {
         <Route path="reports" element={<DomainReports />} />
         <Route path="tls-reports" element={<DomainTlsReports />} />
       </Route>
+      <Route
+        path="/customers"
+        element={
+          <RequireAuth>
+            <Shell>
+              <Customers />
+            </Shell>
+          </RequireAuth>
+        }
+      />
       <Route
         path="/team"
         element={
