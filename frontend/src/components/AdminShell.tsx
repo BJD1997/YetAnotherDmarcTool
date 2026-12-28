@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Building2, Download, KeyRound, ListChecks, LogOut, Menu, X, ArrowLeft } from "lucide-react";
+import { Building2, Download, KeyRound, ListChecks, LogOut, Menu, Settings, X, ArrowLeft } from "lucide-react";
 import { api } from "../api/client";
 import { useAdminAuth } from "../auth/AdminAuthContext";
 import ThemeToggle from "./ThemeToggle";
 import { useAdminUpdates } from "../hooks/useAdmin";
 import { useHealth } from "../hooks/useOverviewResources";
+import { hasUnseenChanges, needsSetup, useServerSettings } from "../hooks/useServerSettings";
 import UpdatedBanner from "./UpdatedBanner";
 
 export default function AdminShell({ children }: { children: ReactNode }) {
@@ -16,6 +17,8 @@ export default function AdminShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const { data: updateStatus } = useAdminUpdates({ staleTime: 5 * 60 * 1000 });
+
+  const { data: serverSettings } = useServerSettings();
 
   // Same public, unauthenticated /api/health source as the main Shell's
   // sidebar footer — shown here too since this is a different component,
@@ -87,6 +90,18 @@ export default function AdminShell({ children }: { children: ReactNode }) {
             <KeyRound />
             Sign-ins
           </Link>
+          <Link to="/admin/settings" onClick={closeMobile} className={`nav-link ${isActive("/admin/settings") ? "active" : ""}`}>
+            <Settings />
+            Server settings
+            {hasUnseenChanges(serverSettings) && !isActive("/admin/settings") && (
+              <span
+                className="badge badge--warning" style={{ marginLeft: "0.4rem" }}
+                title={`Last changed by ${serverSettings?.changes[0]?.actor_email}`}
+              >
+                changed
+              </span>
+            )}
+          </Link>
           <Link to="/admin/updates" onClick={closeMobile} className={`nav-link ${isActive("/admin/updates") ? "active" : ""}`}>
             <Download />
             Updates
@@ -146,6 +161,11 @@ export default function AdminShell({ children }: { children: ReactNode }) {
       <main className="app-main">
         <div className="app-main-inner">
           <UpdatedBanner />
+          {needsSetup(serverSettings) && !isActive("/admin/setup") && (
+            <div className="alert alert--warning">
+              This server can't receive reports yet. <Link to="/admin/setup">Set it up</Link>
+            </div>
+          )}
           {children}
         </div>
       </main>

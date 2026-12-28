@@ -9,6 +9,11 @@ const auth = vi.hoisted(() => ({ admin: null as null | Admin }));
 vi.mock("../auth/AdminAuthContext", () => ({ useAdminAuth: () => ({ admin: auth.admin }) }));
 vi.mock("../api/client", () => ({ api: { post: vi.fn().mockResolvedValue(undefined) } }));
 vi.mock("../hooks/useAdmin", () => ({ useAdminUpdates: () => ({ data: undefined }) }));
+const serverSettings = vi.hoisted(() => ({ value: undefined as unknown }));
+vi.mock("../hooks/useServerSettings", async (original) => ({
+  ...(await original<typeof import("../hooks/useServerSettings")>()),
+  useServerSettings: () => ({ data: serverSettings.value }),
+}));
 vi.mock("../hooks/useOverviewResources", () => ({ useHealth: () => ({ data: undefined }) }));
 
 describe("AdminShell", () => {
@@ -28,6 +33,23 @@ describe("AdminShell", () => {
 
     expect(screen.getByText(/Your organization's sign-in/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Back to dashboard/ })).toBeInTheDocument();
+  });
+
+  it("points at the setup until something can bring in reports, and marks new changes", () => {
+    localStorage.clear();
+    auth.admin = { email: "admin@example.com", auth_type: "local", organization_name: null, can_switch: false };
+    const field = { key: "entra_mail_client_id", is_set: false };
+    const change = { changed_at: "2026-12-28T10:00:00+00:00", actor_email: "other@example.com" };
+    serverSettings.value = { locked: false, wizard_done: false, sections: [{ fields: [field] }], changes: [change] };
+    const { unmount } = renderWithAppProviders(<AdminShell>content</AdminShell>);
+    expect(screen.getByRole("link", { name: "Set it up" })).toBeInTheDocument();
+    expect(screen.getByTitle("Last changed by other@example.com")).toBeInTheDocument();
+    unmount();
+
+    serverSettings.value = { locked: false, wizard_done: false, sections: [{ fields: [{ ...field, is_set: true }] }], changes: [] };
+    renderWithAppProviders(<AdminShell>content</AdminShell>);
+    expect(screen.queryByRole("link", { name: "Set it up" })).not.toBeInTheDocument();
+    serverSettings.value = undefined;
   });
 
   it("switching forgets the choice and reloads the console", async () => {

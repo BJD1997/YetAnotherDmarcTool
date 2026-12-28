@@ -5,6 +5,8 @@ import SetPassword from "./pages/SetPassword";
 import AdminLogin from "./pages/admin/AdminLogin";
 import AdminOrganizations from "./pages/admin/AdminOrganizations";
 import AdminJobRuns from "./pages/admin/AdminJobRuns";
+import AdminServerSettings from "./pages/admin/AdminServerSettings";
+import AdminSetup from "./pages/admin/AdminSetup";
 import AdminUpdates from "./pages/admin/AdminUpdates";
 import AdminSignIns from "./pages/admin/AdminSignIns";
 import Overview from "./pages/Overview";
@@ -73,6 +75,26 @@ export default function App() {
           <RequireAdminAuth>
             <AdminShell>
               <AdminUpdates />
+            </AdminShell>
+          </RequireAdminAuth>
+        }
+      />
+      <Route
+        path="/admin/settings"
+        element={
+          <RequireAdminAuth>
+            <AdminShell>
+              <AdminServerSettings />
+            </AdminShell>
+          </RequireAdminAuth>
+        }
+      />
+      <Route
+        path="/admin/setup"
+        element={
+          <RequireAdminAuth>
+            <AdminShell>
+              <AdminSetup />
             </AdminShell>
           </RequireAdminAuth>
         }

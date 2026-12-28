@@ -87,20 +87,6 @@ async def get_server_settings(
     return await _out(request, db, admin)
 
 
-@router.get("/latest-change")
-async def latest_change(
-    db: AsyncSession = Depends(get_db), _admin: AdminPrincipal = Depends(get_current_platform_admin)
-) -> dict:
-    """For the notice in the admin console: when and by whom."""
-    change = (
-        await db.execute(select(ServerSettingChange).order_by(ServerSettingChange.changed_at.desc()).limit(1))
-    ).scalar_one_or_none()
-    return {
-        "changed_at": change.changed_at.isoformat() if change else None,
-        "actor_email": change.actor_email if change else None,
-    }
-
-
 @router.post("/unlock")
 async def unlock(
     body: UnlockRequest,

@@ -51,7 +51,7 @@ def _field(body, key):
 async def test_nothing_without_an_admin(api):
     client, owner_factory = api
     _, user = await seed_org_and_user(owner_factory)
-    for path, method in ((BASE, "get"), (f"{BASE}/latest-change", "get"), (f"{BASE}/cloudflare/test", "post")):
+    for path, method in ((BASE, "get"), (f"{BASE}/cloudflare/test", "post")):
         assert (await getattr(client, method)(path)).status_code == 401
     await login_as(client, owner_factory, user)
     assert (await client.get(BASE)).status_code == 401

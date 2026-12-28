@@ -1,0 +1,52 @@
+import { useEffect } from "react";
+import { Link } from "react-router-dom";
+import ServerSettingsSection from "../../components/admin/ServerSettingsSection";
+import UnlockSettings from "../../components/admin/UnlockSettings";
+import { markChangesSeen, useServerSettings } from "../../hooks/useServerSettings";
+
+export default function AdminServerSettings() {
+  const { data: settings, isError } = useServerSettings();
+
+  useEffect(() => { if (settings) markChangesSeen(settings); }, [settings]);
+
+  return (
+    <section>
+      <div className="page-header">
+        <div>
+          <h1>Server settings</h1>
+          <p className="page-subtitle">
+            For every organization on this server. {!settings?.locked && <Link to="/admin/setup">Go through them step by step</Link>}
+          </p>
+        </div>
+      </div>
+      {isError && <div className="alert alert--critical">Couldn't load the settings.</div>}
+      {!settings ? !isError && <p className="muted">Loading…</p> : (
+        <>
+          <UnlockSettings settings={settings} />
+          {settings.sections.map((section) => <ServerSettingsSection key={section.id} settings={settings} section={section} />)}
+          <div className="card">
+            <h3 className="section-title">Changes</h3>
+            {settings.changes.length === 0 ? <p className="section-hint">Nothing changed here yet.</p> : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead><tr><th>When</th><th>Who</th><th>IP address</th><th>Setting</th><th>Change</th></tr></thead>
+                  <tbody>
+                    {settings.changes.map((change, i) => (
+                      <tr key={i}>
+                        <td>{new Date(change.changed_at).toLocaleString()}</td>
+                        <td>{change.actor_email}</td>
+                        <td>{change.ip_address ?? "—"}</td>
+                        <td><code>{change.env_name}</code></td>
+                        <td>{change.action === "set" ? "Changed" : "Removed"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

@@ -30,6 +30,7 @@ export const queryKeys = {
     organizations: (search: string) => ["admin-organizations", search] as const,
     organizationNames: ["admin-organization-names"] as const,
     organizationUsers: (orgId: string) => ["admin-organization-users", orgId] as const,
+    serverSettings: ["admin", "server-settings"] as const,
     updates: ["admin-updates"] as const,
     jobRunsSummary: ["admin-job-runs-summary"] as const,
     sweeps: ["admin-sweeps"] as const,
