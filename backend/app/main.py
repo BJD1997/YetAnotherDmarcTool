@@ -18,7 +18,7 @@ from app.middleware.csrf import enforce_csrf_header
 from app.middleware.demo_read_only import enforce_demo_read_only
 from app.middleware.mta_sts_routing import restrict_mta_sts_hostname
 from app.middleware.security_headers import add_security_headers
-from app.middleware.spa_static import make_serve_spa
+from app.middleware.spa_static import make_serve_app_asset, make_serve_spa
 from app.routers import (
     action_queue,
     ask_ai,
@@ -42,9 +42,12 @@ from app.routers import (
 )
 from app.services import server_settings as server_settings_service
 from app.services import setup_checks
+from app.services.auth.signed_in import signed_in
 from app.services.crypto.secrets import SecretKeyNotConfigured
+from app.services.updater_token import from_updater
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+APP_STATIC_DIR = STATIC_DIR.with_name("static-app")
 logger = logging.getLogger(__name__)
 WORKER_CHECK_GRACE_SECONDS = 120
 WORKER_CHECK_INTERVAL_SECONDS = 300
@@ -159,8 +162,11 @@ api_router = APIRouter(prefix="/api")
 
 
 @api_router.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "environment": settings.environment, "version": settings.app_version}
+async def health(request: Request) -> dict[str, str]:
+    """The version is only for signed-in people and the updater."""
+    if from_updater(request) or await signed_in(request):
+        return {"status": "ok", "environment": settings.environment, "version": settings.app_version}
+    return {"status": "ok"}
 
 
 api_router.include_router(auth.router)
@@ -230,4 +236,5 @@ if STATIC_DIR.exists():
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
 
-    app.get("/{full_path:path}")(make_serve_spa(STATIC_DIR))
+    app.get("/app-assets/{path:path}")(make_serve_app_asset(APP_STATIC_DIR))
+    app.get("/{full_path:path}")(make_serve_spa(STATIC_DIR, APP_STATIC_DIR))

@@ -31,7 +31,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import portainer_update
 
 WORKSPACE = "/workspace"
-# The running app's own health endpoint, which reports its baked-in version.
+# The running app's own health endpoint, which reports its baked-in version
+# to a caller with the shared secret.
 # The api is this sidecar's only legitimate caller, so if it can't be reached
 # the request didn't come through the admin console — refuse rather than guess.
 APP_HEALTH_URL = os.environ.get("UPDATER_APP_HEALTH_URL", "http://api:8000/api/health")
@@ -71,8 +72,9 @@ def check_requested_version(requested: str, running: str | None) -> str | None:
 
 
 def _running_version() -> str | None:
+    request = urllib.request.Request(APP_HEALTH_URL, headers={"X-Updater-Token": SHARED_SECRET})
     try:
-        with urllib.request.urlopen(APP_HEALTH_URL, timeout=5) as resp:
+        with urllib.request.urlopen(request, timeout=5) as resp:
             return json.load(resp).get("version")
     except (OSError, ValueError):
         return None

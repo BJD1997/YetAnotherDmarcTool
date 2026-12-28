@@ -102,6 +102,13 @@ class Arm:
     def get(self, path: str) -> dict:
         return _http("GET", self._url(path), headers=self.headers)[1]
 
+    def image_tag(self, path: str, repos: list[str]) -> str | None:
+        for container in self.get(path)["properties"]["template"].get("containers") or []:
+            repo, _, tag = container.get("image", "").rpartition(":")
+            if repo == repos[0]:
+                return tag
+        return None
+
     def retag(self, path: str, repos: list[str], version: str) -> None:
         resource = self.get(path)
         template = retag_template(resource["properties"]["template"], repos, version)
@@ -157,17 +164,30 @@ class Arm:
             self.sleep(POLL_SECONDS)
 
 
-def running_version(health_url: str) -> str | None:
+def _app_headers(token: str) -> dict:
+    return {"X-Updater-Token": token} if token else {}
+
+
+def reported_version(health_url: str, token: str) -> str | None:
     try:
-        return _http("GET", health_url)[1].get("version")
+        return _http("GET", health_url, headers=_app_headers(token))[1].get("version")
     except (UpdateError, OSError, ValueError):
         return None
 
 
-def requested_update(request_url: str) -> tuple[str, str, bool]:
+def running_version(env: dict, arm: "Arm") -> str | None:
+    """The newest of what the api reports and the release its image is
+    tagged with in Azure."""
+    reported = reported_version(env["APP_HEALTH_URL"], env.get("UPDATER_SHARED_SECRET", ""))
+    tagged = arm.image_tag(f"containerApps/{env['API_APP']}", [r for r in env["IMAGE_REPOS"].split(",") if r])
+    releases = [v for v in (reported, tagged) if v and _parse_version(v) is not None]
+    return max(releases, key=_parse_version) if releases else reported
+
+
+def requested_update(request_url: str, token: str) -> tuple[str, str, bool]:
     """(request id, version, rehearsal) as the admin requested it; ("", "", False) if none."""
     try:
-        body = _http("GET", request_url)[1]
+        body = _http("GET", request_url, headers=_app_headers(token))[1]
     except (UpdateError, OSError, ValueError):
         return "", "", False
     return body.get("id") or "", body.get("version") or "", bool(body.get("rehearsal"))
@@ -190,19 +210,22 @@ def update(env: dict, arm: Arm | None = None) -> None:
         # Started by hand in the portal, with this env override.
         version, rehearsal = env["TARGET_VERSION"], env.get("REHEARSAL") == "1"
     else:
-        request_id, version, rehearsal = requested_update(env["UPDATE_REQUEST_URL"])
+        request_id, version, rehearsal = requested_update(env["UPDATE_REQUEST_URL"], env.get("UPDATER_SHARED_SECRET", ""))
         if not request_id or request_id == env.get("LAST_REQUEST_ID"):
             log("no new update request")
             return
-    running = running_version(env["APP_HEALTH_URL"])
+    repos = [r for r in env["IMAGE_REPOS"].split(",") if r]
+    arm = arm or Arm(managed_identity_token(env["AZURE_CLIENT_ID"]), env["SUBSCRIPTION_ID"], env["RESOURCE_GROUP"])
+    running = running_version(env, arm)
+    if rehearsal and not version:
+        # An api without UPDATER_SHARED_SECRET doesn't name what it runs.
+        version = running or ""
     if request_id and not rehearsal and version == running:
         # Already done; LAST_REQUEST_ID is lost when the template is redeployed.
         log(f"already running {version}")
         return
     refusal = check_rehearsal(version, running) if rehearsal else check_requested_version(version, running)
 
-    repos = [r for r in env["IMAGE_REPOS"].split(",") if r]
-    arm = arm or Arm(managed_identity_token(env["AZURE_CLIENT_ID"]), env["SUBSCRIPTION_ID"], env["RESOURCE_GROUP"])
     if request_id:
         # Handled once, also when it fails: no new attempt on every check.
         arm.set_env(f"jobs/{env['UPDATER_JOB']}", "LAST_REQUEST_ID", request_id)

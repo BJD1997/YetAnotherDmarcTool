@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "8526485183416508185"
+      "templateHash": "11397066247056029963"
     }
   },
   "parameters": {
@@ -196,6 +196,13 @@
       "defaultValue": false,
       "metadata": {
         "description": "Show \"Run test update\" under admin console → Updates. Off by default; turn on to check the updater after a redeploy or a permission change."
+      }
+    },
+    "updaterToken": {
+      "type": "securestring",
+      "defaultValue": "[newGuid()]",
+      "metadata": {
+        "description": "Lets the updater job read the running version from the app. Leave as is: every deployment makes a new one."
       }
     },
     "updateCheckMinutes": {
@@ -1523,6 +1530,9 @@
           "updateCheckMinutes": {
             "value": "[parameters('updateCheckMinutes')]"
           },
+          "updaterToken": {
+            "value": "[parameters('updaterToken')]"
+          },
           "starttlsCheckMode": "[if(parameters('enableStarttlsCheck'), createObject('value', 'probe'), createObject('value', parameters('starttlsCheckMode')))]"
         },
         "template": {
@@ -1532,7 +1542,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "6858853259976973325"
+              "templateHash": "2278421060125846617"
             }
           },
           "parameters": {
@@ -1700,6 +1710,12 @@
               "type": "int",
               "defaultValue": 15
             },
+            "updaterToken": {
+              "type": "securestring",
+              "metadata": {
+                "description": "Shared with the updater job: lets it read the version and the request."
+              }
+            },
             "starttlsCheckMode": {
               "type": "string",
               "defaultValue": "tls_rpt",
@@ -1731,8 +1747,8 @@
                 "memory": "0.5Gi"
               }
             },
-            "apiSecrets": "[concat(createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'cloudflare-api-token', 'keyVaultUrl', format('{0}secrets/cloudflare-api-token', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
-            "apiEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId')), createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()))]",
+            "apiSecrets": "[concat(createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'updater-token', 'value', parameters('updaterToken'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'cloudflare-api-token', 'keyVaultUrl', format('{0}secrets/cloudflare-api-token', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
+            "apiEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATER_SHARED_SECRET', 'secretRef', 'updater-token'), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId')), createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()))]",
             "workerSecrets": "[concat(variables('mailSourceSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'keda-pg-connection', 'keyVaultUrl', format('{0}secrets/keda-pg-connection', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'entra-mail-client-secret', 'keyVaultUrl', format('{0}secrets/entra-mail-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
             "workerEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres')), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId')), createObject('name', 'ENTRA_MAIL_CLIENT_SECRET', 'secretRef', 'entra-mail-client-secret')), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'))]"
           },
@@ -1919,6 +1935,9 @@
         },
         "mode": "Incremental",
         "parameters": {
+          "updaterToken": {
+            "value": "[parameters('updaterToken')]"
+          },
           "location": {
             "value": "[parameters('location')]"
           },
@@ -1951,7 +1970,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "12817194738808687078"
+              "templateHash": "5963851741134096125"
             }
           },
           "parameters": {
@@ -1986,6 +2005,12 @@
               "type": "string",
               "metadata": {
                 "description": "Name of the updater job's identity (created early in main.bicep)."
+              }
+            },
+            "updaterToken": {
+              "type": "securestring",
+              "metadata": {
+                "description": "Shared with the api: what the job shows to read the version and the request."
               }
             },
             "updateCheckMinutes": {
@@ -2059,6 +2084,12 @@
                 "workloadProfileName": "Consumption",
                 "configuration": {
                   "triggerType": "Schedule",
+                  "secrets": [
+                    {
+                      "name": "updater-token",
+                      "value": "[parameters('updaterToken')]"
+                    }
+                  ],
                   "replicaTimeout": 3600,
                   "replicaRetryLimit": 0,
                   "scheduleTriggerConfig": {
@@ -2088,6 +2119,10 @@
                         {
                           "name": "UPDATE_REQUEST_URL",
                           "value": "[format('{0}/api/update-request', parameters('apiUrl'))]"
+                        },
+                        {
+                          "name": "UPDATER_SHARED_SECRET",
+                          "secretRef": "updater-token"
                         },
                         {
                           "name": "IMAGE_REPOS",

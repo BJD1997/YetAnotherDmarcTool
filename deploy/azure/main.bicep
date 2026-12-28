@@ -113,6 +113,9 @@ param cloudflareZoneId string = ''
 // --- "Run test update" in the admin console (rehearses an in-app update on the running version) ---
 @description('Show "Run test update" under admin console → Updates. Off by default; turn on to check the updater after a redeploy or a permission change.')
 param enableTestUpdate bool = false
+@secure()
+@description('Lets the updater job read the running version from the app. Leave as is: every deployment makes a new one.')
+param updaterToken string = newGuid()
 @description('How often, in minutes, the updater job looks for an update request from the admin console.')
 @allowed([5, 15, 30, 60])
 param updateCheckMinutes int = 15
@@ -419,6 +422,7 @@ module apps 'modules/apps.bicep' = {
     deployCloudflareSecret: deployCloudflareSecret
     enableTestUpdate: enableTestUpdate
     updateCheckMinutes: updateCheckMinutes
+    updaterToken: updaterToken
     starttlsCheckMode: enableStarttlsCheck ? 'probe' : starttlsCheckMode
   }
   // Apps must not start until the schema + dmarc_app role exist.
@@ -430,6 +434,7 @@ module apps 'modules/apps.bicep' = {
 module updater 'modules/updater.bicep' = {
   name: 'updater'
   params: {
+    updaterToken: updaterToken
     location: location
     namePrefix: namePrefixLower
     environmentId: environment.outputs.environmentId

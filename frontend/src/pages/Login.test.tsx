@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
+import { goTo } from "../api/goTo";
 import { renderWithAppProviders } from "../test/render";
 import Login from "./Login";
 
@@ -8,7 +9,7 @@ vi.mock("../api/client", () => ({
   api: { get: vi.fn(), post: vi.fn() },
   ApiError: class ApiError extends Error {},
 }));
-vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ refetch: vi.fn() }) }));
+vi.mock("../api/goTo", () => ({ goTo: vi.fn() }));
 const getMock = vi.mocked(api.get);
 const postMock = vi.mocked(api.post);
 
@@ -24,6 +25,19 @@ describe("Login", () => {
     expect(screen.getByText("Sign in with Google")).toBeInTheDocument();
     expect(screen.getByPlaceholderText("you@company.com")).toBeInTheDocument();
     expect(screen.getByText(/email and password instead/)).toBeInTheDocument();
+  });
+
+  it("loads the app after a password and a code", async () => {
+    postMock.mockResolvedValueOnce({ needs_enrollment: false }).mockResolvedValueOnce(undefined);
+    renderWithAppProviders(<Login />);
+    fireEvent.click(await screen.findByText(/email and password instead/));
+    fireEvent.change(screen.getByPlaceholderText("Email"), { target: { value: "jan@example.com" } });
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.change(await screen.findByPlaceholderText("6-digit code"), { target: { value: "123456" } });
+    expect(goTo).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(goTo).toHaveBeenCalledWith("/"));
   });
 
   it("says so when an email has no company sign-in", async () => {

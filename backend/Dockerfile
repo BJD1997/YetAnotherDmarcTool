@@ -45,6 +45,8 @@ COPY backend/alembic.ini ./alembic.ini
 
 # Built SPA static assets, served by FastAPI (see app/main.py)
 COPY --from=frontend-build /frontend/dist ./static
+# The app itself, served only with a session
+COPY --from=frontend-build /frontend/dist-app ./static-app
 
 # Run as an unprivileged user, not root: code that gets in through an app
 # bug or a dependency has no root inside the container to build on. A fixed

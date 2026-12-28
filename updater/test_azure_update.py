@@ -17,6 +17,11 @@ SCHEDULED = {k: v for k, v in ENV.items() if k != "TARGET_VERSION"}
 
 
 class FakeArm:
+    tag = None
+
+    def image_tag(self, path, repos):
+        return self.tag
+
     def __init__(self):
         self.calls = []
 
@@ -34,7 +39,7 @@ class FakeArm:
 
 
 def _running(monkeypatch, version):
-    monkeypatch.setattr(azure_update, "running_version", lambda _url: version)
+    monkeypatch.setattr(azure_update, "running_version", lambda _env, _arm: version)
 
 
 def test_runs_migrations_first_then_worker_api_and_itself(monkeypatch):
@@ -78,6 +83,27 @@ def test_migration_failure_stops_before_the_app_changes(monkeypatch):
     with pytest.raises(UpdateError):
         update(ENV, arm)
     assert [c[1] for c in arm.calls] == ["jobs/yadt-migrate", "yadt-migrate"]
+
+
+@pytest.mark.parametrize(
+    ("reported", "tag", "expected"),
+    [("v0.4.0", "latest", "v0.4.0"), (None, "v0.4.0", "v0.4.0"), ("v0.3.0", "v0.4.0", "v0.4.0"), (None, "latest", None), ("dev", None, "dev")],
+)
+def test_running_version_comes_from_the_api_and_the_image_tag(monkeypatch, reported, tag, expected):
+    seen = []
+    monkeypatch.setattr(azure_update, "_http", lambda m, u, *, headers=None, body=None: (seen.append(headers), (200, {"version": reported} if reported else {}))[1])
+    arm = FakeArm()
+    arm.tag = tag
+    assert azure_update.running_version({**ENV, "UPDATER_SHARED_SECRET": "s3cret"}, arm) == expected
+    assert seen == [{"X-Updater-Token": "s3cret"}]
+
+
+def test_a_rehearsal_without_a_named_version_uses_the_running_one(monkeypatch):
+    _running(monkeypatch, "v0.4.0")
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url, _token: ("req-9", "", True))
+    arm = FakeArm()
+    update(SCHEDULED, arm)
+    assert ("retag", "containerApps/yadt-api", "v0.4.0") in arm.calls
 
 
 def test_retag_moves_only_our_images_and_drops_app_version():
@@ -142,7 +168,7 @@ def test_run_job_waits_for_success_and_reports_failure(monkeypatch):
 
 def test_reads_the_requested_version_from_the_app(monkeypatch):
     _running(monkeypatch, "v0.1.5-rc1")
-    monkeypatch.setattr(azure_update, "requested_update", lambda url: ("req-1", "v0.1.5-rc2", False) if url.endswith("/api/update-request") else ("", "", False))
+    monkeypatch.setattr(azure_update, "requested_update", lambda url, _token: ("req-1", "v0.1.5-rc2", False) if url.endswith("/api/update-request") else ("", "", False))
     arm = FakeArm()
 
     update(SCHEDULED, arm)
@@ -156,7 +182,7 @@ def test_reads_the_requested_version_from_the_app(monkeypatch):
 @pytest.mark.parametrize("request_id", ["", "req-1"])
 def test_no_new_request_means_no_update(monkeypatch, request_id):
     _running(monkeypatch, "v0.1.5-rc1")
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: (request_id, "v0.1.5-rc2", False))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url, _token: (request_id, "v0.1.5-rc2", False))
     arm = FakeArm()
 
     update({**SCHEDULED, "LAST_REQUEST_ID": "req-1"}, arm)
@@ -166,7 +192,7 @@ def test_no_new_request_means_no_update(monkeypatch, request_id):
 
 def test_a_refused_request_is_not_tried_again(monkeypatch):
     _running(monkeypatch, "v0.1.5-rc2")
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-2", "v0.1.5-rc1", False))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url, _token: ("req-2", "v0.1.5-rc1", False))
     arm = FakeArm()
 
     with pytest.raises(UpdateError, match="refusing update"):
@@ -176,7 +202,7 @@ def test_a_refused_request_is_not_tried_again(monkeypatch):
 
 def test_rehearsal_runs_every_step_on_the_running_version(monkeypatch):
     _running(monkeypatch, "v0.1.5-rc2")
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-3", "v0.1.5-rc2", True))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url, _token: ("req-3", "v0.1.5-rc2", True))
     arm = FakeArm()
 
     update(SCHEDULED, arm)
@@ -200,7 +226,7 @@ def test_rehearsal_cannot_switch_versions(monkeypatch, requested, running):
     """A rehearsal of anything but the exact running release is refused, so
     it can't be used to install (or downgrade to) another version."""
     _running(monkeypatch, running)
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-4", requested, True))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url, _token: ("req-4", requested, True))
     arm = FakeArm()
 
     with pytest.raises(UpdateError, match="refusing test update"):
@@ -255,7 +281,7 @@ def test_set_env_replaces_the_value(monkeypatch):
 
 def test_a_request_already_installed_is_not_an_error(monkeypatch):
     _running(monkeypatch, "v0.1.5-rc2")
-    monkeypatch.setattr(azure_update, "requested_update", lambda _url: ("req-5", "v0.1.5-rc2", False))
+    monkeypatch.setattr(azure_update, "requested_update", lambda _url, _token: ("req-5", "v0.1.5-rc2", False))
     arm = FakeArm()
 
     update(SCHEDULED, arm)

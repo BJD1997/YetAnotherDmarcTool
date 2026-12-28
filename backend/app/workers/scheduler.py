@@ -229,6 +229,15 @@ async def _run_until_stopped(stop_event: asyncio.Event, tasks: list[asyncio.Task
 
 
 async def main() -> None:
+    # First, so a stop during startup is a clean one too.
+    stop_event = asyncio.Event()
+
+    def _handle_sigterm() -> None:
+        logger.info("SIGTERM received — cancelling worker tasks for a clean shutdown")
+        stop_event.set()
+
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, _handle_sigterm)
+
     await assert_rls_enforced()
     async with async_session_factory() as db:
         await server_settings.load(db)
@@ -245,8 +254,6 @@ async def main() -> None:
         settings.worker_queue_poll_interval_seconds,
         LEADER_TICK_SECONDS,
     )
-    stop_event = asyncio.Event()
-
     tasks = [
         asyncio.create_task(_heartbeat_loop(leader)),
         asyncio.create_task(_leadership_loop(leader)),
@@ -254,14 +261,6 @@ async def main() -> None:
     ]
     for _ in range(settings.worker_concurrency):
         tasks.append(asyncio.create_task(_consumer_loop(worker_id, stop_event)))
-
-    loop = asyncio.get_running_loop()
-
-    def _handle_sigterm() -> None:
-        logger.info("SIGTERM received — cancelling worker tasks for a clean shutdown")
-        stop_event.set()
-
-    loop.add_signal_handler(signal.SIGTERM, _handle_sigterm)
 
     try:
         await _run_until_stopped(stop_event, tasks)

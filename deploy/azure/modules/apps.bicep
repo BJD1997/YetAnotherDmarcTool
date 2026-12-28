@@ -67,6 +67,9 @@ param deployCloudflareSecret bool = false
 @description('Show "Run test update" in the admin console.')
 param enableTestUpdate bool = false
 param updateCheckMinutes int = 15
+@secure()
+@description('Shared with the updater job: lets it read the version and the request.')
+param updaterToken string
 @description('Where the STARTTLS result comes from: tls_rpt, probe (needs outbound port 25) or off.')
 param starttlsCheckMode string = 'tls_rpt'
 
@@ -178,6 +181,10 @@ var apiSecrets = concat(
       keyVaultUrl: '${vaultUri}secrets/fernet-key'
       identity: identityId
     }
+    {
+      name: 'updater-token'
+      value: updaterToken
+    }
   ],
   deployEntraSsoSecret ? [
     {
@@ -247,6 +254,10 @@ var apiEnv = concat(
     {
       name: 'AZURE_UPDATER_JOB_ID'
       value: resourceId('Microsoft.App/jobs', '${namePrefix}-updater')
+    }
+    {
+      name: 'UPDATER_SHARED_SECRET'
+      secretRef: 'updater-token'
     }
     {
       name: 'UPDATE_REHEARSAL_ENABLED'

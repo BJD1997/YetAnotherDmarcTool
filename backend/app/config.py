@@ -214,7 +214,7 @@ class Settings(BaseSettings):
     mta_sts_policy_body: str | None = None
 
     # Baked in by backend/Dockerfile's ARG APP_VERSION at build time —
-    # "dev" for any locally-built image. Exposed via GET /api/health and
+    # "dev" for any locally-built image. Shown to signed-in people and
     # compared against update_check_state.latest_version (see
     # app/services/update_check.py) to compute "an update is available".
     app_version: str = "dev"
