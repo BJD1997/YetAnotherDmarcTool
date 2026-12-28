@@ -15,6 +15,7 @@ from app.schemas.server_settings import SettingsChange, UnlockRequest
 from app.services import server_settings, server_settings_checks
 from app.services.auth import passkeys, step_up
 from app.services.auth.sign_in_log import client_network_info
+from app.services.crypto.rotation import key_status
 
 router = APIRouter(prefix="/admin/server-settings", tags=["platform-admin"])
 
@@ -44,11 +45,14 @@ async def _out(request: Request, db: AsyncSession, admin: AdminPrincipal) -> dic
         await db.execute(select(ServerSettingChange).order_by(ServerSettingChange.changed_at.desc()).limit(50))
     ).scalars()
     until = await step_up.elevated_until(request, db, admin)
+    keys = await key_status(db)
     return {
         "locked": settings.server_settings_locked,
         "can_unlock": step_up.can_step_up(await step_up.admin_account(db, admin)),
         "unlocked_until": until.isoformat() if until else None,
         "wizard_done": server_settings.WIZARD_DONE_KEY in saved,
+        # Only while FERNET_KEY has an older key next to the new one.
+        "key_rotation": keys and {"remaining": keys.remaining, "unreadable": keys.unreadable},
         "redirect_uris": {
             "entra_sso": settings.entra_sso_redirect_uri,
             "google_sso": settings.google_sso_redirect_uri,

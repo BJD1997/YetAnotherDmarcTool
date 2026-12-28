@@ -29,6 +29,7 @@ from app.db.rls import enforce_signed_context, set_platform_admin_context
 from app.db.session import assert_rls_enforced, async_session_factory
 from app.repositories.mailbox_connections import list_orgs_with_granted_mailbox_connections
 from app.services import server_settings
+from app.services.crypto.rotation import SECRETS_REENCRYPT_INTERVAL_SECONDS, reencrypt_secrets
 from app.services.auth.rate_limit import prune_rate_limit_hits
 from app.services.dns_checks.domain_verification import run_domain_verification_sweep
 from app.services.dns_checks.scheduled_recheck import DNS_CHECK_SWEEP_TICK_SECONDS, run_dns_check_sweep
@@ -69,7 +70,11 @@ _SINGLETON_INTERVALS = {
     "background_jobs_prune": BACKGROUND_JOBS_PRUNE_INTERVAL_SECONDS,
     "trend_refresh": TREND_REFRESH_INTERVAL_SECONDS,
     "notifications_refresh": NOTIFICATIONS_REFRESH_INTERVAL_SECONDS,
+    "secrets_reencrypt": SECRETS_REENCRYPT_INTERVAL_SECONDS,
 }
+# secrets_reencrypt doesn't run right after a start: during a rollout, a
+# container that only has the old key may still be running.
+SECRETS_REENCRYPT_DELAY_SECONDS = 10 * 60
 
 
 # --- job handlers: reuse the existing functions unchanged ---
@@ -96,6 +101,7 @@ def _register_handlers() -> None:
     queue.register_handler("rate_limit_prune", _ignoring_payload(prune_rate_limit_hits))
     queue.register_handler("background_jobs_prune", _ignoring_payload(prune_finished_jobs))
     queue.register_handler("trend_refresh", _ignoring_payload(run_trend_refresh))
+    queue.register_handler("secrets_reencrypt", _ignoring_payload(reencrypt_secrets))
     queue.register_handler("notifications_refresh", _ignoring_payload(run_notifications_refresh))
 
 
@@ -115,7 +121,9 @@ async def _enqueue_mailbox_polls(db) -> None:
 async def _leadership_loop(leader: LeaderLock) -> None:
     # monotonic timestamp of the last enqueue per key; missing ⇒ due now, so the
     # first tick after (re)election fires everything (idempotent + deduped).
-    last: dict[str, float] = {}
+    last: dict[str, float] = {
+        "secrets_reencrypt": time.monotonic() - SECRETS_REENCRYPT_INTERVAL_SECONDS + SECRETS_REENCRYPT_DELAY_SECONDS
+    }
     last_reap = 0.0
     signed_only = False
     while True:

@@ -29,6 +29,8 @@ export interface ServerSettings {
   can_unlock: boolean;
   unlocked_until: string | null;
   wizard_done: boolean;
+  // While FERNET_KEY has an older key next to the new one.
+  key_rotation?: { remaining: number; unreadable: number } | null;
   redirect_uris: { entra_sso: string; google_sso: string };
   sections: ServerSettingsSection[];
   changes: { changed_at: string; actor_email: string; ip_address: string | null; env_name: string; action: "set" | "cleared" }[];

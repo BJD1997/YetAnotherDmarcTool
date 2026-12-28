@@ -82,6 +82,16 @@ describe("AdminServerSettings", () => {
     expect(await cf.findByText(/bad token/)).toBeInTheDocument();
   });
 
+  it("says when the old FERNET_KEY can go", async () => {
+    api.get.mockResolvedValue(settings({ key_rotation: { remaining: 1, unreadable: 0 } }));
+    const { unmount } = renderWithAppProviders(<AdminServerSettings />);
+    expect(await screen.findByText(/1 stored secret still uses an old FERNET_KEY/)).toBeInTheDocument();
+    unmount();
+    api.get.mockResolvedValue(settings({ key_rotation: { remaining: 0, unreadable: 0 } }));
+    renderWithAppProviders(<AdminServerSettings />);
+    expect(await screen.findByText(/You can remove the old key/)).toBeInTheDocument();
+  });
+
   it("is read-only when locked", async () => {
     api.get.mockResolvedValue(settings({ locked: true }));
     renderWithAppProviders(<AdminServerSettings />);

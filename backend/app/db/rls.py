@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.services.crypto.secrets import fernet_key_problem
+from app.services.crypto.secrets import fernet_key_problem, fernet_keys
 
 # CAVEAT: `set_config(..., is_local=true)` (like `SET LOCAL`) only lasts for
 # the current transaction. SQLAlchemy's AsyncSession auto-begins a new
@@ -31,8 +31,7 @@ def context_keys() -> list[bytes]:
     """One signing key per FERNET_KEY key, newest first. Empty without a usable one."""
     if fernet_key_problem():
         return []
-    keys = [key.strip() for key in (settings.fernet_key or "").split(",") if key.strip()]
-    return [hmac.new(key.encode(), b"yadt tenant context v1", hashlib.sha256).digest() for key in keys]
+    return [hmac.new(key.encode(), b"yadt tenant context v1", hashlib.sha256).digest() for key in fernet_keys()]
 
 
 @lru_cache(maxsize=1)

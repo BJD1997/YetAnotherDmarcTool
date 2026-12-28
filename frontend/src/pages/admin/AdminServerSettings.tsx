@@ -4,6 +4,17 @@ import ServerSettingsSection from "../../components/admin/ServerSettingsSection"
 import UnlockSettings from "../../components/admin/UnlockSettings";
 import { markChangesSeen, useServerSettings } from "../../hooks/useServerSettings";
 
+function KeyRotation({ remaining, unreadable }: { remaining: number; unreadable: number }) {
+  return (
+    <div className={`alert ${remaining || unreadable ? "alert--warning" : "alert--good"}`}>
+      {remaining > 0
+        ? `${remaining} stored secret${remaining === 1 ? " still uses" : "s still use"} an old FERNET_KEY. The server moves them to the new key by itself, within a day. Keep the old key until then.`
+        : "Every stored secret uses the new FERNET_KEY. You can remove the old key from the environment."}
+      {unreadable > 0 && ` ${unreadable} can't be read with any key you've set: add the key they were saved with, or save them again.`}
+    </div>
+  );
+}
+
 export default function AdminServerSettings() {
   const { data: settings, isError } = useServerSettings();
 
@@ -22,6 +33,7 @@ export default function AdminServerSettings() {
       {isError && <div className="alert alert--critical">Couldn't load the settings.</div>}
       {!settings ? !isError && <p className="muted">Loading…</p> : (
         <>
+          {settings.key_rotation && <KeyRotation {...settings.key_rotation} />}
           <UnlockSettings settings={settings} />
           {settings.sections.map((section) => <ServerSettingsSection key={section.id} settings={settings} section={section} />)}
           <div className="card">
