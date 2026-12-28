@@ -33,7 +33,8 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(253), nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Soft-archive rather than hard delete once a domain has report/check history.
+    # False = archived: no more checks, reports kept. Only an archived domain
+    # can be deleted together with its reports.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     # Ownership proof via DNS TXT challenge (see app/services/dns_checks/domain_verification.py)

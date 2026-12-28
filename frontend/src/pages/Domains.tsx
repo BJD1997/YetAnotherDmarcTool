@@ -212,10 +212,21 @@ function DomainRow({
     (err) => setActionError(err instanceof ApiError ? err.message : "failed to update domain"),
   );
 
+  // An archived, verified domain goes together with its reports, so that
+  // asks for its name. Any other has no history of its own to lose.
+  const deletesReports = !domain.is_active && domain.verification_status === "verified";
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmName, setConfirmName] = useState("");
+
   function handleRemove() {
     setMenuOpen(false);
+    if (deletesReports) {
+      setConfirmName("");
+      setConfirmingDelete(true);
+      return;
+    }
     if (window.confirm(`Remove ${domain.name}? This can't be undone.`)) {
-      deleteDomain.mutate();
+      deleteDomain.mutate({ withReports: false });
     }
   }
 
@@ -355,7 +366,7 @@ function DomainRow({
                         </button>
                         <button onClick={handleRemove} disabled={deleteDomain.isPending}>
                           <Trash2 size={14} />
-                          Remove
+                          {deletesReports ? "Delete" : "Remove"}
                         </button>
                       </>
                     )}
@@ -367,6 +378,37 @@ function DomainRow({
           </div>
         </td>
       </tr>
+      {confirmingDelete && deletesReports && (
+        <tr>
+          <td colSpan={colSpan} style={{ paddingTop: 0 }}>
+            <div className="alert alert--critical" style={{ marginTop: "0.4rem", marginBottom: "0.6rem" }}>
+              This permanently deletes <strong>{domain.name}</strong> with all its reports, sender decisions and DNS
+              check history. This can't be undone. If its DMARC record still sends reports here, the domain shows up
+              again under Detected domains. Type the domain name to confirm.
+            </div>
+            <div className="field-row" style={{ marginBottom: "0.4rem" }}>
+              <input
+                className="input"
+                aria-label="Domain name to confirm"
+                value={confirmName}
+                onChange={(e) => setConfirmName(e.target.value)}
+                placeholder={domain.name}
+                style={{ width: "260px" }}
+              />
+              <button
+                className="btn btn--danger btn--sm"
+                disabled={confirmName.trim() !== domain.name || deleteDomain.isPending}
+                onClick={() => deleteDomain.mutate({ withReports: true })}
+              >
+                {deleteDomain.isPending ? "Deleting…" : "Confirm delete"}
+              </button>
+              <button className="btn btn--ghost btn--sm" onClick={() => setConfirmingDelete(false)}>
+                Cancel
+              </button>
+            </div>
+          </td>
+        </tr>
+      )}
       {actionError && (
         <tr>
           <td colSpan={colSpan} style={{ paddingTop: 0 }}>

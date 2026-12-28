@@ -172,6 +172,25 @@ async def count_reports_for_domain(db: AsyncSession, domain_id: UUID) -> int:
     return result.scalar_one()
 
 
+async def delete_reports_for_domain(db: AsyncSession, domain_id: UUID) -> None:
+    """Deletes a domain's reports. One that also holds another added domain's
+    mail stays, without this domain's records."""
+    for_other_domain = exists().where(
+        DmarcAggregateRecord.report_id == DmarcAggregateReport.id, DmarcAggregateRecord.domain_id != domain_id
+    )
+    await db.execute(
+        delete(DmarcAggregateReport).where(DmarcAggregateReport.domain_id == domain_id, ~for_other_domain)
+    )
+    left = select(DmarcAggregateReport.id).where(DmarcAggregateReport.domain_id == domain_id)
+    await db.execute(
+        delete(DmarcAggregateRecord).where(
+            DmarcAggregateRecord.domain_id == domain_id, DmarcAggregateRecord.report_id.in_(left)
+        )
+    )
+    await db.execute(delete(DmarcForensicReport).where(DmarcForensicReport.domain_id == domain_id))
+    await db.execute(delete(TlsRptReport).where(TlsRptReport.domain_id == domain_id))
+
+
 async def last_report_received_at_for_domain(db: AsyncSession, domain_id: UUID) -> datetime | None:
     result = await db.execute(
         select(func.max(DmarcAggregateReport.received_at)).where(DmarcAggregateReport.domain_id == domain_id)
