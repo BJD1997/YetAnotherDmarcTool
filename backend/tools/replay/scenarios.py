@@ -47,9 +47,10 @@ class Build:
         self.aspf: str | None = None
         self.records: list[Record] = []
         self.truth: dict[str, str] = {}
+        self.reviews: dict[str, str] = {}
 
     def entry(self) -> dict:
-        return {"records": self.records, "truth": self.truth, "start_policy": self.policy}
+        return {"records": self.records, "truth": self.truth, "start_policy": self.policy, "reviews": self.reviews or None}
 
     def each(self, when: Callable[[int], bool] | None = None):
         for i, day in enumerate(self.days):
@@ -369,7 +370,7 @@ def forgotten_server_rented(b):
     return b
 
 
-@scenario("The same server named in the customer's domain.", reach="quarantine")
+@scenario("The same server named in the customer's domain.", reach="none", back=True, backs=1)
 def forgotten_server_named(b):
     b.m365()
     b.botnet(_bursts(8, 60, 100), n=8)
@@ -745,7 +746,7 @@ def spf_pass_not_aligned(b):
     return b
 
 
-@scenario("Two messages a week, all reported by one receiver.", reach="reject")
+@scenario("Two messages a week, all reported by one receiver.", reach="none")
 def one_receiver(b):
     d, rng = b.domain, b.rng
     b.truth["ip:40.107.0.0/16"] = "real"
@@ -803,6 +804,68 @@ def many_signatures(b):
 def m365_small_dkim_only(b):
     b.aspf = "s"
     b.m365(scale=0.1, spf_aligned=False)
+    return b
+
+
+# A sender that starts after the engine's own step
+
+
+@scenario("An own server named in the domain starts on day 70, after the steps: about 8 a day, never passing.",
+          reach="none", back=True, backs=1, max_real_hit=40, attention="own-server-after-step")
+def own_server_after_step(b):
+    b.m365()
+    b.own_server("5.44.201.60", "unlisted", "own", _from(70), 6, 10)
+    return b
+
+
+@scenario("The same with one receiver's reports only, as on a small domain.", reach="none", back=True, backs=1, max_real_hit=40)
+def own_server_after_step_one_receiver(b):
+    b.m365(one_reporter=True)
+    b.own_server("5.44.201.60", "unlisted", "own", _from(90), 6, 10)
+    return b
+
+
+@scenario("An approved service (Zendesk, not aligned) starts on day 70, after the steps.", reach="none", back=True, backs=1, max_real_hit=60)
+def approved_service_after_step(b):
+    b.m365()
+    b.esp("zendesk", "unaligned", _from(70), 5, 20)
+    b.reviews["svc:zendesk/other"] = "approved"
+    return b
+
+
+@scenario("Junk from one unnamed address with the customer's bounce domain starts on day 70, after the steps.", reach="reject", back=False)
+def junk_after_step(b):
+    b.m365()
+    b.patient_forger(when=_from(70), lo=6, hi=10)
+    return b
+
+
+@scenario("One stray message from an own server named in the domain on day 70, after the steps.", reach="reject", back=False)
+def own_server_stray_after_step(b):
+    b.m365()
+    b.own_server("5.44.201.60", "unlisted", "own", lambda i: i == 70, 1, 1)
+    return b
+
+
+@scenario("One receiver reports 21 passing messages of two senders in 12 weeks.", days=120, reach="none")
+def one_receiver_few_messages(b):
+    d, rng = b.domain, b.rng
+    b.truth["ip:40.107.0.0/16"] = "real"
+    b.truth["ip:149.72.0.0/16"] = "real"
+    for i, day in b.each(lambda i: i % 7 == 2 or i % 14 == 5):
+        if i % 7 == 2:
+            b.row(day, "40.107.3.52", 1, d, dkim=[DkimAuth(d, "selector1", "pass")], spf=[SpfAuth(d, "mfrom", "pass")],
+                  dk=True, sp=True, ptr="mail-am6eur05on2040.outbound.protection.outlook.com", reporter=RECEIVERS[0])
+        else:
+            b.row(day, "149.72.14.20", 1, "em123.sendgrid.net", dkim=[DkimAuth(d, "s1", "pass")],
+                  spf=[SpfAuth("em123.sendgrid.net", "mfrom", "pass")], dk=True, ptr="o1.ptr1234.sendgrid.net",
+                  reporter=RECEIVERS[0])
+    return b
+
+
+@scenario("One receiver reports everything of a busy domain.", reach="reject", back=False)
+def one_receiver_busy(b):
+    b.m365(one_reporter=True)
     return b
 
 

@@ -598,14 +598,14 @@ def test_spf_only_google_workspace_is_told_where_to_turn_on_dkim():
 # --- round 4
 
 
-def test_one_receiver_is_enough_when_its_reports_cover_four_weeks():
-    def quiet(days_ago):
-        return [judged("Microsoft 365", Verdict.yours, [rec(n, 2) for n in days_ago])]
+def test_one_receiver_needs_the_full_message_count():
+    def quiet(days_ago, count=2):
+        return [judged("Microsoft 365", Verdict.yours, [rec(n, count) for n in days_ago])]
 
-    assert run(quiet(range(1, 33, 4))).action == "step_up"  # 8 days over 29
-    d = run(quiet(range(1, 29, 4)))  # 7 days
-    assert d.action == "hold" and "or on 8 days over 4 weeks from one" in d.reasons[0]
-    assert run(quiet(range(1, 9))).action == "hold"  # 8 days in a row
+    d = run(quiet(range(1, 85, 7)))  # 24 messages on 12 days over 12 weeks
+    assert d.action == "hold"
+    assert "this one has 24 on 12 days from 1 receiver. With one receiver it takes the full 50 messages." in d.reasons[0]
+    assert run(quiet(range(1, 85, 7), count=5)).action == "step_up"  # 60 messages
     two = [judged("Microsoft 365", Verdict.yours, [rec(n, 2, reporter=("google.com", "Yahoo")[n % 2]) for n in range(1, 8)])]
     assert run(two).action == "step_up"
 
@@ -657,3 +657,20 @@ def test_held_since_follows_sp_for_subdomain_mail():
 
     rows = [replace(rec(n, policy_p="reject"), header_from="news.example.nl", subdomain=True, policy_sp="none") for n in (3, 2, 1)]
     assert held_since([judged("News", Verdict.yours, rows)], "none") == TODAY - timedelta(days=3)
+
+
+# --- round 5
+
+
+def test_cause_reviewed_as_not_yours_no_longer_holds_after_a_step_back():
+    assert run([healthy()], last_step_back=_back(), reviews={"mailchimp": "blocked"}).action == "step_up"
+    assert run([healthy()], last_step_back=_back(), reviews={"mailchimp": "approved"}).action == "hold"
+
+
+def test_a_server_named_in_the_domain_is_never_too_small_to_wait_for():
+    def server(ptr):
+        row = Record(TODAY - timedelta(days=1), "google.com", "192.0.2.77", 3, "example.nl", "example.nl", "none", False, False, ptr=ptr)
+        return judged("Server", Verdict.misconfigured, [row])
+
+    assert run([healthy(), server(None)], tolerate_share=0.05).action == "step_up"
+    assert run([healthy(), server("web01.example.nl")], tolerate_share=0.05).action == "hold"

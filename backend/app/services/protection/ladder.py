@@ -13,7 +13,7 @@ import math
 from collections.abc import Mapping
 from datetime import date, timedelta
 
-from app.services.protection.naming import OTHER_SUFFIX, base_key
+from app.services.protection.naming import OTHER_SUFFIX, _is_own, base_key
 from app.services.protection.simulate import simulate
 from app.services.protection.types import REAL, Decision, Judgement, Record, Stream, Verdict
 from app.services.protection.verdict import counts_as_passed_on, dkim_howto, named_own_bounce
@@ -40,9 +40,8 @@ RETURN_MARGIN_DAYS = 7
 LONG_HOLD_DAYS = 30  # from here on a hold says since when
 PARKED_MIN_DAYS = 30  # only forgeries for this long: nobody mails for the domain
 STEP_BACK_HOLD_DAYS = 90
-# One receiver is enough for a quiet domain when its reports cover this much.
-LONE_REPORTER_MIN_DAYS = 8
-LONE_REPORTER_MIN_SPAN_DAYS = 28
+# Reviews that say a sender is not the customer's, or not to be waited for.
+CLOSING_REVIEWS = frozenset({"blocked", "ignored", "archived"})
 
 Judged = list[tuple[Stream, Judgement]]
 
@@ -187,8 +186,11 @@ def _since(known: Mapping[str, Mapping] | None, key: str, today: date) -> str:
 
 
 def _small(stream: Stream, judgement: Judgement, real_volume: int, tolerate_share: float, reviews: Mapping[str, str]) -> bool:
-    """Never passing, not approved, and under `tolerate_share` of the real mail."""
+    """Never passing, not approved, not a server named in the domain, and
+    under `tolerate_share` of the real mail."""
     if tolerate_share <= 0 or reviews.get(stream.sender.key) == "approved":
+        return False
+    if any(r.ptr and _is_own(r.ptr.strip().lower().rstrip("."), stream.domain) for r in stream.records):
         return False
     if any(r.dmarc_pass for r in stream.records):
         return False
@@ -338,9 +340,13 @@ def _remembered_holds(judged: Judged, known: Mapping[str, Mapping] | None, today
     return _capped(holds, "remembered from earlier reports")
 
 
-def _back_hold(judged: Judged, back: Mapping | None, today: date, known: Mapping[str, Mapping] | None = None) -> list[str]:
+def _back_hold(
+    judged: Judged, back: Mapping | None, today: date, known: Mapping[str, Mapping] | None = None,
+    reviews: Mapping[str, str] | None = None,
+) -> list[str]:
     """After a step back: no new step until each sender that caused it has a
-    clean run, or STEP_BACK_HOLD_DAYS have passed. A sender that failed a
+    clean run, is reviewed as not the customer's, or STEP_BACK_HOLD_DAYS
+    have passed. A sender that failed a
     little (`low`: its share before) holds until it fails no more often than
     before, however long that takes, as long as it mails."""
     day = _day((back or {}).get("day"))
@@ -354,6 +360,8 @@ def _back_hold(judged: Judged, back: Mapping | None, today: date, known: Mapping
     holds = []
     for key, name in (back.get("causes") or {}).items():
         stream = streams.get(key)
+        if (reviews or {}).get(key) in CLOSING_REVIEWS or (reviews or {}).get(base_key(key)) == "blocked":
+            continue
         if key in low and stream is None:
             continue
         if key not in low and expired:
@@ -412,21 +420,21 @@ def _data_hold(
         if today is not None and is_parked(judged, today, known):
             return None
         return f"No mail of real senders in the reports of the last {window_days} days."
-    report_days = {r.day for r in records}
-    days = len(report_days)
+    days = len({r.day for r in records})
     reporters = len({r.reporter for r in records})
-    span = (max(report_days) - min(report_days)).days + 1
-    # Small domains are often reported by one receiver only.
-    lone = days >= LONE_REPORTER_MIN_DAYS and span >= LONE_REPORTER_MIN_SPAN_DAYS
-    if total >= STEADY_MIN_MESSAGES and days >= STEADY_MIN_REPORT_DAYS and (reporters >= STEADY_MIN_REPORTERS or lone):
+    # Fewer messages are enough only when two receivers report them: what
+    # one receiver sees says little about the rest of the mail.
+    if total >= STEADY_MIN_MESSAGES and days >= STEADY_MIN_REPORT_DAYS and reporters >= STEADY_MIN_REPORTERS:
         return None
-    return (
+    text = (
         f"Too little mail to decide: {total:,} of {_n(min_messages)} in the last {window_days} days. "
         f"A quiet domain needs {STEADY_MIN_MESSAGES} messages on {STEADY_MIN_REPORT_DAYS} days from "
-        f"{STEADY_MIN_REPORTERS} receivers, or on {LONE_REPORTER_MIN_DAYS} days over "
-        f"{LONE_REPORTER_MIN_SPAN_DAYS // 7} weeks from one; this one has {total:,} on {_n(days, 'day')} from "
+        f"{STEADY_MIN_REPORTERS} receivers; this one has {total:,} on {_n(days, 'day')} from "
         f"{_n(reporters, 'receiver')}."
     )
+    if reporters < STEADY_MIN_REPORTERS:
+        text += f" With one receiver it takes the full {_n(min_messages)}."
+    return text
 
 
 def _stability_hold(judged: Judged, current: str, today: date, policy_since: date | None) -> str | None:
@@ -544,7 +552,7 @@ def decide(
 
     judged = within_window(judged, today, window_days)
 
-    holds = _back_hold(judged, last_step_back, today, known)
+    holds = _back_hold(judged, last_step_back, today, known, reviews)
     real, fixed = _real_holds(judged, next_policy, today, known, reviews, tolerate_share)
     holds += real
     unexplained, quiet = _unexplained_holds(judged, today, unexplained_quiet_days, known, reviews, tolerate_share)

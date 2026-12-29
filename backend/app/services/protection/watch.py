@@ -252,7 +252,10 @@ def step_back_to(failing: list[Failing], current: str | None, origin: str | None
     return max(down, floor, key=ORDER.index)
 
 
-def reason(f: Failing) -> str:
+def reason(f: Failing, new: bool = False) -> str:
+    """`new`: the sender was first seen under the current policy."""
+    if new:
+        return f"{f.name} started mailing after the step and {f.blocked:,} of its {f.total:,} messages failed the check since {f.since.isoformat()}."
     was = f"{round(f.before * 100)}% failed before" if f.before >= 0.005 else "it passed before the change"
     return f"{f.name} had {f.blocked:,} of {f.total:,} messages fail the check since {f.since.isoformat()}; {was}."
 
