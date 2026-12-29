@@ -61,6 +61,17 @@ Types are in `types.py` and are fixed. The modules:
 - Routes under `/api/domains/{id}/protection`; listed in `msp_actions.py`.
 - Page per domain: senders with verdicts and reasons, the what-if per policy, the plan, the change history, and the switch.
 
+### How a record is changed
+
+First way: a hosted record. The customer publishes `_dmarc.customer.tld CNAME <id>._dmarc.<operator's zone>` once. YADT writes the TXT at the target in the operator's own zone (Cloudflare first, the token YADT already uses for report authorization records). No customer DNS credentials are stored, one integration covers every DNS host, and a step back is one TXT write with a 300 s TTL.
+
+- `live` needs the CNAME verified: it resolves to the target and is the only record at `_dmarc.<domain>`.
+- The target always holds exactly one TXT. Before the customer switches, it holds a copy of their current record.
+- Turning protection off leaves the last record in place.
+- `rua=` to another organizational domain still needs the report authorization record.
+
+Second way, later: the customer's own DNS through `dns_connections`, only for providers whose tokens can be limited to one zone or record (Cloudflare, Azure DNS, Route 53).
+
 ### 3. Replay and scoring: `backend/tools/replay/`
 
 Replays a dataset day by day: on each day the engine sees only reports up to that day, decides, and the decision is scored on the days after. Truth for scoring (which sender is real) comes from message trace and is held by a separate scoring agent together with the later weeks and held-back domains; building agents never read `~/yadt-protect-holdout/`.

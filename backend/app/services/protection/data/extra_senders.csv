@@ -1,0 +1,162 @@
+base_domain,name,kind
+flowmailer.net,Flowmailer,SaaS
+flowmailer.com,Flowmailer,SaaS
+spotler.email,Spotler,Marketing
+spotlergroup.com,Spotler,Marketing
+spotler.net,Spotler,Marketing
+mailplus.nl,Spotler,Marketing
+brightbase.net,Spotler,Marketing
+pur3.net,Spotler,Marketing
+webpower.nl,Spotler,Marketing
+webpower.eu,Spotler,Marketing
+dmdelivery.com,Spotler,Marketing
+picsrv.net,Copernica,Marketing
+smtpeter.com,Copernica,Marketing
+copernica.nl,Copernica,Marketing
+copernica.com,Copernica,Marketing
+laposta-infra.eu,Laposta,Marketing
+eprov.nl,Laposta,Marketing
+email-provider.nl,Laposta,Marketing
+laposta.nl,Laposta,Marketing
+emsrv.eu,Enormail,Marketing
+enormail.eu,Enormail,Marketing
+acems1.com,ActiveCampaign,Marketing
+acoptina.com,ActiveCampaign,Marketing
+emsd1.com,ActiveCampaign,Marketing
+flexmail.eu,Flexmail,Marketing
+flexmail.net,Flexmail,Marketing
+createsend.com,Campaign Monitor,Marketing
+cmail1.com,Campaign Monitor,Marketing
+cmail19.com,Campaign Monitor,Marketing
+cmail20.com,Campaign Monitor,Marketing
+mlsend.com,MailerLite,Marketing
+mailersend.net,MailerSend,SaaS
+mlsender.net,MailerSend,SaaS
+smtpcorp.com,SMTP2GO,SaaS
+mailgun.org,Mailgun,SaaS
+postmarkapp.com,Postmark,SaaS
+authsmtp.com,AuthSMTP,SaaS
+cm.com,CM.com,SaaS
+zohomail.eu,Zoho Mail,SaaS
+zeptomail.net,Zoho Mail,SaaS
+zivver.com,Zivver,Email Security
+zivver.org,Zivver,Email Security
+codetwo.com,CodeTwo,SaaS
+emailsignatures365.com,CodeTwo,SaaS
+exclaimer.net,Exclaimer,SaaS
+exclaimer.com,Exclaimer,SaaS
+xink.io,Xink,SaaS
+moneybird.com,Moneybird,SaaS
+exactonline.nl,Exact,SaaS
+exactsoftware.com,Exact,SaaS
+exact.com,Exact,SaaS
+afas.online,AFAS,SaaS
+afas.nl,AFAS,SaaS
+afasonline.nl,AFAS,SaaS
+twinfield.com,Twinfield,SaaS
+skillsource.nl,e-Boekhouden.nl,SaaS
+e-boekhouden.nl,e-Boekhouden.nl,SaaS
+snelstart.nl,SnelStart,SaaS
+yukiworks.nl,Yuki,SaaS
+yuki.nl,Yuki,SaaS
+nmbrsapp.com,Nmbrs,SaaS
+nmbrs.com,Nmbrs,SaaS
+nmbrs.nl,Nmbrs,SaaS
+loket.nl,Loket.nl,SaaS
+informeronline.eu,Informer,SaaS
+informer.nl,Informer,SaaS
+wefact.nl,WeFact,SaaS
+billit.be,Billit,SaaS
+gripp.com,Gripp,SaaS
+jortt.nl,Jortt,SaaS
+rompslomp.nl,Rompslomp,SaaS
+simplicate.com,Simplicate,SaaS
+payt.nl,Payt,SaaS
+paytsoftware.com,Payt,SaaS
+mollie.com,Mollie,Finance
+buckaroo.io,Buckaroo,Finance
+buckaroo.nl,Buckaroo,Finance
+pay.nl,Pay.nl,Finance
+ccv.eu,CCV,Finance
+bol.com,bol,Retail
+myparcel.nl,MyParcel,Logistics
+sendcloud.com,Sendcloud,Logistics
+sendcloud.sc,Sendcloud,Logistics
+postnl.nl,PostNL,Logistics
+dhlparcel.nl,DHL,Logistics
+teamleader.eu,Teamleader,SaaS
+trengo.com,Trengo,SaaS
+topdesk.net,TOPdesk,SaaS
+topdesk.com,TOPdesk,SaaS
+magister.net,Magister,SaaS
+somtoday.nl,Somtoday,SaaS
+parnassys.nl,ParnasSys,SaaS
+parnassys.net,ParnasSys,SaaS
+topicus.nl,Topicus,SaaS
+zermelo.nl,Zermelo,SaaS
+planday.com,Planday,SaaS
+salonized.com,Salonized,SaaS
+treatwell.nl,Treatwell,SaaS
+treatwell.com,Treatwell,SaaS
+mews.com,Mews,SaaS
+formitable.com,Formitable,SaaS
+zenchef.com,Zenchef,SaaS
+eventbrite.com,Eventbrite,SaaS
+wetransfer.com,WeTransfer,SaaS
+validsign.nl,ValidSign,SaaS
+validsign.eu,ValidSign,SaaS
+signrequest.com,SignRequest,SaaS
+robinhq.com,Robin,SaaS
+otys.nl,OTYS,SaaS
+recruitee.com,Recruitee,SaaS
+greenhouse.io,Greenhouse,SaaS
+trustpilotmail.com,Trustpilot,SaaS
+klantenvertellen.nl,Kiyoh,SaaS
+kiyoh.com,Kiyoh,SaaS
+stspg-customer.com,Atlassian Statuspage,SaaS
+zendesk.com,Zendesk,SaaS
+freshemail.io,Freshworks,SaaS
+helpscoutemail.com,Help Scout,SaaS
+intercom-mail.com,Intercom (customer messaging),SaaS
+hubspot.com,HubSpot,Marketing
+hubspotstarter.net,HubSpot,Marketing
+squarespace-mail.com,Squarespace,SaaS
+squarespace.com,Squarespace,SaaS
+sqsp.net,Squarespace,SaaS
+transip.email,TransIP,Web Host
+g1i.one,One.com,Web Host
+antagonist.nl,Antagonist,Web Host
+mijnantagonist.nl,Antagonist,Web Host
+vimexx.nl,Vimexx,Web Host
+zxcs.nl,Vimexx,Web Host
+mijndomein.nl,Mijndomein,Web Host
+mijndomeinhosting.nl,Mijndomein,Web Host
+argeweb.nl,Argeweb,Web Host
+byte.nl,Hypernode,Web Host
+savvii.com,Savvii,Web Host
+cloud86.io,Cloud86,Web Host
+cloud86.nl,Cloud86,Web Host
+mijn.host,mijn.host,Web Host
+exonet.nl,Exonet,Web Host
+combell-ops.net,Combell,Web Host
+powermail.be,Combell,Web Host
+mrelay.be,Combell,Web Host
+kundenserver.de,IONOS,Web Host
+1and1.com,IONOS,Web Host
+kpnmail.nl,KPN,ISP
+kpnxchange.com,KPN,ISP
+wxs.nl,KPN,ISP
+xs4all.nl,XS4ALL,ISP
+oxcs.net,Open-Xchange,Email Provider
+ziggo.com,Ziggo,ISP
+as9143.net,Ziggo,ISP
+unified.services,"Liberty Global (Ziggo, Virgin Media)",ISP
+sover.in,Soverin,Email Provider
+soverin.email,Soverin,Email Provider
+startmail.com,StartMail,Email Provider
+startmail.org,StartMail,Email Provider
+mail-europe.com,Proton,Email Provider
+proximus.be,Proximus,ISP
+skynet.be,Proximus,ISP
+belgacom.be,Proximus,ISP
+rep2.be,Proximus,ISP
