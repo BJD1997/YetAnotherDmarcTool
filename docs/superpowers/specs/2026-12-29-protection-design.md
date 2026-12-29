@@ -81,6 +81,10 @@ Types are in `types.py`. The modules:
 - Routes under `/api/domains/{id}/protection`; listed in `msp_actions.py`.
 - Page per domain: where the domain is, the next step and its record, the what-if per policy, the senders with verdicts, reasons and review buttons, new senders, the hosted record, the change history.
 
+**The current policy** is the one in DNS. When DNS shows no record, the reports decide if one of the last 7 days has a report; when the lookup fails, the newest report decides. The answer says which (`policy_source`).
+
+**The proposed record.** An existing record keeps every tag; only `p=` changes. A first record always has `rua=` to the domain's report destination; without one nothing is proposed ("Set a report address first"). A record with `pct=` is never copied to a hosted record: the page says to remove `pct=` first.
+
 **Modes.**
 - off: the analysis is shown; nothing is recorded.
 - shadow: each decision is recorded as a proposal, with a notification. Nothing is written.

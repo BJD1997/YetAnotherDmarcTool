@@ -109,6 +109,11 @@ def hosted_zone() -> str | None:
     return zone or settings.hosted_reports_domain
 
 
+def configured() -> bool:
+    """Whether this server can write hosted records at all."""
+    return bool(hosted_zone() and settings.cloudflare_api_token and settings.cloudflare_zone_id)
+
+
 def _clean_domain(domain_name: str) -> str:
     domain = (domain_name or "").strip().lower().rstrip(".")
     labels = domain.split(".")
@@ -188,6 +193,18 @@ def validate_record(record: str) -> str:
         if key in tags and tags[key].lower() not in _POLICIES:
             raise HostedRecordError(f"{key}= must be none, quarantine or reject")
     return record
+
+
+def has_pct(record: str | None) -> bool:
+    return any(part.partition("=")[0].strip().lower() == "pct" for part in (record or "").split(";"))
+
+
+def pct_instruction(domain_name: str) -> str:
+    domain = (domain_name or "").strip().lower().rstrip(".")
+    return (
+        f"The record at _dmarc.{domain} has pct=, which a hosted record cannot hold. "
+        f"Remove pct= from that record in the DNS of {domain} first."
+    )
 
 
 def _normalise(record: str) -> str:
@@ -449,7 +466,7 @@ async def write_target(domain_name: str, record: str) -> WriteResult:
         return WriteResult(
             status="unconfigured",
             detail=(
-                f"No Cloudflare token or zone is set. By hand, on {hosted_zone()}'s DNS: keep exactly one TXT record "
+                f"No Cloudflare token or zone is set. By hand, in the DNS of {hosted_zone()}: keep exactly one TXT record "
                 f'at {target}, TTL {TTL}, with the value "{record}".'
             ),
             target=target,
@@ -498,7 +515,7 @@ def _instruction(domain: str, name: str, target: str, delete: str | None) -> str
     else:
         first = ""
     return (
-        f"On {domain}'s DNS: {first}create a CNAME record at {name} pointing to {target}. "
+        f"In the DNS of {domain}: {first}create a CNAME record at {name} pointing to {target}. "
         f"Nothing else may exist at {name}. Do it in one change if the DNS panel allows it."
     )
 
@@ -512,7 +529,7 @@ def instruction_for(domain_name: str, status: str | None) -> str | None:
         return None
     name = f"_dmarc.{domain}"
     if status == "conflict":
-        return f"On {domain}'s DNS: delete the TXT record at {name} and keep only the CNAME to {target}."
+        return f"In the DNS of {domain}: delete the TXT record at {name} and keep only the CNAME to {target}."
     if status in ("ok", "inconsistent"):
         return None
     return _instruction(domain, name, target, {"not_delegated": "TXT", "wrong_target": "CNAME"}.get(status))
@@ -548,7 +565,7 @@ async def check_delegation(domain_name: str) -> Delegation:
                 detail=f"{name} has no DMARC record and no CNAME.",
                 instruction=_instruction(domain, name, target, None),
             )
-        detail = f"{name} is a TXT record of its own. Copy it to {target} before the switch."
+        detail = f"{name} is a TXT record of its own. It has to be copied to {target} before the CNAME replaces it."
         if len(published) > 1:
             detail = f"{name} has {len(published)} DMARC records; receivers ignore all of them. " + detail
         return result(
@@ -584,7 +601,7 @@ async def check_delegation(domain_name: str) -> Delegation:
             current_record=beside[0],
             record_count=len(beside),
             detail=f"{name} has a TXT record beside the CNAME. Receivers may use either.",
-            instruction=f"On {domain}'s DNS: delete the TXT record at {name} and keep only the CNAME to {target}.",
+            instruction=f"In the DNS of {domain}: delete the TXT record at {name} and keep only the CNAME to {target}.",
         )
     if not all(len(answer) == 1 and _same_name(answer[0], target) for answer in cnames):
         return result(
@@ -626,6 +643,8 @@ async def prepare(domain_name: str) -> PrepareResult:
         return result("nothing_to_copy", f"{delegation.name} publishes no DMARC record to copy.")
     if delegation.record_count > 1:
         return result("cannot_copy", f"{delegation.name} has {delegation.record_count} DMARC records; it must be one.", record=record)
+    if has_pct(record):
+        return result("cannot_copy", pct_instruction(delegation.domain), record=record)
     try:
         record = validate_record(record)
     except HostedRecordError as exc:

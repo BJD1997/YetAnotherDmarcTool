@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { PolicyChange, PolicyChangesPage, ProtectionAnalysis, ProtectionMode, ReviewRequest } from "../api/protection";
 import type { Domain } from "../api/types";
 import { queryKeys } from "./queryKeys";
+import { useCursorPage } from "./useCursorPage";
 
 export function useProtection(domainId: string, enabled = true) {
   return useQuery({
@@ -14,11 +15,13 @@ export function useProtection(domainId: string, enabled = true) {
 }
 
 export function usePolicyChanges(domainId: string, enabled = true) {
-  return useQuery({
-    queryKey: queryKeys.protection.changes(domainId),
-    queryFn: () => api.get<PolicyChangesPage>(`/domains/${domainId}/protection/changes`),
-    enabled,
-  });
+  return useCursorPage(
+    queryKeys.protection.changes(domainId),
+    (beforeId) =>
+      api.get<PolicyChangesPage>(`/domains/${domainId}/protection/changes${beforeId ? `?before_id=${beforeId}` : ""}`),
+    (last) => (last.has_more ? last.changes[last.changes.length - 1]?.id : undefined),
+    { enabled },
+  );
 }
 
 function isAnalysis(value: unknown): value is ProtectionAnalysis {

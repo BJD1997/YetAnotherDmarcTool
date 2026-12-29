@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, require_org_admin
+from app.models.enums import UserRole
 from app.models.protection import DnsConnection, PolicyChange
 from app.models.user import User
 from app.repositories import protection as repo
@@ -22,7 +23,7 @@ router = APIRouter(tags=["protection"])
 async def require_dns_admin(user: User = Depends(require_org_admin)) -> User:
     """Org admins, and of the MSP's staff only its admins."""
     if isinstance(user, msp.Visitor) and user.msp_role != msp.ADMIN:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "only an admin of the provider can change DNS")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, service.ADMIN_ONLY)
     return user
 
 
@@ -65,8 +66,13 @@ async def delete_dns_connection(
     await db.commit()
 
 
-def _may_change_dns(user: User) -> bool:
-    return not isinstance(user, msp.Visitor) or user.msp_role == msp.ADMIN
+def _refusal(user: User) -> str | None:
+    """Why this person may not change DNS; None when they may."""
+    if user.role != UserRole.org_admin:
+        return service.ORG_ADMIN_ONLY
+    if isinstance(user, msp.Visitor) and user.msp_role != msp.ADMIN:
+        return service.ADMIN_ONLY
+    return None
 
 
 async def _recomputed(db: AsyncSession, domain_id: uuid.UUID, user: User) -> dict:
@@ -86,7 +92,7 @@ async def _shown(db: AsyncSession, domain, user: User, result: dict | None = Non
         if stored is None:
             return {**await _recomputed(db, domain.id, user), **extra}
         result, computed_at = stored
-    out = await service.view(db, domain, result, computed_at, may_change_dns=_may_change_dns(user))
+    out = await service.view(db, domain, result, computed_at, refusal=_refusal(user))
     await db.commit()
     return {**out, **extra}
 
@@ -177,7 +183,7 @@ async def step_policy_back(
     await enforce(recheck_limiter, str(user.organization_id), "too many requests — please wait and try again")
     try:
         change = await service.step_back(
-            db, domain, str(user.id), ["Put back by hand."], retries=service.CONFIRM_RETRIES
+            db, domain, str(user.id), ["Stepped back by hand."], retries=service.CONFIRM_RETRIES
         )
     except service.Refused as exc:
         await db.commit()

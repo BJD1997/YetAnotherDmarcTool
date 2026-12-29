@@ -47,7 +47,7 @@ param deployEntraMailSecret bool = false
 
 // Optional hosted reporting mailbox (api issues the addresses, worker polls
 // the mailbox) and Cloudflare (api creates/removes the DNS authorization
-// records — the token goes to the api only).
+// records; api and worker write hosted DMARC records).
 param hostedReportsTenantId string = ''
 param hostedReportsMailboxAddress string = ''
 param hostedReportsSource string = 'microsoft'
@@ -63,6 +63,7 @@ param deployHostedImapSecret bool = false
 param deployGoogleMailSecret bool = false
 param cloudflareZoneId string = ''
 param deployCloudflareSecret bool = false
+param hostedDmarcDomain string = ''
 
 // In-app updates: the updater job picks up requests on a schedule (see
 // updater.bicep); the job's resource id is fixed by naming.
@@ -106,6 +107,30 @@ var starttlsEnv = [
     value: 'true'
   }
 ]
+
+var cloudflareSecrets = deployCloudflareSecret ? [
+  {
+    name: 'cloudflare-api-token'
+    keyVaultUrl: '${vaultUri}secrets/cloudflare-api-token'
+    identity: identityId
+  }
+] : []
+
+var cloudflareEnv = concat(deployCloudflareSecret ? [
+  {
+    name: 'CLOUDFLARE_API_TOKEN'
+    secretRef: 'cloudflare-api-token'
+  }
+  {
+    name: 'CLOUDFLARE_ZONE_ID'
+    value: cloudflareZoneId
+  }
+] : [], empty(hostedDmarcDomain) ? [] : [
+  {
+    name: 'HOSTED_DMARC_DOMAIN'
+    value: hostedDmarcDomain
+  }
+])
 
 var hostedReportsEnv = concat(empty(hostedReportsMailboxAddress) ? [] : [
   {
@@ -218,13 +243,7 @@ var apiSecrets = concat(
     }
   ] : [],
   mailSourceSecrets,
-  deployCloudflareSecret ? [
-    {
-      name: 'cloudflare-api-token'
-      keyVaultUrl: '${vaultUri}secrets/cloudflare-api-token'
-      identity: identityId
-    }
-  ] : []
+  cloudflareSecrets
 )
 
 var apiEnv = concat(
@@ -322,16 +341,7 @@ var apiEnv = concat(
   ] : [],
   hostedReportsEnv,
   starttlsEnv,
-  deployCloudflareSecret ? [
-    {
-      name: 'CLOUDFLARE_API_TOKEN'
-      secretRef: 'cloudflare-api-token'
-    }
-    {
-      name: 'CLOUDFLARE_ZONE_ID'
-      value: cloudflareZoneId
-    }
-  ] : []
+  cloudflareEnv
 )
 
 resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
@@ -409,6 +419,7 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
 var workerSecrets = concat(
   fernetSecrets,
   mailSourceSecrets,
+  cloudflareSecrets,
   [
     {
       name: 'app-database-url'
@@ -460,7 +471,8 @@ var workerEnv = concat(
     }
   ] : [],
   hostedReportsEnv,
-  starttlsEnv
+  starttlsEnv,
+  cloudflareEnv
 )
 
 resource workerApp 'Microsoft.App/containerApps@2024-03-01' = {

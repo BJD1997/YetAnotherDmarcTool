@@ -312,6 +312,8 @@ function OrgDetail({ org }: { org: AdminOrganization }) {
 
       <LimitsSection org={org} />
 
+      <DnsChangesSection org={org} />
+
       <OperatorAccessSection org={org} />
 
       <DeleteOrgSection org={org} />
@@ -688,6 +690,47 @@ function OrgUsersSection({ orgId }: { orgId: string }) {
           {message}
         </div>
       )}
+      {error && (
+        <div className="alert alert--critical" style={{ marginTop: "0.6rem", marginBottom: 0 }}>
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DnsChangesSection({ org }: { org: AdminOrganization }) {
+  const [error, setError] = useState<string | null>(null);
+  const updateOrg = useUpdateAdminOrganization(org.id);
+  const on = !!org.dns_changes_enabled;
+
+  function toggle() {
+    const message = on
+      ? `Switch DNS changes off for ${org.name}? Its domains in Live mode go back to Shadow. Records already published stay as they are.`
+      : `Let YADT change the DMARC records of ${org.name}'s domains?`;
+    if (!window.confirm(message)) return;
+    setError(null);
+    updateOrg.mutate(
+      { dns_changes_enabled: !on },
+      { onError: (err) => setError(err instanceof ApiError ? err.message : "Could not change this. Try again.") },
+    );
+  }
+
+  return (
+    <div style={{ marginTop: "1rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
+      <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
+        DNS changes
+        <span className={`badge badge--${on ? "good" : "neutral"}`} style={{ marginLeft: "0.4rem" }}>
+          {on ? "On" : "Off"}
+        </span>
+      </div>
+      <p className="section-hint">
+        Lets YADT publish and take back DMARC records for this organization's domains through the hosted record. Off by
+        default.
+      </p>
+      <button className="btn btn--secondary btn--sm" onClick={toggle} disabled={updateOrg.isPending}>
+        {on ? "Switch DNS changes off" : "Switch DNS changes on"}
+      </button>
       {error && (
         <div className="alert alert--critical" style={{ marginTop: "0.6rem", marginBottom: 0 }}>
           {error}

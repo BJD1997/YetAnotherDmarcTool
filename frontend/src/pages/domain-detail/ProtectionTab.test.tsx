@@ -93,7 +93,7 @@ const getMock = vi.mocked(api.get);
 
 function serve(data: ProtectionAnalysis, changes: PolicyChange[] = []) {
   getMock.mockImplementation(async (path: string) =>
-    path.endsWith("/changes") ? { changes, has_more: false } : data,
+    path.includes("/changes") ? { changes, has_more: false } : data,
   );
 }
 
@@ -110,11 +110,11 @@ describe("ProtectionTab", () => {
     serve(analysis());
     renderWithAppProviders(<ProtectionTab />);
 
-    expect(await screen.findByRole("heading", { name: "Ready for the next step: p=quarantine" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Ready to step up to p=quarantine" })).toBeInTheDocument();
     expect(screen.getByText("p=none held for 14 days")).toBeInTheDocument();
     expect(screen.getByLabelText("Proposed record")).toHaveTextContent(RECORD);
     expect(screen.getByText("Shadow mode: nothing is changed. Copy the record to publish it yourself.")).toBeInTheDocument();
-    expect(screen.getByText(/Only your provider's administrator can switch this on/)).toBeInTheDocument();
+    expect(screen.getByText(/Only the platform admin can switch them on/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Publish this record now" })).not.toBeInTheDocument();
 
     const google = screen.getByRole("button", { name: /Google Workspace/ });
@@ -194,7 +194,7 @@ describe("ProtectionTab", () => {
     await user.click(await screen.findByRole("button", { name: /mailer\.example\.net/ }));
     expect(screen.getByText("Seen on one day only")).toBeInTheDocument();
     expect(await screen.findByText("Step up to p=quarantine")).toBeInTheDocument();
-    for (const name of ["It is mine", "Not mine", "Publish this record now", "Recalculate", "Check again", "Put the previous record back"]) {
+    for (const name of ["It is mine", "Not mine", "Publish this record now", "Recalculate", "Check again", "Step back to the previous record"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
     expect(screen.queryByRole("combobox", { name: "Mode" })).not.toBeInTheDocument();
@@ -227,13 +227,13 @@ describe("ProtectionTab", () => {
 
   it("shows the server's words when live mode is refused", async () => {
     serve(analysis());
-    vi.mocked(api.patch).mockRejectedValue(new ApiError(409, "DNS changes are not switched on for this organization"));
+    vi.mocked(api.patch).mockRejectedValue(new ApiError(409, "DNS changes are not switched on for this organization."));
     const user = userEvent.setup();
     renderWithAppProviders(<ProtectionTab />);
 
     await user.selectOptions(await screen.findByRole("combobox", { name: /Mode/ }), "live");
     expect(api.patch).toHaveBeenCalledWith("/domains/d1", { protection_mode: "live" });
-    expect(await screen.findByRole("alert")).toHaveTextContent("DNS changes are not switched on for this organization");
+    expect(await screen.findByRole("alert")).toHaveTextContent("DNS changes are not switched on for this organization.");
     expect(screen.getByRole("combobox", { name: /Mode/ })).toHaveValue("shadow");
   });
 
@@ -247,9 +247,9 @@ describe("ProtectionTab", () => {
     renderWithAppProviders(<ProtectionTab />);
 
     const history = (await screen.findByRole("heading", { name: "History" })).closest("section")!;
-    await user.click(await within(history).findByRole("button", { name: "Put the previous record back" }));
+    await user.click(await within(history).findByRole("button", { name: "Step back to the previous record" }));
     expect(api.post).not.toHaveBeenCalled();
-    await user.click(within(history).getByRole("button", { name: "Yes, put it back" }));
+    await user.click(within(history).getByRole("button", { name: "Yes, step back" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/step-back"));
   });
 
@@ -261,7 +261,7 @@ describe("ProtectionTab", () => {
 
     const history = (await screen.findByRole("heading", { name: "History" })).closest("section")!;
     expect(await within(history).findByText("Published and checked")).toBeInTheDocument();
-    expect(within(history).queryByRole("button", { name: "Put the previous record back" })).not.toBeInTheDocument();
+    expect(within(history).queryByRole("button", { name: "Step back to the previous record" })).not.toBeInTheDocument();
   });
 
   it("lists senders that are new since the policy became strict", async () => {
@@ -278,6 +278,116 @@ describe("ProtectionTab", () => {
     const senders = (await screen.findByRole("heading", { name: "Senders" })).closest("section")!;
     const notice = within(senders).getByRole("status");
     expect(notice).toHaveTextContent("SendGrid (not set up for example.nl): 42 messages failed, first seen 2026-12-27.");
+  });
+
+  it("says so when the policy comes from the reports", async () => {
+    serve(analysis({ current_policy: "quarantine", policy_source: "reports", published_record: { raw: null, lookup_failed: false } }));
+    const first = renderWithAppProviders(<ProtectionTab />);
+    expect(
+      await screen.findByText(
+        "No DMARC record was found in DNS. The latest reports show p=quarantine, so that is used here. Mail that fails the checks is sent to spam.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("This domain has no DMARC record yet.")).not.toBeInTheDocument();
+    first.unmount();
+
+    serve(analysis({ current_policy: "reject", policy_source: "reports", published_record: { raw: null, lookup_failed: true } }));
+    renderWithAppProviders(<ProtectionTab />);
+    expect(await screen.findByText(/could not be looked up just now\. The latest reports show p=reject/)).toBeInTheDocument();
+  });
+
+  it("says once that a sender was reviewed", async () => {
+    const base = analysis();
+    serve({
+      ...base,
+      senders: base.senders.map((s) => (s.key === "google.com" ? { ...s, reasons: ["You approved this sender.", "1,188 of 1,200 passed DMARC."] } : s)),
+      reviews: { "google.com": "approved" },
+    });
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.click(await screen.findByRole("button", { name: /Google Workspace/ }));
+    expect(screen.getByText("You approved this sender.")).toBeInTheDocument();
+    expect(screen.queryByText("You said this is yours.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  it("gives every verdict the same kind of badge", async () => {
+    const base = analysis();
+    serve({ ...base, senders: [{ ...base.senders[0], verdict: "forwarded" }, base.senders[1]] });
+    renderWithAppProviders(<ProtectionTab />);
+
+    const forwarded = within(await screen.findByRole("button", { name: /Google Workspace/ })).getByText("Forwarded");
+    const unexplained = within(screen.getByRole("button", { name: /mailer\.example\.net/ })).getByText("Unexplained");
+    for (const badge of [forwarded, unexplained]) expect(badge).toHaveClass("badge", "protect-verdict");
+  });
+
+  it("names the settings when the server has no hosted record", async () => {
+    serve(analysis({ hosted_configured: false }));
+    renderWithAppProviders(<ProtectionTab />);
+
+    const card = (await screen.findByRole("heading", { name: "Hosted record" })).closest("section")!;
+    expect(card).toHaveTextContent("Not set up on this server");
+    for (const name of ["HOSTED_DMARC_DOMAIN", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID"]) expect(card).toHaveTextContent(name);
+    expect(within(card).queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+    expect(within(card).queryByText(/Create a CNAME/)).not.toBeInTheDocument();
+  });
+
+  it("shows why the CNAME can't be created yet", async () => {
+    const detail = "The record at _dmarc.example.com has pct=, which a hosted record cannot hold. Remove pct= from that record in the DNS of example.com first. Don't create the CNAME yet.";
+    serve(analysis({ delegation: { status: "not_delegated", target: "t.example", instruction: "Create a CNAME.", checked_at: null, detail } }));
+    renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(detail);
+  });
+
+  it("loads older changes on request", async () => {
+    getMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/changes")) return { changes: [change({ id: "c9", new_policy: "reject" })], has_more: true };
+      if (path.endsWith("/changes?before_id=c9")) return { changes: [change({ id: "c1" })], has_more: false };
+      return analysis();
+    });
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    const history = (await screen.findByRole("heading", { name: "History" })).closest("section")!;
+    expect(await within(history).findByText("Step up to p=reject")).toBeInTheDocument();
+    expect(within(history).queryByText("Step up to p=quarantine")).not.toBeInTheDocument();
+    await user.click(within(history).getByRole("button", { name: "Show older" }));
+    expect(await within(history).findByText("Step up to p=quarantine")).toBeInTheDocument();
+    expect(within(history).queryByRole("button", { name: "Show older" })).not.toBeInTheDocument();
+  });
+
+  // A visiting engineer is an org admin to the page; the server says what they may publish.
+  it("lets an engineer review senders but not publish or step back", async () => {
+    serve(
+      analysis({
+        mode: "live", dns_changes_enabled: true, current_policy: "quarantine", can_apply: false, can_step_back: false,
+        cannot_apply_reason: "Only an admin of your provider can change DNS.",
+      }),
+      [change({ id: "c2", mode: "live", status: "verified", applied_at: "2026-12-28T09:00:00Z" })],
+    );
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.click(await screen.findByRole("button", { name: /mailer\.example\.net/ }));
+    expect(screen.getByRole("button", { name: "It is mine" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recalculate" })).toBeInTheDocument();
+    expect(screen.getByText("Only an admin of your provider can change DNS.")).toBeInTheDocument();
+    expect(await screen.findByText("Published and checked")).toBeInTheDocument();
+    for (const name of ["Publish this record now", "Step back to the previous record"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+  });
+
+  it("offers the MSP's admin both publish and step back", async () => {
+    serve(analysis({ mode: "live", dns_changes_enabled: true, current_policy: "quarantine", can_apply: true, can_step_back: true }), [
+      change({ id: "c2", mode: "live", status: "verified", applied_at: "2026-12-28T09:00:00Z" }),
+    ]);
+    renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByRole("button", { name: "Publish this record now" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Step back to the previous record" })).toBeInTheDocument();
   });
 
   it("recalculates and checks the CNAME again", async () => {

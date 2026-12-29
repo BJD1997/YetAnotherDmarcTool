@@ -48,6 +48,7 @@ from app.services.rating.domain_rating import (
 from app.services.rating.score import tally_worst_status
 from app.services.msp import verification_off_until
 from app.services.outbound import gather_bounded, outside_transaction
+from app.services.protection import service as protection_service
 from app.services.report_destination import report_destination
 
 router = APIRouter(prefix="/domains", tags=["domains"])
@@ -335,9 +336,9 @@ async def update_domain(
         if body.protection_mode == ProtectionMode.live:
             org = await get_organization(db, user.organization_id)
             if not org.dns_changes_enabled:
-                raise HTTPException(status.HTTP_409_CONFLICT, "DNS changes are not switched on for this organization")
+                raise HTTPException(status.HTTP_409_CONFLICT, protection_service.SWITCH_OFF)
             if domain.hosted_dmarc_status != "ok":
-                raise HTTPException(status.HTTP_409_CONFLICT, "Point _dmarc at the hosted record first")
+                raise HTTPException(status.HTTP_409_CONFLICT, protection_service.NOT_DELEGATED)
         domain.protection_mode = body.protection_mode
     await db.flush()
     await db.refresh(domain)

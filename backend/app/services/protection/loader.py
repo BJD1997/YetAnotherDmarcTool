@@ -22,6 +22,8 @@ from app.services.protection.types import DkimAuth, Record, SpfAuth
 from app.services.source_identification.service_identifier import identify_many
 
 POLICY_SINCE_MAX_DAYS = 90
+# Reports this young still say what the domain publishes.
+RECENT_REPORT_DAYS = 7
 
 
 def _text(value) -> str:
@@ -180,3 +182,9 @@ async def current_policy(db: AsyncSession, domain: Domain) -> tuple[str | None, 
             break
         held_since = day
     return policy, held_since
+
+
+async def reported_recently(db: AsyncSession, domain: Domain) -> bool:
+    """Whether a report about the domain covers one of the last RECENT_REPORT_DAYS days."""
+    since = datetime.now(timezone.utc) - timedelta(days=RECENT_REPORT_DAYS)
+    return bool(await policy_p_by_day_since(db, domain.id, since))

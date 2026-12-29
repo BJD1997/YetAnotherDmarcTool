@@ -113,6 +113,10 @@ param googleMailServiceAccountJson string = ''
 @secure()
 param cloudflareApiToken string = ''
 param cloudflareZoneId string = ''
+// Hosted DMARC records (protection): a customer's _dmarc name is a CNAME to
+// <customer-domain>._dmarc.<this domain>, which must be in the zone above.
+// Empty: the hosted mailbox's domain.
+param hostedDmarcDomain string = ''
 
 // --- "Run test update" in the admin console (rehearses an in-app update on the running version) ---
 @description('Show "Run test update" under admin console → Updates. Off by default; turn on to check the updater after a redeploy or a permission change.')
@@ -240,7 +244,7 @@ var deployHostedReports = !empty(hostedReportsMailboxAddress) && (hostedReportsS
   ? (!empty(hostedReportsImapHost) && !empty(hostedReportsImapUsername) && !empty(hostedReportsImapPassword))
   : hostedReportsSource == 'google' ? deployGoogleMailSecret : !empty(hostedReportsTenantId))
 var deployHostedImapSecret = deployHostedReports && hostedReportsSource == 'imap'
-var deployCloudflareSecret = deployHostedReports && !empty(cloudflareApiToken) && !empty(cloudflareZoneId)
+var deployCloudflareSecret = (deployHostedReports || !empty(hostedDmarcDomain)) && !empty(cloudflareApiToken) && !empty(cloudflareZoneId)
 
 var contributorRoleId = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 
@@ -447,6 +451,7 @@ module apps 'modules/apps.bicep' = {
     deployGoogleMailSecret: deployGoogleMailSecret
     cloudflareZoneId: deployCloudflareSecret ? cloudflareZoneId : ''
     deployCloudflareSecret: deployCloudflareSecret
+    hostedDmarcDomain: hostedDmarcDomain
     enableTestUpdate: enableTestUpdate
     updateCheckMinutes: updateCheckMinutes
     updaterToken: updaterToken

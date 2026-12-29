@@ -40,8 +40,8 @@ const VERDICTS: Record<SenderVerdict, { label: string; role: Role; hint: string 
 
 const MODES: Record<ProtectionMode, { label: string; hint: string }> = {
   off: { label: "Off", hint: "Advice only. No step is recorded and nothing is changed." },
-  shadow: { label: "Shadow", hint: "Each step is worked out and recorded. Nothing is changed." },
-  live: { label: "Live", hint: "Each step is published in DNS, and the old record is put back if a known sender starts to fail." },
+  shadow: { label: "Shadow", hint: "Each step up is worked out and recorded. Nothing is changed." },
+  live: { label: "Live", hint: "Each step up is published in DNS. If a known sender starts to fail, YADT steps back to the old record." },
 };
 
 const PATH: { policy: string; label: string }[] = [
@@ -65,7 +65,7 @@ const CHANGE_STATUS: Record<PolicyChange["status"], { label: string; role: Role 
   applied: { label: "Published", role: "good" },
   verified: { label: "Published and checked", role: "good" },
   failed: { label: "Failed", role: "critical" },
-  rolled_back: { label: "Put back", role: "warning" },
+  rolled_back: { label: "Stepped back", role: "warning" },
 };
 
 function when(iso: string): string {
@@ -146,6 +146,21 @@ interface CardProps {
   canManage: boolean;
 }
 
+function policyText(data: ProtectionAnalysis): string {
+  const current = data.current_policy;
+  const failed = data.published_record.lookup_failed;
+  const effect = current
+    ? `Mail that fails the checks is ${current === "none" ? "only reported, not stopped" : current === "quarantine" ? "sent to spam" : "refused"}.`
+    : "";
+  if (current && data.policy_source === "reports") {
+    const why = failed ? "The record in DNS could not be looked up just now." : "No DMARC record was found in DNS.";
+    return `${why} The latest reports show p=${current}, so that is used here. ${effect}`;
+  }
+  if (failed) return "The record in DNS could not be looked up just now.";
+  if (!current) return "This domain has no DMARC record yet.";
+  return `${effect}${data.policy_since ? ` Since ${data.policy_since}.` : ""}`;
+}
+
 function StatusCard({ domainId, data, canManage }: CardProps) {
   const setMode = useSetProtectionMode(domainId);
   const current = data.current_policy;
@@ -167,13 +182,7 @@ function StatusCard({ domainId, data, canManage }: CardProps) {
           </li>
         ))}
       </ol>
-      <p className="section-hint protect-gap">
-        {data.published_record.lookup_failed
-          ? "The record in DNS could not be looked up just now."
-          : current
-            ? `Mail that fails the checks is ${current === "none" ? "only reported, not stopped" : current === "quarantine" ? "sent to spam" : "refused"}.${data.policy_since ? ` Since ${data.policy_since}.` : ""}`
-            : "This domain has no DMARC record yet."}
-      </p>
+      <p className="section-hint protect-gap">{policyText(data)}</p>
 
       <div className="field-row protect-mode">
         <label className="field-label" style={{ flex: "0 0 auto" }}>
@@ -209,7 +218,7 @@ function StatusCard({ domainId, data, canManage }: CardProps) {
         <span className={`dot dot--${data.dns_changes_enabled ? "good" : "neutral"}`} aria-hidden="true" />
         {data.dns_changes_enabled
           ? "DNS changes are switched on for this organization."
-          : "DNS changes are switched off for this organization. Only your provider's administrator can switch this on."}
+          : "DNS changes are switched off for this organization. Only the platform admin can switch them on."}
       </p>
     </section>
   );
@@ -259,7 +268,7 @@ function Confirm({
 
 function decisionTitle(data: ProtectionAnalysis): { title: string; role: Role } {
   const { action, policy } = data.decision;
-  if (action === "step_up") return { title: `Ready for the next step: p=${policy}`, role: "good" };
+  if (action === "step_up") return { title: `Ready to step up to p=${policy}`, role: "good" };
   if (action === "step_back") return { title: `Step back to p=${policy}`, role: "serious" };
   return { title: `Stay at p=${data.current_policy ?? "none"} for now`, role: "neutral" };
 }
@@ -297,7 +306,7 @@ function DecisionCard({ domainId, data, canManage }: CardProps) {
       )}
 
       {record && data.mode === "off" && (
-        <p className="secondary-text protect-gap">Mode is Off: this step is not recorded. Copy the record to publish it yourself.</p>
+        <p className="secondary-text protect-gap">Mode is Off: this step up is not recorded. Copy the record to publish it yourself.</p>
       )}
       {record && data.mode === "shadow" && !data.dns_changes_enabled && (
         <p className="secondary-text protect-gap">Shadow mode: nothing is changed. Copy the record to publish it yourself.</p>
@@ -315,8 +324,8 @@ function DecisionCard({ domainId, data, canManage }: CardProps) {
           onCancel={() => setConfirming(false)}
           onConfirm={() => apply.mutate(change.id, { onSettled: () => setConfirming(false) })}
         >
-          This changes the DMARC record of <strong>{data.domain}</strong> in DNS to p={data.decision.policy}. The old record is
-          put back if a known sender starts to fail.
+          This changes the DMARC record of <strong>{data.domain}</strong> in DNS to p={data.decision.policy}. YADT steps back
+          to the old record if a known sender starts to fail.
         </Confirm>
       )}
       {record && !data.can_apply && data.cannot_apply_reason && data.dns_changes_enabled && data.mode !== "off" && !apply.isError && (
@@ -465,7 +474,7 @@ function SenderRow({
           <strong>{sender.name}</strong>
           {sender.kind && <span className="muted"> · {sender.kind}</span>}
         </span>
-        <span className={`badge badge--${verdict.role}`}>{verdict.label}</span>
+        <span className={`badge badge--${verdict.role} protect-verdict`}>{verdict.label}</span>
         <span className="protect-row-numbers muted num">
           <span>{sender.volume.toLocaleString()} msgs</span>
           <span>{passPct === null ? "—" : `${passPct}% pass`}</span>
@@ -493,8 +502,6 @@ function SenderRow({
           </p>
           {canManage && (
             <div className="field-row">
-              {review === "approved" && <span className="secondary-text">You said this is yours.</span>}
-              {review === "blocked" && <span className="secondary-text">You said this is not yours.</span>}
               {!pooled && review !== "approved" && (
                 <button type="button" className="btn btn--secondary btn--sm" disabled={pending} onClick={() => onReview("approved")}>
                   It is mine
@@ -529,6 +536,26 @@ function HostedRecordCard({ domainId, data, canManage }: CardProps) {
   if (!delegation) return null;
   const status = delegation.status ? DELEGATION[delegation.status] : null;
 
+  if (data.hosted_configured === false) {
+    return (
+      <section className="card" aria-labelledby="protect-hosted">
+        <div className="card-header protect-wrap">
+          <h3 id="protect-hosted">Hosted record</h3>
+          <span className="badge badge--neutral">Not set up on this server</span>
+        </div>
+        <p className="section-hint">
+          With a hosted record, one CNAME at _dmarc.{data.domain} lets the record be changed without access to this domain's
+          DNS.
+        </p>
+        <p>
+          This server cannot do that yet. Whoever runs the server sets <code>HOSTED_DMARC_DOMAIN</code>,{" "}
+          <code>CLOUDFLARE_API_TOKEN</code> and <code>CLOUDFLARE_ZONE_ID</code> in its settings.
+        </p>
+      </section>
+    );
+  }
+  const blocked = !!delegation.detail && delegation.status !== "ok" && delegation.prepared !== true;
+
   return (
     <section className="card" aria-labelledby="protect-hosted">
       <div className="card-header protect-wrap">
@@ -538,6 +565,11 @@ function HostedRecordCard({ domainId, data, canManage }: CardProps) {
       <p className="section-hint">
         One CNAME at _dmarc.{data.domain}, created once, lets the record be changed without access to this domain's DNS.
       </p>
+      {delegation.detail && (
+        <p className={blocked ? "protect-fix" : "secondary-text"} role={blocked ? "alert" : undefined}>
+          {delegation.detail}
+        </p>
+      )}
       {delegation.instruction && <p className="protect-instruction">{delegation.instruction}</p>}
       {delegation.target && (
         <div className="protect-gap">
@@ -568,10 +600,10 @@ function changeTitle(change: PolicyChange): string {
 }
 
 function HistoryCard({ domainId, domainName, canStepBack }: { domainId: string; domainName: string; canStepBack: boolean }) {
-  const { data, isPending, isError, error } = usePolicyChanges(domainId);
+  const { data, isPending, isError, error, hasNextPage, isFetchingNextPage, fetchNextPage } = usePolicyChanges(domainId);
   const [confirming, setConfirming] = useState(false);
   const stepBack = useStepBack(domainId);
-  const changes = data?.changes ?? [];
+  const changes = data?.pages.flatMap((page) => page.changes) ?? [];
   // The newest change that reached DNS: a step up there can be undone.
   const inDns = changes.find((c) => c.status === "applied" || c.status === "verified");
   const undoable = inDns?.kind === "step_up" ? inDns.id : null;
@@ -628,12 +660,12 @@ function HistoryCard({ domainId, domainName, canStepBack }: { domainId: string; 
                 )}
                 {canStepBack && change.id === undoable && !confirming && (
                   <button type="button" className="btn btn--secondary btn--sm protect-gap" onClick={() => setConfirming(true)}>
-                    Put the previous record back
+                    Step back to the previous record
                   </button>
                 )}
                 {canStepBack && change.id === undoable && confirming && (
                   <Confirm
-                    confirmLabel={stepBack.isPending ? "Putting it back…" : "Yes, put it back"}
+                    confirmLabel={stepBack.isPending ? "Stepping back…" : "Yes, step back"}
                     pending={stepBack.isPending}
                     onCancel={() => setConfirming(false)}
                     onConfirm={() => stepBack.mutate(undefined, { onSettled: () => setConfirming(false) })}
@@ -653,7 +685,16 @@ function HistoryCard({ domainId, domainName, canStepBack }: { domainId: string; 
           {errorText(stepBack.error)}
         </div>
       )}
-      {data?.has_more && <p className="muted protect-gap">Older changes are not shown.</p>}
+      {hasNextPage && (
+        <button
+          type="button"
+          className="btn btn--secondary btn--sm protect-gap"
+          disabled={isFetchingNextPage}
+          onClick={() => void fetchNextPage()}
+        >
+          {isFetchingNextPage ? "Loading…" : "Show older"}
+        </button>
+      )}
     </section>
   );
 }

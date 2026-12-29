@@ -50,11 +50,16 @@ CONFIRM_RETRY_SECONDS = 2.0
 _SHADOW_LOCK_KEY = 0x50524F54  # "PROT"
 _P_TAG = re.compile(r"(?i)(^|;)(\s*p\s*=\s*)[^;]*")
 
-SWITCH_OFF = "DNS changes are not switched on for this organization"
-NOT_DELEGATED = "Point _dmarc at the hosted record first"
-SUPERSEDED = "superseded"
-CHANGED_OUTSIDE = "record changed outside YADT"
-ADMIN_ONLY = "Only an admin of the provider can change DNS"
+SWITCH_OFF = "DNS changes are not switched on for this organization."
+NOT_DELEGATED = "Create the CNAME for _dmarc first. See Hosted record on this page."
+SUPERSEDED = "A newer analysis replaced this proposal."
+CHANGED_OUTSIDE = "The record was changed outside YADT."
+ADMIN_ONLY = "Only an admin of your provider can change DNS."
+ORG_ADMIN_ONLY = "Only an admin can change DNS."
+NO_REPORT_ADDRESS = "Set a report address first. A record without one would end the reports."
+NOT_CONFIGURED = "Hosted records are not set up on this server."
+NO_CNAME_YET = "Don't create the CNAME yet."
+NOT_A_PROPOSAL = "This change is not a proposal anymore."
 
 
 class Refused(Exception):
@@ -85,10 +90,13 @@ def with_policy(raw: str, policy: str) -> str:
     return f"{version.strip()}; p={policy};{rest}".rstrip("; ") if rest.strip() else f"{version.strip()}; p={policy}"
 
 
-async def _new_record(db: AsyncSession, domain: Domain, policy: str) -> str:
+async def _new_record(db: AsyncSession, domain: Domain, policy: str) -> str | None:
+    """A first record for the domain. None without a report address: a
+    record without rua= would end the reports."""
     destination = report_destination(domain, await get_org_mailbox_connection(db, domain.organization_id))
-    rua = f"; rua=mailto:{destination.address}" if destination is not None else ""
-    return f"v=DMARC1; p={policy}{rua}"
+    if destination is None:
+        return None
+    return f"v=DMARC1; p={policy}; rua=mailto:{destination.address}"
 
 
 async def _switch_on(db: AsyncSession, organization_id: uuid.UUID) -> bool:
@@ -154,13 +162,13 @@ async def _recent_change_hold(db: AsyncSession, domain_id: uuid.UUID, today: dat
         why = f" {back.reasons[0]}" if back.reasons else ""
         return (
             f"Stepped back to p={back.new_policy} on {back.created_at.date().isoformat()}.{why} "
-            f"No new step before {until.isoformat()}."
+            f"No new step up before {until.isoformat()}."
         )
     up = await repo.latest_applied_live_step_up(db, domain_id)
     if up is not None and up.applied_at is not None and (today - up.applied_at.date()).days < STEP_GUARD_DAYS:
         return (
-            f"p={up.new_policy} was published on {up.applied_at.date().isoformat()}; "
-            f"it has to hold for {STEP_GUARD_DAYS} days."
+            f"p={up.new_policy} was published on {up.applied_at.date().isoformat()}. "
+            f"It has to hold for {STEP_GUARD_DAYS} days before the next step up."
         )
     return None
 
@@ -191,11 +199,16 @@ async def analyse_domain(
     today = today or datetime.now(timezone.utc).date()
 
     policy, since = await loader.current_policy(db, domain)
-    if not published.lookup_failed:
-        in_dns = clean_policy(parse_dmarc_tags(published.raw).get("p")) if published.raw else None
+    source = "reports" if policy else None
+    if published.raw:
+        source = "dns"
+        in_dns = clean_policy(parse_dmarc_tags(published.raw).get("p"))
         if in_dns != policy:
             # Changed after the last report: how long it has held isn't known.
             policy, since = in_dns, None
+    elif not published.lookup_failed and policy and not await loader.reported_recently(db, domain):
+        # No record in DNS and no recent report that shows one.
+        policy, since, source = None, None, None
 
     window = await rating_window_days(db, domain.organization_id)
     reviews = await loader.load_reviews(db, domain)
@@ -236,11 +249,17 @@ async def analyse_domain(
             proposed = with_policy(published.raw, decision["policy"])
         elif domain.parent_domain_id is None:
             proposed = await _new_record(db, domain, decision["policy"])
+            if proposed is None and decision["action"] == "step_up":
+                decision = result["decision"] = {"action": "hold", "policy": policy or "none", "reasons": [NO_REPORT_ADDRESS]}
+            elif proposed is None:
+                decision["reasons"] = [*decision["reasons"], NO_REPORT_ADDRESS]
         # A subdomain without a record follows its parent: nothing to publish.
 
     return {
         **result,
         "policy_since": since.isoformat() if since else None,
+        # dns, or reports when DNS shows no record or couldn't be asked.
+        "policy_source": source,
         "published_record": {"raw": published.raw, "lookup_failed": published.lookup_failed},
         "proposed_record": proposed,
         # Senders a step back protects once this step is made.
@@ -284,16 +303,20 @@ async def fresh_stored(db: AsyncSession, domain: Domain) -> tuple[dict, datetime
     return stored.result, stored.computed_at
 
 
-def _delegation_out(domain: Domain) -> dict:
+def _delegation_out(domain: Domain, published: str | None) -> dict:
     try:
         target = hosted_record.target_name(domain.name)
     except hosted_record.HostedRecordError:
         target = None
     checked = domain.hosted_dmarc_checked_at
+    detail = None
+    if domain.hosted_dmarc_status != "ok" and hosted_record.has_pct(published):
+        detail = f"{hosted_record.pct_instruction(domain.name)} {NO_CNAME_YET}"
     return {
         "status": domain.hosted_dmarc_status,
         "target": target,
         "instruction": hosted_record.instruction_for(domain.name, domain.hosted_dmarc_status),
+        "detail": detail,
         "checked_at": checked.isoformat() if checked else None,
     }
 
@@ -307,24 +330,30 @@ def _matches(latest: PolicyChange, result: dict) -> bool:
 
 
 async def view(
-    db: AsyncSession, domain: Domain, result: dict, computed_at: datetime, *, may_change_dns: bool = True
+    db: AsyncSession, domain: Domain, result: dict, computed_at: datetime, *, refusal: str | None = None
 ) -> dict:
     """The stored analysis with what is true right now around it. In shadow
     and live the proposal for the current decision is recorded here when it
-    isn't there yet. `may_change_dns`: whether the person asking may."""
+    isn't there yet. `refusal`: why the person asking may not change DNS."""
     if domain.protection_mode != ProtectionMode.off:
         await propose(db, domain, result)
     switch = await _switch_on(db, domain.organization_id)
+    configured = hosted_record.configured()
+    published = result["published_record"]["raw"]
     latest = await repo.latest_policy_change(db, domain.id)
     reason = None
     if latest is None or latest.status != "proposed" or not _matches(latest, result):
-        reason = "Nothing is proposed"
+        reason = "Nothing is proposed."
     elif not switch:
         reason = SWITCH_OFF
+    elif not configured:
+        reason = NOT_CONFIGURED
+    elif domain.hosted_dmarc_status != "ok" and hosted_record.has_pct(published):
+        reason = hosted_record.pct_instruction(domain.name)
     elif domain.hosted_dmarc_status != "ok":
         reason = NOT_DELEGATED
-    elif not may_change_dns:
-        reason = ADMIN_ONLY
+    elif refusal:
+        reason = refusal
     out = {key: value for key, value in result.items() if key not in ("known_senders", "memory")}
     return {
         **out,
@@ -332,12 +361,13 @@ async def view(
         "mode": domain.protection_mode.value,
         "dns_changes_enabled": switch,
         "has_dns_connection": await repo.dns_connection_for(db, domain.organization_id, domain.name) is not None,
-        "delegation": _delegation_out(domain),
+        "hosted_configured": configured,
+        "delegation": _delegation_out(domain, published),
         "latest_change": change_out(latest),
         "can_apply": reason is None,
         "cannot_apply_reason": reason,
         "can_step_back": (
-            switch and may_change_dns and await repo.latest_applied_live_step_up(db, domain.id) is not None
+            switch and not refusal and await repo.latest_applied_live_step_up(db, domain.id) is not None
         ),
         "reviews": await loader.load_reviews(db, domain),
     }
@@ -387,19 +417,19 @@ async def propose(db: AsyncSession, domain: Domain, analysis: dict) -> PolicyCha
     change = await record_proposal(db, domain, analysis)
     if change is None:
         return None
-    why = change.reasons[0] if change.reasons else "Look at it on the protection page."
+    why = change.reasons[0] if change.reasons else "See the Protection page."
     if change.kind == "step_back" and not await _own_steps(db, domain.id, change.old_record):
         await _notify(
             db, domain, PROTECTION_ATTENTION, step_back_subject(change.id),
             f"{domain.name}: a known sender fails at p={change.old_policy}",
             f"{why} The policy was not set through YADT, so nothing was changed. "
-            f"A step back to p={change.new_policy} is proposed on the protection page.",
+            f"A step back to p={change.new_policy} is proposed on the Protection page.",
         )
     elif domain.protection_mode == ProtectionMode.shadow:
-        back = "back " if change.kind == "step_back" else ""
+        back = "back" if change.kind == "step_back" else "up"
         await _notify(
             db, domain, PROTECTION_PROPOSAL, str(change.id),
-            f"{domain.name}: step {back}to p={change.new_policy} proposed", why,
+            f"{domain.name}: step {back} to p={change.new_policy} proposed", why,
         )
     return change
 
@@ -424,13 +454,17 @@ async def check_delegation(db: AsyncSession, domain: Domain) -> dict:
             copy = await _outside(db, domain.organization_id, hosted_record.prepare(domain.name))
             delegation = copy.delegation or delegation
             prepared = copy.status in ("copied", "unchanged")
-            detail = delegation.detail if prepared else (copy.detail or delegation.detail)
-            if not prepared:
-                detail = f"The current record could not be copied to the target: {detail} Don't create the CNAME yet."
+            if prepared:
+                detail = "The current record was copied to the hosted record. You can create the CNAME now."
+            elif copy.status == "cannot_copy":
+                detail = f"{copy.detail} {NO_CNAME_YET}"
+            else:
+                detail = (
+                    f"The current record could not be copied to the hosted record: "
+                    f"{copy.detail or delegation.detail} {NO_CNAME_YET}"
+                )
         else:
-            detail = (
-                f"{SWITCH_OFF}, so the current record was not copied to the target. Don't create the CNAME yet."
-            )
+            detail = f"{SWITCH_OFF} The current record was not copied to the hosted record. {NO_CNAME_YET}"
     _note_delegation(domain, delegation)
     await _save_domain(db, domain)
     return {
@@ -472,7 +506,7 @@ async def _finish(db: AsyncSession, domain: Domain, change: PolicyChange, outcom
         await _notify(
             db, domain, PROTECTION_ATTENTION, str(change.id),
             f"{domain.name}: the DMARC record could not be changed to p={change.new_policy}",
-            detail or "The write failed.",
+            detail or "The record could not be written.",
         )
     elif outcome == "applied":
         change.error = detail
@@ -526,7 +560,7 @@ async def apply_change(
     Commits before the write; the caller commits the outcome."""
     domain = await _domain(db, change.domain_id)
     if domain is None or change.status != "proposed":
-        raise Refused("This change is not a proposal anymore")
+        raise Refused(NOT_A_PROPOSAL)
     if not await _switch_on(db, domain.organization_id):
         raise Refused(SWITCH_OFF)
     if delegation is None:
@@ -550,7 +584,7 @@ async def apply_change(
         known = analysis["known_senders"]
 
     if not await repo.claim_policy_change(db, change.id, actor=actor, known_senders=known):
-        raise Refused("This change is not a proposal anymore")
+        raise Refused(NOT_A_PROPOSAL)
     await db.refresh(change)
     outcome, detail = await _outside(db, domain.organization_id, _write(domain.name, change.new_record, retries))
     await _finish(db, domain, change, outcome, detail)
@@ -573,7 +607,7 @@ async def step_back(
     the caller commits the outcome."""
     chain = await repo.live_steps_in_force(db, domain.id)
     if not chain:
-        raise Refused("There is no change to step back from")
+        raise Refused("There is no step up to take back.")
     step = chain[-1] if to_origin else chain[0]
     if not await _switch_on(db, domain.organization_id):
         raise Refused(SWITCH_OFF)
@@ -661,8 +695,9 @@ async def _lost_delegation(db: AsyncSession, domain: Domain, delegation: hosted_
     await _save_domain(db, domain)
     await _notify(
         db, domain, PROTECTION_ATTENTION, f"{domain.id}:delegation:{domain.hosted_dmarc_checked_at.date().isoformat()}",
-        f"{domain.name} no longer points at the hosted DMARC record",
-        f"{delegation.detail or 'The CNAME at _dmarc is gone.'} Protection went back to shadow; nothing is changed until this is fixed.",
+        f"{domain.name}: the CNAME for the hosted record is gone",
+        f"{delegation.detail or 'The CNAME at _dmarc is gone.'} The mode went back to Shadow. "
+        "Nothing is changed until the CNAME is back.",
     )
 
 

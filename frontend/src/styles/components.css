@@ -1404,6 +1404,13 @@ select.input {
 .protect-row-head > svg {
   flex-shrink: 0;
 }
+/* Every verdict looks the same, the neutral one too. */
+.protect-verdict.badge--neutral {
+  text-transform: uppercase;
+  font-weight: 700;
+  background: var(--border);
+  color: var(--ink-secondary);
+}
 .protect-row-name {
   flex: 1 1 10rem;
   min-width: 0;

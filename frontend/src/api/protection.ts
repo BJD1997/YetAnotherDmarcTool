@@ -78,6 +78,10 @@ export interface ProtectionDelegation {
   target: string | null;
   instruction: string | null;
   checked_at: string | null;
+  // Why the CNAME can't be created yet, or what a check just found.
+  detail?: string | null;
+  // After a check: whether the current record was copied to the hosted record.
+  prepared?: boolean;
 }
 
 export interface PolicyChange {
@@ -108,6 +112,8 @@ export interface ProtectionAnalysis {
   window_days: number;
   current_policy: DmarcPolicy | null;
   policy_since: string | null;
+  // "reports": DNS showed no record or couldn't be asked, the reports say.
+  policy_source?: "dns" | "reports" | null;
   counts: Partial<Record<SenderVerdict, { senders: number; messages: number }>>;
   senders: ProtectionSender[];
   policies: Partial<Record<"quarantine" | "reject", PolicyImpact>>;
@@ -120,6 +126,8 @@ export interface ProtectionAnalysis {
   // Not sent by older servers.
   computed_at?: string | null;
   delegation?: ProtectionDelegation | null;
+  // False: the server has no hosted record settings.
+  hosted_configured?: boolean;
   latest_change?: PolicyChange | null;
   can_apply?: boolean;
   cannot_apply_reason?: string | null;

@@ -55,6 +55,11 @@ class FakeDns:
 
     async def prepare(self, name):
         self.prepared.append(name)
+        if hosted_record.has_pct(self.shown.get(name)):
+            return PrepareResult(
+                status="cannot_copy", detail=hosted_record.pct_instruction(name), record=self.shown.get(name),
+                delegation=await self.check_delegation(name),
+            )
         return PrepareResult(status="copied", record=self.shown.get(name), delegation=await self.check_delegation(name))
 
     async def fetch_published(self, name):
@@ -76,4 +81,7 @@ def dns(monkeypatch):
     monkeypatch.setattr(service, "CONFIRM_RETRY_SECONDS", 0)
     monkeypatch.setattr(service_identifier, "resolve_ptr", _no_ptr)
     monkeypatch.setattr(settings, "hosted_dmarc_domain", ZONE)
+    # Never used: write_target is the fake's.
+    monkeypatch.setattr(settings, "cloudflare_api_token", "not-a-token")
+    monkeypatch.setattr(settings, "cloudflare_zone_id", "not-a-zone")
     return fake

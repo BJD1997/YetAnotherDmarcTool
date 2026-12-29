@@ -146,7 +146,7 @@ async def test_shadow_only_proposes_and_a_person_applies(rls_sessions, dns, deci
     assert await service.propose_for_all(app) == 0
     [change] = await _changes(owner)
     assert (change.mode, change.status) == ("shadow", "proposed") and dns.writes == []
-    assert await _notes(owner) == [("protection_proposal", f"{NAME}: step to p=quarantine proposed")]
+    assert await _notes(owner) == [("protection_proposal", f"{NAME}: step up to p=quarantine proposed")]
 
     await set_org_context(app, domain.organization_id)
     applied = await service.apply_change(app, await app.get(PolicyChange, change.id), "user-1")
@@ -180,7 +180,7 @@ async def test_an_unexplained_sender_stops_the_step(rls_sessions, dns):
     await set_org_context(app, domain.organization_id)
     change = await service.apply_change(app, await app.get(PolicyChange, old.id), "user-1")
     await app.commit()
-    assert (change.status, change.error) == ("failed", "superseded") and dns.writes == []
+    assert (change.status, change.error) == ("failed", "A newer analysis replaced this proposal.") and dns.writes == []
 
 
 async def test_only_the_newest_proposal_can_be_applied(rls_sessions, dns, decides):
@@ -192,7 +192,7 @@ async def test_only_the_newest_proposal_can_be_applied(rls_sessions, dns, decide
 
     change = await service.apply_change(app, await app.get(PolicyChange, old.id), "user-1")
     await app.commit()
-    assert (change.status, change.error, change.applied_at) == ("failed", "superseded", None)
+    assert (change.status, change.error, change.applied_at) == ("failed", "A newer analysis replaced this proposal.", None)
     assert dns.writes == []
 
 
@@ -205,7 +205,7 @@ async def test_a_record_changed_outside_is_left_alone(rls_sessions, dns, decides
 
     change = await service.apply_change(app, await app.get(PolicyChange, proposal.id), "user-1")
     await app.commit()
-    assert (change.status, change.error) == ("failed", "record changed outside YADT")
+    assert (change.status, change.error) == ("failed", "The record was changed outside YADT.")
     assert dns.writes == [] and change.verified_at is None
 
 
@@ -215,7 +215,7 @@ async def test_the_hosted_record_has_to_be_pointed_at(rls_sessions, dns, decides
     decides(STEP_UP)
     proposal = await _proposal(app, domain)
     dns.status[NAME] = "not_delegated"
-    with pytest.raises(service.Refused, match="Point _dmarc"):
+    with pytest.raises(service.Refused, match="Create the CNAME for _dmarc first"):
         await service.apply_change(app, await app.get(PolicyChange, proposal.id), "user-1")
     await app.commit()
     assert dns.writes == [] and [c.status for c in await _changes(owner)] == ["proposed"]
@@ -337,7 +337,7 @@ async def test_a_known_sender_that_starts_to_fail_puts_the_old_record_back(rls_s
     assert await service.propose_for_all(app) == 0
     assert len(dns.writes) == 2 and len(await _changes(owner)) == 2
     reasons = (await owner.execute(select(ProtectionAnalysis))).scalar_one().result["decision"]["reasons"]
-    assert reasons[0].startswith("Stepped back to p=none on") and "No new step before" in reasons[0]
+    assert reasons[0].startswith("Stepped back to p=none on") and "No new step up before" in reasons[0]
 
     # Two weeks on the guard is over; then the engine's own rules decide.
     await owner.execute(text("UPDATE policy_changes SET created_at = created_at - interval '15 days', applied_at = applied_at - interval '15 days'"))
@@ -397,7 +397,7 @@ async def test_a_person_steps_back(rls_sessions, dns):
     assert dns.shown[NAME] == NONE and [c.status for c in await _changes(owner)] == ["rolled_back", "verified"]
 
     await set_org_context(app, domain.organization_id)
-    with pytest.raises(service.Refused, match="no change to step back from"):
+    with pytest.raises(service.Refused, match="no step up to take back"):
         await service.step_back(app, await app.get(Domain, domain.id), "user-1", ["Again."])
     await app.rollback()
 
@@ -701,7 +701,7 @@ async def test_a_live_domain_that_lost_its_cname_goes_to_shadow(rls_sessions, dn
     assert dns.writes == [] and await _mode(owner, domain) == "shadow"
     fresh = (await owner.execute(select(Domain).where(Domain.id == domain.id).execution_options(populate_existing=True))).scalar_one()
     assert fresh.hosted_dmarc_status == "not_delegated" and fresh.hosted_dmarc_checked_at is not None
-    assert ("protection_attention", f"{NAME} no longer points at the hosted DMARC record") in await _notes(owner)
+    assert ("protection_attention", f"{NAME}: the CNAME for the hosted record is gone") in await _notes(owner)
 
     # Resolved once the CNAME is back.
     fresh.hosted_dmarc_status = "ok"

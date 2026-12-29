@@ -822,6 +822,17 @@ async def test_prepare_does_not_copy_a_record_it_would_have_to_change(cf, zone_d
     assert cf.calls == []
 
 
+async def test_prepare_says_what_to_do_about_pct(cf, zone_dns, recursive):
+    recursive.txt[NAME] = ["v=DMARC1; p=quarantine; PCT = 25; rua=mailto:x@klant.nl"]
+    result = await hr.prepare("klant.nl")
+    assert result.status == "cannot_copy" and cf.calls == []
+    assert result.detail == (
+        "The record at _dmarc.klant.nl has pct=, which a hosted record cannot hold. "
+        "Remove pct= from that record in the DNS of klant.nl first."
+    )
+    assert not hr.has_pct("v=DMARC1; p=none; rua=mailto:pct=1@klant.nl") and not hr.has_pct(None)
+
+
 async def test_prepare_passes_on_a_failed_write(cf, zone_dns, recursive):
     recursive.txt[NAME] = ["v=DMARC1; p=none"]
     cf.fail["POST"] = httpx.Response(429)

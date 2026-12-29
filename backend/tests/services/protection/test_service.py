@@ -172,5 +172,6 @@ async def test_a_domain_without_a_record(rls_sessions, decides, monkeypatch):
     # The subdomain follows its parent: nothing to publish there.
     assert await service.propose_for_all(app) == 1
     [change] = await _changes(owner)
-    assert change.domain_id == apex.id and change.old_record is None and change.old_policy is None
+    # No record in DNS, but yesterday's report shows p=none.
+    assert change.domain_id == apex.id and change.old_record is None and change.old_policy == "none"
     assert change.new_record == "v=DMARC1; p=quarantine; rua=mailto:abc+reports@hosted.example"
