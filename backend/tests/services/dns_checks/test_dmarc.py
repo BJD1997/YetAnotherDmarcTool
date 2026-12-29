@@ -13,6 +13,18 @@ from app.services.dns_checks.resolver import DnsLookupError
 from app.services.report_destination import ReportDestination
 
 
+@pytest.fixture(autouse=True)
+def cnames(monkeypatch):
+    """CNAMEs at _dmarc names; none unless a test adds one."""
+    found: dict[str, str] = {}
+
+    async def resolve_cname(name):
+        return found.get(name)
+
+    monkeypatch.setattr(dmarc, "resolve_cname", resolve_cname)
+    return found
+
+
 def _txt(records_by_name: dict[str, list[str]]):
     async def fake_resolve_txt_strict(name):
         if name not in records_by_name:
@@ -209,3 +221,31 @@ async def test_ruf_not_configured_means_no_mismatch_finding():
     with _txt({"_dmarc.example.com": ["v=DMARC1; p=reject; rua=mailto:reports@example.com;"]}):
         findings = await dmarc.check("example.com", destination=ReportDestination.single("reports@example.com"))
     assert not any("ruf=" in f.summary and "doesn't include" in f.summary for f in findings)
+
+
+async def test_the_record_itself_is_kept_on_the_policy_finding():
+    record = "v=DMARC1; p=quarantine; rua=mailto:reports@example.com"
+    with _txt({"_dmarc.example.com": [record]}):
+        findings = await dmarc.check("example.com")
+    assert [f.details["record"] for f in findings if "record" in f.details] == [record]
+    assert findings[0].details["recommendation"]
+
+
+async def test_a_cname_to_a_name_without_a_record_is_no_dmarc_record(cnames):
+    cnames["_dmarc.example.com"] = "example.com._dmarc.operator.example"
+    with _txt({"_dmarc.example.com": [], "_dmarc.com": []}):
+        findings = await dmarc.check("example.com")
+    assert [(f.status, f.summary) for f in findings] == [(
+        "fail",
+        "No DMARC record: _dmarc.example.com is a CNAME to example.com._dmarc.operator.example, "
+        "and that name has no DMARC record",
+    )]
+
+
+async def test_a_subdomain_behind_an_empty_cname_says_both(cnames):
+    cnames["_dmarc.sub.example.com"] = "sub.example.com._dmarc.operator.example"
+    with _txt({"_dmarc.sub.example.com": [], "_dmarc.example.com": ["v=DMARC1; p=reject"]}):
+        findings = await dmarc.check("sub.example.com")
+    assert _statuses(findings) == ["fail", "pass"]
+    assert findings[0].summary.startswith("No DMARC record: _dmarc.sub.example.com is a CNAME")
+    assert "inherits p=reject" in findings[1].summary

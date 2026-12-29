@@ -411,6 +411,114 @@ describe("ProtectionTab", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(detail);
   });
 
+  it("shows two steps and keeps the CNAME back until the record is copied", async () => {
+    const record = "v=DMARC1; p=reject; rua=mailto:dmarc@example.com";
+    const delegation = {
+      status: "not_delegated" as const, target: "example.com._dmarc.provider.example", checked_at: null,
+      instruction: "Create a CNAME record at _dmarc.example.com.", copy_record: record, copy_first: false, copied: false,
+    };
+    serve(analysis({ dns_changes_enabled: true, delegation }));
+    vi.mocked(api.post).mockResolvedValue(analysis({ dns_changes_enabled: true, delegation: { ...delegation, copied: true, prepared: true } }));
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    const card = (await screen.findByRole("heading", { name: "Hosted record" })).closest("section")!;
+    const [one, two] = within(card).getAllByRole("listitem");
+    expect(one).toHaveTextContent("Copy the current record");
+    expect(within(one).getByLabelText("Current record")).toHaveTextContent(record);
+    expect(two).toHaveTextContent("Create the CNAME");
+    expect(two).toHaveTextContent("Do step 1 first.");
+    expect(two).toHaveAttribute("aria-disabled", "true");
+
+    await user.click(within(one).getByRole("button", { name: "Copy the record" }));
+    expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/delegation/check");
+    expect(await within(card).findByText("The record is copied. Creating the CNAME now changes nothing for receivers.")).toBeInTheDocument();
+    const after = within(card).getAllByRole("listitem")[1];
+    expect(after).not.toHaveTextContent("Do step 1 first.");
+    expect(after).toHaveAttribute("aria-disabled", "false");
+    expect(within(card).queryByRole("button", { name: "Copy the record" })).not.toBeInTheDocument();
+  });
+
+  it("offers a first record when the domain has none", async () => {
+    const first = "v=DMARC1; p=none; rua=mailto:abc+reports@hosted.example";
+    serve(analysis({
+      dns_changes_enabled: true, current_policy: null, published_record: { raw: null, lookup_failed: false },
+      delegation: { status: "missing", target: "t.example", instruction: "Create a CNAME.", checked_at: null, copy_record: first, copy_first: true, copied: false },
+    }));
+    renderWithAppProviders(<ProtectionTab />);
+
+    const card = (await screen.findByRole("heading", { name: "Hosted record" })).closest("section")!;
+    expect(within(card).getByText("Start with a first record")).toBeInTheDocument();
+    expect(within(card).getByLabelText("First record")).toHaveTextContent(first);
+    expect(within(card).getByRole("button", { name: "Use this record" })).toBeInTheDocument();
+    expect(card).toHaveTextContent("Do step 1 first.");
+  });
+
+  it("shows an empty hosted record as an error and publishes the last record after a confirm", async () => {
+    const record = "v=DMARC1; p=reject; rua=mailto:dmarc@example.com";
+    const empty = analysis({
+      mode: "off", dns_changes_enabled: true, current_policy: null, proposed_record: null,
+      published_record: { raw: null, lookup_failed: false, hosted_empty: true },
+      delegation: {
+        status: "empty", target: "t.example", instruction: null, checked_at: null,
+        recovery: { record, source: "seen", seen_at: "2026-12-28T09:00:00Z", detail: null, can_publish: true },
+      },
+    });
+    serve(empty);
+    vi.mocked(api.post).mockResolvedValue({
+      ...analysis({ delegation: { status: "ok", target: "t.example", instruction: null, checked_at: null } }),
+      change: change({ kind: "restore", status: "verified" }),
+    });
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    const card = (await screen.findByRole("heading", { name: "Hosted record" })).closest("section")!;
+    expect(within(card).getByRole("alert")).toHaveTextContent("example.com has no DMARC record now.");
+    expect(card).toHaveTextContent("Empty: no DMARC record");
+    expect(card).toHaveTextContent("The last record YADT saw");
+    expect(within(card).getByLabelText("Record to put back")).toHaveTextContent(record);
+    // The current policy is not taken from the reports.
+    const where = screen.getByRole("heading", { name: "Where this domain is" }).closest("section")!;
+    expect(within(where).getByRole("alert")).toHaveTextContent("example.com has no DMARC record now.");
+
+    await user.click(within(card).getByRole("button", { name: "Publish this record" }));
+    expect(api.post).not.toHaveBeenCalled();
+    await user.click(within(card).getByRole("button", { name: "Yes, publish it" }));
+    expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/delegation/publish", { record });
+    expect(await within(card).findByText("The record is published.")).toBeInTheDocument();
+    expect(card).toHaveTextContent("Connected");
+  });
+
+  it("asks to check a record YADT never saw, and says so when there is none", async () => {
+    const built = "v=DMARC1; p=reject; rua=mailto:abc+reports@hosted.example";
+    const empty = (recovery: NonNullable<ProtectionAnalysis["delegation"]>["recovery"]) =>
+      analysis({ delegation: { status: "empty", target: "t.example", instruction: null, checked_at: null, recovery } });
+    serve(empty({ record: built, source: "reports", seen_at: null, detail: null, can_publish: true }));
+    const view = renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByText("YADT never saw this domain's record. Check this one before publishing.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish this record" })).toBeInTheDocument();
+    view.unmount();
+
+    const none = "YADT has no record to put back. Remove the CNAME at _dmarc.example.com, or add a TXT record at t.example by hand.";
+    serve(empty({ record: null, source: null, seen_at: null, detail: none, can_publish: false }));
+    renderWithAppProviders(<ProtectionTab />);
+    expect(await screen.findByText(none)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publish this record" })).not.toBeInTheDocument();
+  });
+
+  it("names a record that was put back in the history, and still offers the step back", async () => {
+    serve(analysis({ mode: "live", dns_changes_enabled: true, current_policy: "quarantine", can_step_back: true }), [
+      change({ id: "c3", kind: "restore", mode: "live", status: "verified", old_record: null, applied_at: "2026-12-29T09:00:00Z" }),
+      change({ id: "c2", mode: "live", status: "verified", applied_at: "2026-12-28T09:00:00Z" }),
+    ]);
+    renderWithAppProviders(<ProtectionTab />);
+
+    const history = (await screen.findByRole("heading", { name: "History" })).closest("section")!;
+    expect(await within(history).findByText("Record put back at the empty hosted record (p=quarantine)")).toBeInTheDocument();
+    expect(within(history).getByRole("button", { name: "Step back to the previous record" })).toBeInTheDocument();
+  });
+
   it("loads older changes on request", async () => {
     getMock.mockImplementation(async (path: string) => {
       if (path.endsWith("/changes")) return { changes: [change({ id: "c9", new_policy: "reject" })], has_more: true };

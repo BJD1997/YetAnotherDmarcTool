@@ -2,6 +2,7 @@
 only code that changes a domain's DMARC record: apply_change and step_back."""
 
 import asyncio
+import dataclasses
 import logging
 import re
 import uuid
@@ -18,9 +19,10 @@ from app.models.enums import DomainVerificationStatus, OrganizationStatus, Prote
 from app.models.organization import Organization
 from app.models.protection import PolicyChange
 from app.repositories import protection as repo
+from app.repositories.dmarc_reports import latest_published_tags_for_domain
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.notifications import insert_if_new, subject_keys
-from app.services.dns_checks.dmarc_record import fetch_current_dmarc_record, parse_dmarc_tags
+from app.services.dns_checks.dmarc_record import fetch_current_dmarc_record, parse_dmarc_tags, remember_record
 from app.services.dns_checks.resolver import DnsLookupError
 from app.services.ingestion.clean_values import policy as clean_policy
 from app.services.jobs.advisory_lock import try_advisory_lock
@@ -60,6 +62,10 @@ NO_REPORT_ADDRESS = "Set a report address first. A record without one would end 
 NOT_CONFIGURED = "Hosted records are not set up on this server."
 NO_CNAME_YET = "Don't create the CNAME yet."
 NOT_A_PROPOSAL = "This change is not a proposal anymore."
+EMPTY_HOSTED = "The hosted record is empty: this domain has no DMARC record now. See Hosted record on this page."
+RESTORED = "The hosted record was empty. YADT put back the last record it saw."
+NOT_EMPTY = "The hosted record is not empty anymore."
+RECORD_CHANGED = "The record to publish is not the one shown anymore. Load the page again."
 
 
 class Refused(Exception):
@@ -72,14 +78,18 @@ class Published:
 
     raw: str | None  # None: it has none
     lookup_failed: bool = False
+    # No record, and _dmarc is a CNAME to the domain's hosted record.
+    hosted_empty: bool = False
 
 
 async def fetch_published(domain_name: str) -> Published:
     try:
         record = await fetch_current_dmarc_record(domain_name)
+        if record is None:
+            return Published(None, hosted_empty=await hosted_record.points_at_target(domain_name))
     except (DnsLookupError, TimeoutError):
         return Published(None, lookup_failed=True)
-    return Published(record.raw if record is not None else None)
+    return Published(record.raw)
 
 
 def with_policy(raw: str, policy: str) -> str:
@@ -220,6 +230,9 @@ async def analyse_domain(
         if in_dns != policy:
             # Changed after the last report: how long it has held isn't known.
             policy, since = in_dns, None
+    elif published.hosted_empty:
+        # The reports still show the record that is gone.
+        policy, since, source = None, None, None
     elif not published.lookup_failed and policy and not await loader.reported_recently(db, domain):
         # No record in DNS and no recent report that shows one.
         policy, since, source = None, None, None
@@ -261,6 +274,9 @@ async def analyse_domain(
         if hold:
             result["decision"] = {**result["decision"], "action": "hold", "policy": (policy or "none"), "reasons": [hold]}
 
+    if published.hosted_empty:
+        result["decision"] = {**result["decision"], "action": "hold", "policy": "none", "reasons": [EMPTY_HOSTED]}
+
     decision = result["decision"]
     proposed = None
     own = []
@@ -290,7 +306,9 @@ async def analyse_domain(
         "policy_since": since.isoformat() if since else None,
         # dns, or reports when DNS shows no record or couldn't be asked.
         "policy_source": source,
-        "published_record": {"raw": published.raw, "lookup_failed": published.lookup_failed},
+        "published_record": {
+            "raw": published.raw, "lookup_failed": published.lookup_failed, "hosted_empty": published.hosted_empty,
+        },
         "proposed_record": proposed,
         # Senders a step back protects once this step is made.
         "known_senders": watch.known_senders(analysis.judged, reviews),
@@ -302,6 +320,13 @@ async def refresh_analysis(
 ) -> tuple[dict, datetime]:
     """Runs the engine and stores the outcome."""
     result = await analyse_domain(db, domain, published=published, today=today)
+    seen = result["published_record"]
+    # A page load can be the first to see the record, or that it is gone.
+    if seen["raw"] or (seen["hosted_empty"] and domain.hosted_dmarc_status != "empty"):
+        remember_record(domain, seen["raw"])
+        if seen["hosted_empty"]:
+            domain.hosted_dmarc_status, domain.hosted_dmarc_record = "empty", None
+        await _save_domain(db, domain)
     lasting = (await repo.listed_by_domain(db, [domain.id], "attention")).get(domain.id, set())
     computed_at = await repo.store_analysis(
         db, organization_id=domain.organization_id, domain_id=domain.id, result=result
@@ -376,22 +401,46 @@ async def fresh_stored(db: AsyncSession, domain: Domain) -> tuple[dict, datetime
     return stored.result, stored.computed_at
 
 
-def _delegation_out(domain: Domain, published: str | None) -> dict:
+async def _copy_record(db: AsyncSession, domain: Domain, published: dict) -> tuple[str | None, bool, str | None]:
+    """What the hosted record has to hold before the CNAME is created:
+    (record, whether it is a first record, why there is none)."""
+    if published["raw"]:
+        return published["raw"], False, None
+    if published["lookup_failed"]:
+        return None, False, "The record in DNS could not be looked up just now. Recalculate first."
+    if domain.parent_domain_id is not None:
+        return None, False, f"{domain.name} has no DMARC record of its own. Publish one at _dmarc.{domain.name} first."
+    record = await _new_record(db, domain, "none")
+    return record, record is not None, None if record else NO_REPORT_ADDRESS
+
+
+async def _delegation_out(db: AsyncSession, domain: Domain, published: dict, *, switch: bool, refusal: str | None) -> dict:
     try:
         target = hosted_record.target_name(domain.name)
     except hosted_record.HostedRecordError:
         target = None
+    status = domain.hosted_dmarc_status
     checked = domain.hosted_dmarc_checked_at
     detail = None
-    if domain.hosted_dmarc_status != "ok" and hosted_record.has_pct(published):
+    if status not in ("ok", "empty") and hosted_record.has_pct(published["raw"]):
         detail = f"{hosted_record.pct_instruction(domain.name)} {NO_CNAME_YET}"
-    return {
-        "status": domain.hosted_dmarc_status,
+    out = {
+        "status": status,
         "target": target,
-        "instruction": hosted_record.instruction_for(domain.name, domain.hosted_dmarc_status),
+        "instruction": hosted_record.instruction_for(domain.name, status),
         "detail": detail,
         "checked_at": checked.isoformat() if checked else None,
     }
+    if status == "empty":
+        out["recovery"] = await _recovery_out(db, domain, target, switch=switch, refusal=refusal)
+    elif status != "ok":
+        record, first, note = await _copy_record(db, domain, published)
+        out.update(
+            copy_record=record, copy_first=first, copy_note=note,
+            # The hosted record holds it, read back: the CNAME changes nothing.
+            copied=record is not None and hosted_record.same_record(domain.hosted_dmarc_record, record),
+        )
+    return out
 
 
 def _matches(latest: PolicyChange, result: dict) -> bool:
@@ -421,6 +470,8 @@ async def view(
         reason = SWITCH_OFF
     elif not configured:
         reason = NOT_CONFIGURED
+    elif domain.hosted_dmarc_status == "empty":
+        reason = EMPTY_HOSTED
     elif domain.hosted_dmarc_status != "ok" and hosted_record.has_pct(published):
         reason = hosted_record.pct_instruction(domain.name)
     elif domain.hosted_dmarc_status != "ok":
@@ -435,7 +486,9 @@ async def view(
         "dns_changes_enabled": switch,
         "has_dns_connection": await repo.dns_connection_for(db, domain.organization_id, domain.name) is not None,
         "hosted_configured": configured,
-        "delegation": _delegation_out(domain, published),
+        "delegation": await _delegation_out(
+            db, domain, result["published_record"], switch=switch, refusal=refusal
+        ),
         "latest_change": change_out(latest),
         "can_apply": reason is None,
         "cannot_apply_reason": reason,
@@ -513,12 +566,23 @@ async def propose(db: AsyncSession, domain: Domain, analysis: dict) -> PolicyCha
 def _note_delegation(domain: Domain, delegation: hosted_record.Delegation) -> None:
     domain.hosted_dmarc_status = delegation.status
     domain.hosted_dmarc_checked_at = datetime.now(timezone.utc)
+    if delegation.status == "ok":
+        domain.hosted_dmarc_record = delegation.target_record
+    elif delegation.status == "empty":
+        domain.hosted_dmarc_record = None
+    remember_record(domain, delegation.current_record)
 
 
-async def check_delegation(db: AsyncSession, domain: Domain) -> dict:
+def _not_ok(status: str) -> str:
+    return EMPTY_HOSTED if status == "empty" else NOT_DELEGATED
+
+
+async def check_delegation(db: AsyncSession, domain: Domain, actor: str = "engine", *, retries: int = 0) -> dict:
     """Checks the CNAME and stores the outcome. While the customer hasn't
     switched yet, the record they publish now is copied to the target, if
-    DNS changes are on for the organization. Doesn't commit the outcome."""
+    DNS changes are on for the organization; a domain without a record gets
+    a first one there. An empty target under the CNAME gets the last record
+    seen back (see _recover). Doesn't commit the outcome."""
     switch = await _switch_on(db, domain.organization_id)
     delegation = await _outside(db, domain.organization_id, hosted_record.check_delegation(domain.name))
     detail, prepared = delegation.detail, False
@@ -528,6 +592,7 @@ async def check_delegation(db: AsyncSession, domain: Domain) -> dict:
             delegation = copy.delegation or delegation
             prepared = copy.status in ("copied", "unchanged")
             if prepared:
+                domain.hosted_dmarc_record = copy.record
                 detail = "The current record was copied to the hosted record. You can create the CNAME now."
             elif copy.status == "cannot_copy":
                 detail = f"{copy.detail} {NO_CNAME_YET}"
@@ -538,8 +603,15 @@ async def check_delegation(db: AsyncSession, domain: Domain) -> dict:
                 )
         else:
             detail = f"{SWITCH_OFF} The current record was not copied to the hosted record. {NO_CNAME_YET}"
-    _note_delegation(domain, delegation)
-    await _save_domain(db, domain)
+    elif delegation.status == "missing":
+        detail, prepared = await _first_record(db, domain, switch, retries)
+    elif delegation.status == "empty":
+        delegation, change = await _recover(db, domain, delegation, actor, switch=switch, retries=retries)
+        detail = None
+        if change is not None:
+            detail = RESTORED if change.status == "verified" else f"The record could not be put back: {change.error}"
+        await repo.expire_analysis(db, domain.id)
+    await _note(db, domain, delegation)
     return {
         "status": delegation.status,
         "target": delegation.target,
@@ -548,6 +620,191 @@ async def check_delegation(db: AsyncSession, domain: Domain) -> dict:
         "checked_at": domain.hosted_dmarc_checked_at.isoformat(),
         "prepared": prepared,
     }
+
+
+async def _note(db: AsyncSession, domain: Domain, delegation: hosted_record.Delegation) -> None:
+    _note_delegation(domain, delegation)
+    await _save_domain(db, domain)
+    if delegation.status == "empty" and domain.protection_mode != ProtectionMode.off:
+        await _tell_empty(db, domain)
+
+
+async def _first_record(db: AsyncSession, domain: Domain, switch: bool, retries: int) -> tuple[str, bool]:
+    """A domain without a DMARC record: its first record goes to the target
+    before the CNAME is created. (what to tell, whether it is there)."""
+    if not switch:
+        return f"{SWITCH_OFF} {NO_CNAME_YET}", False
+    record, _, note = await _copy_record(db, domain, {"raw": None, "lookup_failed": False})
+    if record is None:
+        return f"{note} {NO_CNAME_YET}", False
+    outcome, why = await _outside(db, domain.organization_id, _write(domain.name, record, retries))
+    if outcome != "verified":
+        return f"The first record could not be written to the hosted record: {why} {NO_CNAME_YET}", False
+    domain.hosted_dmarc_record = record
+    return "A first record was put in the hosted record. You can create the CNAME now.", True
+
+
+# --- an empty hosted record ---
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """The record an empty hosted record should get."""
+
+    record: str | None
+    # seen: the last record YADT saw. reports: made from the newest report,
+    # never seen by YADT, so a person publishes it.
+    source: str | None = None
+    seen_at: datetime | None = None
+    writable: bool = False
+    detail: str | None = None
+
+
+async def _record_from_reports(db: AsyncSession, domain: Domain) -> str | None:
+    tags = await latest_published_tags_for_domain(db, domain.id)
+    policy = clean_policy(tags["p"]) if tags else None
+    destination = report_destination(domain, await get_org_mailbox_connection(db, domain.organization_id))
+    if policy is None or destination is None:
+        return None
+    parts = ["v=DMARC1", f"p={policy}"]
+    sp = clean_policy(tags["sp"])
+    if sp and sp != policy:
+        parts.append(f"sp={sp}")
+    parts += [f"{tag}=s" for tag in ("adkim", "aspf") if (tags[tag] or "").strip().lower() == "s"]
+    return "; ".join([*parts, f"rua=mailto:{destination.address}"])
+
+
+async def recovery_for(db: AsyncSession, domain: Domain) -> Recovery:
+    seen = domain.last_dmarc_record
+    if seen:
+        try:
+            return Recovery(hosted_record.validate_record(seen), "seen", domain.last_dmarc_record_at, True)
+        except hosted_record.HostedRecordError as exc:
+            return Recovery(
+                seen, "seen", domain.last_dmarc_record_at, False,
+                f"The last record YADT saw can't be a hosted record: {exc}. "
+                f"Remove the CNAME at _dmarc.{domain.name} and publish this record there as a TXT record.",
+            )
+    built = await _record_from_reports(db, domain)
+    if built:
+        return Recovery(built, "reports", None, True)
+    return Recovery(None)
+
+
+async def _recovery_out(db: AsyncSession, domain: Domain, target: str | None, *, switch: bool, refusal: str | None) -> dict:
+    recovery = await recovery_for(db, domain)
+    detail = recovery.detail
+    by_hand = f"Remove the CNAME at _dmarc.{domain.name}, or add a TXT record at {target} by hand."
+    if recovery.record is None:
+        detail = f"YADT has no record to put back. {by_hand}"
+    elif recovery.writable and not switch:
+        detail = f"{SWITCH_OFF} {by_hand}"
+    elif recovery.writable and not hosted_record.configured():
+        detail = f"{NOT_CONFIGURED} {by_hand}"
+    elif recovery.writable and refusal:
+        detail = refusal
+    return {
+        "record": recovery.record,
+        "source": recovery.source,
+        "seen_at": recovery.seen_at.isoformat() if recovery.seen_at else None,
+        "detail": detail,
+        "can_publish": recovery.writable and switch and hosted_record.configured() and not refusal,
+    }
+
+
+async def _tell_empty(db: AsyncSession, domain: Domain) -> None:
+    """One notification while it lasts; resolved once the target holds a
+    record again (notifications/refresh.py)."""
+    prefix = empty_prefix(domain.id)
+    if await subject_keys(db, domain.organization_id, PROTECTION_ATTENTION, prefix, open_only=True):
+        return
+    await _notify(
+        db, domain, PROTECTION_ATTENTION, f"{prefix}{datetime.now(timezone.utc).isoformat(timespec='seconds')}",
+        f"{domain.name} has no DMARC record: the hosted record is empty",
+        f"The CNAME at _dmarc.{domain.name} points at the hosted record, and that holds no record. "
+        "See Hosted record on the Protection page.",
+    )
+
+
+def empty_prefix(domain_id: uuid.UUID) -> str:
+    return f"{domain_id}:empty:"
+
+
+async def publish_recovery(
+    db: AsyncSession, domain: Domain, actor: str, recovery: Recovery, *, retries: int = 0
+) -> PolicyChange:
+    """Writes the record to the empty target and records it as a `restore`.
+    It ends verified or failed. Commits before the write."""
+    record = recovery.record
+    why = "The last record YADT saw was put back." if recovery.source == "seen" else "This record was made from the newest report."
+    values = {
+        "status": "applied", "applied_at": datetime.now(timezone.utc), "actor": actor, "error": None,
+        "reasons": [f"The hosted record was empty. {why}"],
+    }
+    change = await repo.latest_restore(db, domain.id)
+    if change is not None and change.status == "failed" and hosted_record.same_record(change.new_record, record):
+        # The same try again: one row.
+        for key, value in values.items():
+            setattr(change, key, value)
+        await db.flush()
+    else:
+        change = await repo.add_policy_change(
+            db, organization_id=domain.organization_id, domain_id=domain.id, kind="restore", mode="live",
+            old_record=None, new_record=record, old_policy=None,
+            new_policy=clean_policy(parse_dmarc_tags(record).get("p")) or "none", **values,
+        )
+    outcome, detail = await _outside(db, domain.organization_id, _write(domain.name, record, retries))
+    if outcome == "verified":
+        change.status, change.verified_at = "verified", datetime.now(timezone.utc)
+    else:
+        change.status, change.applied_at = "failed", None
+        change.error = detail or "The record could not be written."
+    await db.flush()
+    return change
+
+
+def _recovered(delegation: hosted_record.Delegation, change: PolicyChange) -> hosted_record.Delegation:
+    if change.status != "verified":
+        return delegation
+    return dataclasses.replace(
+        delegation, status="ok", current_record=change.new_record, record_count=1, target_record=change.new_record,
+        detail=None,
+    )
+
+
+async def _recover(
+    db: AsyncSession, domain: Domain, delegation: hosted_record.Delegation, actor: str, *, switch: bool, retries: int = 0
+) -> tuple[hosted_record.Delegation, PolicyChange | None]:
+    """An empty target under the CNAME: the last record YADT saw goes back,
+    in shadow and live, with DNS changes on. The same record, so no step.
+    A record YADT never saw is not written here."""
+    if not switch or not hosted_record.configured() or domain.protection_mode == ProtectionMode.off:
+        return delegation, None
+    recovery = await recovery_for(db, domain)
+    if recovery.source != "seen" or not recovery.writable:
+        return delegation, None
+    change = await publish_recovery(db, domain, actor, recovery, retries=retries)
+    return _recovered(delegation, change), change
+
+
+async def publish_by_hand(db: AsyncSession, domain: Domain, actor: str, record: str, *, retries: int = 0) -> PolicyChange:
+    """A person publishes the record the page showed at the empty target.
+    Raises Refused when nothing may be written. The caller commits."""
+    if not await _switch_on(db, domain.organization_id):
+        raise Refused(SWITCH_OFF)
+    if not hosted_record.configured():
+        raise Refused(NOT_CONFIGURED)
+    delegation = await _outside(db, domain.organization_id, hosted_record.check_delegation(domain.name))
+    if delegation.status != "empty":
+        await _note(db, domain, delegation)
+        raise Refused(NOT_EMPTY)
+    recovery = await recovery_for(db, domain)
+    if not recovery.writable or not hosted_record.same_record(recovery.record, record):
+        raise Refused(RECORD_CHANGED)
+    change = await publish_recovery(db, domain, actor, recovery, retries=retries)
+    await repo.expire_analysis(db, domain.id)
+    await _note(db, domain, _recovered(delegation, change))
+    return change
 
 
 # --- changing the record ---
@@ -641,7 +898,7 @@ async def apply_change(
         _note_delegation(domain, delegation)
         await _save_domain(db, domain)
     if delegation.status != "ok":
-        raise Refused(NOT_DELEGATED)
+        raise Refused(_not_ok(delegation.status))
 
     latest = await repo.latest_policy_change(db, domain.id)
     if latest is None or latest.id != change.id:
@@ -690,7 +947,7 @@ async def step_back(
         _note_delegation(domain, delegation)
         await _save_domain(db, domain)
     if delegation.status != "ok":
-        raise Refused(NOT_DELEGATED)
+        raise Refused(_not_ok(delegation.status))
 
     record = _back_record(step)
     change = await repo.add_policy_change(
@@ -802,22 +1059,31 @@ async def run_domain(db: AsyncSession, organization_id: uuid.UUID, domain_id: uu
         if not await confirm_pending(db, domain, pending):
             return False
 
-    # Only this may write: live, and the organization's switch on.
-    live = domain.protection_mode == ProtectionMode.live and await _switch_on(db, organization_id)
-    delegation = None
-    if live:
+    # Only this may step: live, and the organization's switch on.
+    switch = await _switch_on(db, organization_id)
+    live = domain.protection_mode == ProtectionMode.live and switch
+    delegation, published = None, None
+    if not live:
+        published = await _outside(db, organization_id, fetch_published(domain.name))
+    if live or published.hosted_empty or domain.hosted_dmarc_status == "empty":
         delegation = await _outside(db, organization_id, hosted_record.check_delegation(domain.name))
+        if delegation.status == "empty":
+            delegation, _ = await _recover(db, domain, delegation, "engine", switch=switch)
         if delegation.status == "lookup_failed":
             live = False  # this run only
+        elif delegation.status == "empty":
+            await _note(db, domain, delegation)
+            live, published = False, Published(None, hosted_empty=True)
         elif delegation.status != "ok":
-            await _lost_delegation(db, domain, delegation)
+            if live:
+                await _lost_delegation(db, domain, delegation)
+            else:
+                await _note(db, domain, delegation)
             live = False
         else:
-            _note_delegation(domain, delegation)
-            await _save_domain(db, domain)
-    if live:
-        published = Published(delegation.target_record)
-    else:
+            await _note(db, domain, delegation)
+            published = Published(delegation.target_record)
+    if published is None:
         published = await _outside(db, organization_id, fetch_published(domain.name))
 
     # Two things can ask for a step back: the watch on YADT's own step, then

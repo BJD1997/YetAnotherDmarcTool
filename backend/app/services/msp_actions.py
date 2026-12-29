@@ -39,6 +39,7 @@ _CHANGES = {
     ("POST", f"{_D}/protection/refresh"): "Ran the protection analysis",
     ("PUT", f"{_D}/protection/reviews"): "Reviewed a sender",
     ("POST", f"{_D}/protection/delegation/check"): "Checked the hosted record",
+    ("POST", f"{_D}/protection/delegation/publish"): "Published a record at an empty hosted record",
     ("POST", f"{_D}/protection/changes/{{change_id}}/apply"): "Applied a policy change",
     ("POST", f"{_D}/protection/step-back"): "Stepped a policy back",
 }

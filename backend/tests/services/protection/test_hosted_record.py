@@ -682,11 +682,28 @@ async def test_delegation_ok(cf, zone_dns, recursive):
     assert d.target_record == RECORD and d.detail is None
 
 
-async def test_delegated_to_an_empty_target_says_so(cf, zone_dns, recursive):
+async def test_a_cname_to_an_empty_target_is_never_ok(cf, zone_dns, recursive):
     delegate(recursive, zone_dns, record=None)
     d = await hr.check_delegation("klant.nl")
-    assert d.status == "ok" and d.target_record is None
-    assert "no TXT record yet" in d.detail
+    assert d.status == "empty" and d.target_record is None and d.current_record is None
+    assert d.detail == f"{TARGET} has no DMARC record: klant.nl has no DMARC record right now."
+    assert d.instruction is None and hr.instruction_for("klant.nl", "empty") is None
+    assert await hr.points_at_target("klant.nl") is True
+    # Nothing to copy: the old record is gone.
+    assert (await hr.prepare("klant.nl")).status == "already_delegated" and cf.calls == []
+
+
+async def test_a_target_that_holds_something_else_is_empty_too(cf, zone_dns, recursive):
+    delegate(recursive, zone_dns, record=None)
+    cf.add(TARGET, '"not a dmarc record"')
+    assert (await hr.check_delegation("klant.nl")).status == "empty"
+
+
+async def test_a_txt_of_its_own_does_not_point_at_the_target(cf, zone_dns, recursive):
+    recursive.txt[NAME] = [RECORD]
+    assert await hr.points_at_target("klant.nl") is False
+    recursive.cname[NAME] = "klant-nl.hosted.othervendor.example"
+    assert await hr.points_at_target("klant.nl") is False
 
 
 async def test_plain_txt_is_not_delegated_and_returns_the_record(cf, zone_dns, recursive):

@@ -97,7 +97,7 @@ def _about_a_hit_sender(notification) -> bool:
 async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notifications) -> set[uuid.UUID]:
     """The protection notifications that still say something: about a
     domain's newest policy change (a proposal only while it is one), a
-    hosted record that still isn't pointed at, a new sender nobody has
+    hosted record that still isn't pointed at or is still empty, a new sender nobody has
     reviewed yet, or a real sender the current policy still hits."""
     mine = [n for n in notifications if n.kind in PROTECTION_KINDS]
     if not mine:
@@ -107,19 +107,21 @@ async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notific
         for change_id, status in (
             await db.execute(
                 select(PolicyChange.id, PolicyChange.status)
-                .where(PolicyChange.organization_id == organization_id)
+                .where(PolicyChange.organization_id == organization_id, PolicyChange.kind != "restore")
                 .distinct(PolicyChange.domain_id)
                 .order_by(PolicyChange.domain_id, PolicyChange.created_at.desc(), PolicyChange.id.desc())
             )
         ).all()
     }
-    delegated = set(
-        (
-            await db.execute(
-                select(Domain.id).where(Domain.organization_id == organization_id, Domain.hosted_dmarc_status == "ok")
+    hosted = (
+        await db.execute(
+            select(Domain.id, Domain.hosted_dmarc_status).where(
+                Domain.organization_id == organization_id, Domain.hosted_dmarc_status.in_(("ok", "empty"))
             )
-        ).scalars()
-    )
+        )
+    ).all()
+    delegated = {domain_id for domain_id, status in hosted if status == "ok"}
+    empty = {domain_id for domain_id, status in hosted if status == "empty"}
     hit_in = [n.domain_id for n in mine if _about_a_hit_sender(n)]
     hit = await protection_repo.listed_by_domain(db, hit_in, "attention")
     asked = [n.domain_id for n in mine if ":sender:" in n.subject_key]
@@ -131,6 +133,8 @@ async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notific
             keep = attention_key(n.subject_key) in hit.get(n.domain_id, ())
         elif ":delegation:" in n.subject_key:
             keep = n.domain_id not in delegated
+        elif ":empty:" in n.subject_key:
+            keep = n.domain_id in empty
         elif ":sender:" in n.subject_key:
             # Reviewed senders are not listed.
             keep = n.subject_key.partition(":sender:")[2] in new_senders.get(n.domain_id, ())

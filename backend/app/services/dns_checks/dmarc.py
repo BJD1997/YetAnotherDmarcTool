@@ -23,7 +23,7 @@ from app.services.dns_checks.dmarc_record import (
     parse_dmarc_tags,
     parse_mailto_targets,
 )
-from app.services.dns_checks.resolver import DnsLookupError, resolve_txt_strict
+from app.services.dns_checks.resolver import DnsLookupError, resolve_cname, resolve_txt_strict
 from app.services.report_destination import ReportDestination
 
 
@@ -145,6 +145,26 @@ async def _check_inherited_policy(domain: str, name: str) -> list[Finding]:
     ]
 
 
+async def _check_empty_cname(name: str) -> Finding | None:
+    """A CNAME at _dmarc whose target has no DMARC record: the domain has
+    none, whatever it published before the CNAME."""
+    try:
+        target = await resolve_cname(name)
+    except DnsLookupError:
+        return None
+    if target is None:
+        return None
+    return Finding(
+        status="fail",
+        # Starts with "No DMARC record": routers/domains.py matches on it.
+        summary=f"No DMARC record: {name} is a CNAME to {target}, and that name has no DMARC record",
+        details={
+            "recommendation": f"Publish the DMARC record as a TXT record at {target}, or remove the CNAME at {name} "
+            "and publish the record there. With a hosted record: see Hosted record on the domain's Protection page."
+        },
+    )
+
+
 async def check(domain: str, destination: ReportDestination | None = None) -> list[Finding]:
     name = f"_dmarc.{domain}"
     try:
@@ -154,7 +174,11 @@ async def check(domain: str, destination: ReportDestination | None = None) -> li
 
     dmarc_records = [r for r in records if DMARC_PREFIX_RE.match(r.strip())]
     if not dmarc_records:
-        return await _check_inherited_policy(domain, name)
+        inherited = await _check_inherited_policy(domain, name)
+        empty = await _check_empty_cname(name)
+        if empty is None:
+            return inherited
+        return [empty, *(f for f in inherited if f.summary != "No DMARC record found")]
 
     findings: list[Finding] = []
     if len(dmarc_records) > 1:
@@ -162,15 +186,20 @@ async def check(domain: str, destination: ReportDestination | None = None) -> li
 
     tags = parse_dmarc_tags(dmarc_records[0])
     p = tags.get("p", "").lower()
+    # The record as published: scheduled_recheck keeps it on the domain.
+    raw = {"record": dmarc_records[0]}
 
     if p == "reject":
-        findings.append(Finding(status="pass", summary="Policy is p=reject"))
+        findings.append(Finding(status="pass", summary="Policy is p=reject", details=raw))
     elif p == "quarantine":
         findings.append(
             Finding(
                 status="warn",
                 summary="Policy is p=quarantine — consider moving to p=reject once confident",
-                details={"recommendation": "Use the policy builder to move to p=reject once your pass rate has been stable for a while."},
+                details={
+                    **raw,
+                    "recommendation": "Use the policy builder to move to p=reject once your pass rate has been stable for a while.",
+                },
             )
         )
     elif p == "none":
@@ -178,11 +207,14 @@ async def check(domain: str, destination: ReportDestination | None = None) -> li
             Finding(
                 status="warn",
                 summary="Policy is p=none (monitoring only, no enforcement)",
-                details={"recommendation": "Use the policy builder to move toward enforcement once senders are reviewed and aligned."},
+                details={
+                    **raw,
+                    "recommendation": "Use the policy builder to move toward enforcement once senders are reviewed and aligned.",
+                },
             )
         )
     else:
-        findings.append(Finding(status="fail", summary=f"Missing or invalid p= tag: {tags.get('p')!r}"))
+        findings.append(Finding(status="fail", summary=f"Missing or invalid p= tag: {tags.get('p')!r}", details=raw))
 
     pct = tags.get("pct")
     if pct is not None and pct != "100":

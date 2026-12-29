@@ -64,7 +64,11 @@ class WriteResult:
 
 @dataclasses.dataclass(frozen=True)
 class Delegation:
-    status: Literal["ok", "not_delegated", "wrong_target", "missing", "conflict", "inconsistent", "lookup_failed"]
+    # empty: the CNAME is right and the target holds no DMARC record, so the
+    # domain has none.
+    status: Literal[
+        "ok", "empty", "not_delegated", "wrong_target", "missing", "conflict", "inconsistent", "lookup_failed"
+    ]
     domain: str
     name: str  # _dmarc.<domain>
     target: str | None
@@ -193,6 +197,10 @@ def validate_record(record: str) -> str:
         if key in tags and tags[key].lower() not in _POLICIES:
             raise HostedRecordError(f"{key}= must be none, quarantine or reject")
     return record
+
+
+def is_dmarc(record: str | None) -> bool:
+    return bool(record and DMARC_PREFIX_RE.match(record.strip()))
 
 
 def has_pct(record: str | None) -> bool:
@@ -530,7 +538,7 @@ def instruction_for(domain_name: str, status: str | None) -> str | None:
     name = f"_dmarc.{domain}"
     if status == "conflict":
         return f"In the DNS of {domain}: delete the TXT record at {name} and keep only the CNAME to {target}."
-    if status in ("ok", "inconsistent"):
+    if status in ("ok", "empty", "inconsistent"):
         return None
     return _instruction(domain, name, target, {"not_delegated": "TXT", "wrong_target": "CNAME"}.get(status))
 
@@ -614,14 +622,25 @@ async def check_delegation(domain_name: str) -> Delegation:
         target_record = await read_target(domain)
     except DnsLookupError as exc:
         return result("lookup_failed", cname_target=cname, detail=str(exc))
+    if not is_dmarc(target_record):
+        return result(
+            "empty",
+            cname_target=cname,
+            detail=f"{target} has no DMARC record: {domain} has no DMARC record right now.",
+        )
     return result(
-        "ok",
-        cname_target=cname,
-        current_record=target_record,
-        record_count=1 if target_record else 0,
-        target_record=target_record,
-        detail=None if target_record else f"{target} has no TXT record yet: the domain has no DMARC record right now.",
+        "ok", cname_target=cname, current_record=target_record, record_count=1, target_record=target_record
     )
+
+
+async def points_at_target(domain_name: str) -> bool:
+    """Whether `_dmarc.<domain>` is a CNAME to the domain's target. Raises
+    DnsLookupError when the lookup fails."""
+    try:
+        target = target_name(domain_name)
+    except HostedRecordError:
+        return False
+    return _same_name(await resolve_cname(f"_dmarc.{_clean_domain(domain_name)}"), target)
 
 
 async def prepare(domain_name: str) -> PrepareResult:
@@ -636,7 +655,7 @@ async def prepare(domain_name: str) -> PrepareResult:
         return result("lookup_failed")
     if delegation.status in ("conflict", "inconsistent"):
         return result("blocked")
-    if delegation.status == "ok":
+    if delegation.status in ("ok", "empty"):
         return result("already_delegated", record=delegation.target_record)
     record = delegation.current_record
     if record is None:

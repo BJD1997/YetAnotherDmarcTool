@@ -85,7 +85,14 @@ def _newest_first(domain_id: UUID):
 
 
 async def latest_policy_change(db: AsyncSession, domain_id: UUID) -> PolicyChange | None:
-    return (await db.execute(_newest_first(domain_id).limit(1))).scalar_one_or_none()
+    """The newest step, proposed or made. A restore is no step."""
+    query = _newest_first(domain_id).where(PolicyChange.kind != "restore")
+    return (await db.execute(query.limit(1))).scalar_one_or_none()
+
+
+async def latest_restore(db: AsyncSession, domain_id: UUID) -> PolicyChange | None:
+    query = _newest_first(domain_id).where(PolicyChange.kind == "restore")
+    return (await db.execute(query.limit(1).execution_options(populate_existing=True))).scalar_one_or_none()
 
 
 async def latest_applied_live_step_up(db: AsyncSession, domain_id: UUID) -> PolicyChange | None:

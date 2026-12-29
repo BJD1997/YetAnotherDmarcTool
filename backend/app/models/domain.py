@@ -86,6 +86,13 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
     # checked (hosted_record.Delegation.status). None: never checked.
     hosted_dmarc_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     hosted_dmarc_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The record last read back at the hosted target. None: empty or never read.
+    hosted_dmarc_record: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The DMARC record last seen for the domain, at _dmarc.<domain> or at
+    # the hosted target, by a DNS check or by Protection. Kept when the
+    # record disappears: it is what an empty hosted record gets back.
+    last_dmarc_record: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_dmarc_record_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # <random>+reports@<hosted domain> — an operator-hosted rua= address for
     # customers with no mailbox of their own to dedicate. Generated on
