@@ -39,7 +39,7 @@ const VERDICTS: Record<SenderVerdict, { label: string; role: Role; hint: string 
 };
 
 const MODES: Record<ProtectionMode, { label: string; hint: string }> = {
-  off: { label: "Off", hint: "Nothing is worked out or changed for this domain." },
+  off: { label: "Off", hint: "Advice only. No step is recorded and nothing is changed." },
   shadow: { label: "Shadow", hint: "Each step is worked out and recorded. Nothing is changed." },
   live: { label: "Live", hint: "Each step is published in DNS, and the old record is put back if a known sender starts to fail." },
 };
@@ -54,7 +54,7 @@ const DELEGATION: Record<DelegationStatus, { label: string; role: Role }> = {
   ok: { label: "Connected", role: "good" },
   not_delegated: { label: "Not set up", role: "neutral" },
   wrong_target: { label: "Points somewhere else", role: "serious" },
-  missing: { label: "Hosted record missing", role: "serious" },
+  missing: { label: "No DMARC record yet", role: "serious" },
   lookup_failed: { label: "Lookup failed", role: "warning" },
   conflict: { label: "Another record is in the way", role: "serious" },
   inconsistent: { label: "DNS servers disagree", role: "warning" },
@@ -296,6 +296,9 @@ function DecisionCard({ domainId, data, canManage }: CardProps) {
         </>
       )}
 
+      {record && data.mode === "off" && (
+        <p className="secondary-text protect-gap">Mode is Off: this step is not recorded. Copy the record to publish it yourself.</p>
+      )}
       {record && data.mode === "shadow" && !data.dns_changes_enabled && (
         <p className="secondary-text protect-gap">Shadow mode: nothing is changed. Copy the record to publish it yourself.</p>
       )}
@@ -316,7 +319,7 @@ function DecisionCard({ domainId, data, canManage }: CardProps) {
           put back if a known sender starts to fail.
         </Confirm>
       )}
-      {record && !data.can_apply && data.cannot_apply_reason && (
+      {record && !data.can_apply && data.cannot_apply_reason && data.dns_changes_enabled && data.mode !== "off" && !apply.isError && (
         <p className="secondary-text protect-gap">{data.cannot_apply_reason}</p>
       )}
       {apply.isError && (
