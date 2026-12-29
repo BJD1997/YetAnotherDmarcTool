@@ -119,3 +119,17 @@ def test_only_yours_streams_are_split():
 
 def test_somebody_elses_broken_signature_is_no_forwarding_evidence():
     assert simulate([mixed(Verdict.yours, "Email Provider", dkim_domain="other.example")], "quarantine").real_hit() == 5
+
+
+def test_sp_decides_for_subdomain_mail():
+    from dataclasses import replace
+
+    sub = replace(rec(count=3), header_from="news.example.nl", subdomain=True, policy_sp="none")
+    assert simulate([judged("a", Verdict.misconfigured, [sub, rec(count=2)])], "reject").hits == (
+        DayHit(D1, "a", Verdict.misconfigured, 2),
+    )
+    # sp=reject hits whatever p= is tried; without sp= the tried policy applies.
+    strict = replace(sub, policy_sp="reject")
+    assert simulate([judged("a", Verdict.misconfigured, [strict])], "quarantine").hits[0].messages == 3
+    plain = replace(sub, policy_sp=None)
+    assert simulate([judged("a", Verdict.misconfigured, [plain])], "quarantine").hits[0].messages == 3

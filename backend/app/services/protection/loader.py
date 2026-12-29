@@ -66,6 +66,10 @@ async def load_records(db: AsyncSession, domain: Domain, *, since: date) -> list
         day,
         DmarcAggregateReport.org_name,
         DmarcAggregateReport.policy_p,
+        DmarcAggregateReport.policy_sp,
+        DmarcAggregateReport.policy_adkim,
+        DmarcAggregateReport.policy_aspf,
+        DmarcAggregateReport.policy_published_domain,
         DmarcAggregateRecord.source_ip,
         DmarcAggregateRecord.header_from,
         DmarcAggregateRecord.envelope_from,
@@ -93,12 +97,16 @@ async def load_records(db: AsyncSession, domain: Domain, *, since: date) -> list
     if not rows:
         return []
 
-    identities = await identify_many(db, list({row[3] for row in rows}))
+    identities = await identify_many(db, list({row[7] for row in rows}))
     auth_of: dict[str | None, tuple] = {}
     reasons_of: dict[str | None, tuple[str, ...]] = {}
     records = []
-    for report_day, reporter, policy_p, ip, header_from, envelope_from, disposition, dkim, spf, auth, reasons, count in rows:
+    for (
+        report_day, reporter, policy_p, policy_sp, adkim, aspf, published_domain, ip, header_from, envelope_from,
+        disposition, dkim, spf, auth, reasons, count,
+    ) in rows:
         identity = identities.get(ip)
+        published_domain = _text(published_domain).rstrip(".")
         if auth not in auth_of:
             auth_of[auth] = _auth(auth)
         if reasons not in reasons_of:
@@ -120,6 +128,10 @@ async def load_records(db: AsyncSession, domain: Domain, *, since: date) -> list
                 policy_p=_text(policy_p) or None,
                 # A reverse name that doesn't point back proves nothing.
                 ptr=identity.ptr_hostname if identity is not None and identity.fcrdns_valid is True else None,
+                policy_sp=_text(policy_sp) or None,
+                policy_adkim=_text(adkim) or None,
+                policy_aspf=_text(aspf) or None,
+                subdomain=bool(published_domain) and _text(header_from).rstrip(".").endswith("." + published_domain),
             )
         )
     return records

@@ -21,7 +21,7 @@ from datetime import date
 
 from app.services.protection import sender_map
 from app.services.protection.naming import SERVICE_KINDS, base_key, service_name
-from app.services.protection.streams import FRAGMENT_MAX_DAYS, POOL_KEY, POOL_MIN_NETWORKS, network_of
+from app.services.protection.streams import FRAGMENT_MAX_DAYS, POOL_KEY, POOL_MIN_NETWORKS, TRICKLE_MAX_MESSAGES, network_of
 from app.services.protection.types import Judgement, Record, Stream, Verdict
 
 # Kinds that pass on other people's mail.
@@ -86,6 +86,10 @@ class Features:
     fail_under_none: int = 0  # failing mail reported under p=none: the receiver decided by itself
     peak_ips: int = 0  # most addresses seen on one day
     days_ever: int = 0  # days seen, with those remembered from before the window
+    own_spf_pass: int = 0  # SPF passed for a bounce address in the customer's domain
+    fail_spf_unaligned: int = 0  # of the failing mail: SPF passed for the customer's domain but did not align
+    spf_domain: str | None = None  # the domain behind fail_spf_unaligned
+    strict_spf: bool = False  # the record asks for strict SPF alignment
 
     @property
     def pass_share(self) -> float:
@@ -145,6 +149,24 @@ def _default_sig(record: Record, own: str) -> bool:
     )
 
 
+def _own_spf(record: Record, own: str) -> str | None:
+    """The customer's domain SPF passed for, if any. Only a server in the
+    customer's SPF record gets that."""
+    for a in record.spf:
+        if a.result == "pass" and a.scope != "helo" and _is_own(_clean(a.domain), own):
+            return _clean(a.domain)
+    return None
+
+
+def named_own_bounce(stream: Stream) -> bool:
+    """Most of the failing mail came from a server with a confirmed reverse
+    name under a bounce address in the customer's domain."""
+    own = _clean(stream.domain)
+    failing = [r for r in stream.records if not r.dmarc_pass]
+    marked = sum(r.count for r in failing if r.ptr and _is_own(_clean(r.envelope_from), own))
+    return _most(marked, sum(r.count for r in failing))
+
+
 def _own_sig_broken(record: Record, own: str) -> bool:
     own_sigs = [a for a in record.dkim if _is_own(_clean(a.domain), own)]
     return bool(own_sigs) and not any(a.result == "pass" for a in own_sigs)
@@ -154,11 +176,13 @@ def has_forwarding_evidence(record: Record, domain: str, forwarder: bool = True)
     """The receiver said so, the customer's own DKIM signature is there but
     broken, or the mail carries the default signature of the customer's
     Google Workspace. `forwarder`: the sender is of a kind that passes on mail;
-    without it a bare local_policy says nothing."""
+    without it a bare local_policy says nothing. Mail that passes SPF for the
+    customer's domain came straight from a server in the customer's SPF
+    record: a broken signature on it is the customer's own fault."""
     if FORWARD_REASONS.intersection(record.reasons):
         return True
     own = _clean(domain)
-    if _own_sig_broken(record, own) or _default_sig(record, own):
+    if (_own_sig_broken(record, own) or _default_sig(record, own)) and not _own_spf(record, own):
         return True
     return forwarder and WEAK_FORWARD_REASON in record.reasons
 
@@ -196,6 +220,8 @@ def features(stream: Stream, seen_days: int = 0) -> Features:
     n: Counter[str] = Counter()
     per_day: Counter[date] = Counter()
     services: Counter[str] = Counter()
+    spf_domains: Counter[str] = Counter()
+    strict_spf = False
     fail_ips: Counter[str] = Counter()
     reporters, ips, ip_days = set(), set(), set()
 
@@ -211,6 +237,9 @@ def features(stream: Stream, seen_days: int = 0) -> Features:
         own_pass = any(a.result == "pass" for a in own_sigs)
         if own_pass:
             n["own_dkim_pass"] += c
+        own_spf = _own_spf(r, own)
+        if own_spf:
+            n["own_spf_pass"] += c
         if r.dmarc_pass:
             n["passing"] += c
             n["dkim_aligned"] += c if r.dkim_aligned else 0
@@ -237,16 +266,20 @@ def features(stream: Stream, seen_days: int = 0) -> Features:
             if service:
                 n["fail_service_auth"] += c
                 services[service] += c
-        elif not own_pass:
+        elif not own_pass and not own_spf:
             n["fail_no_auth"] += c
+        if own_spf:
+            n["fail_spf_unaligned"] += c
+            spf_domains[own_spf] += c
+            strict_spf = strict_spf or r.policy_aspf == "s"
         own_spf_failed = any(a.result != "pass" and a.scope != "helo" and _is_own(_clean(a.domain), own) for a in r.spf)
         if _is_own(_clean(r.envelope_from), own) or own_spf_failed:
             n["fail_envelope_own"] += c
         if _is_own(_clean(r.ptr), own):
             n["fail_ptr_own"] += c
-        if (r.policy_p or "none") == "none":
+        if (r.published or "none") == "none":
             n["fail_under_none"] += c
-        if r.policy_p == "none" and r.disposition in ("quarantine", "reject"):
+        if r.published == "none" and r.disposition in ("quarantine", "reject"):
             n["fail_blocked"] += c
 
     volume = n["volume"]
@@ -280,6 +313,10 @@ def features(stream: Stream, seen_days: int = 0) -> Features:
         fail_under_none=n["fail_under_none"],
         peak_ips=max((len(v) for v in ips_per_day.values()), default=0),
         days_ever=max(len(per_day), seen_days),
+        own_spf_pass=n["own_spf_pass"],
+        fail_spf_unaligned=n["fail_spf_unaligned"],
+        spf_domain=spf_domains.most_common(1)[0][0] if spf_domains else None,
+        strict_spf=strict_spf,
     )
 
 
@@ -305,8 +342,19 @@ def _most(part: int, whole: int) -> bool:
     return whole > 0 and part >= MAJORITY * whole
 
 
+def _not_aligned(f: Features, domain: str) -> str:
+    why = " (the record asks for strict alignment, aspf=s)" if f.strict_spf else ""
+    return f"SPF passes for {f.spf_domain} but that does not align with {domain}{why}"
+
+
 def _fix(stream: Stream, f: Features, sure: bool) -> str:
     domain, name = stream.domain, f.service or service_name(stream.sender)
+    unaligned = _most(f.fail_spf_unaligned, f.failing)
+    if _most(f.fail_own_dkim, f.failing):
+        text = f"The DKIM signature for {domain} fails at {name}: check the key and the selector there."
+        return f"{text} {_not_aligned(f, domain)}." if unaligned else text
+    if unaligned:
+        return f"{_not_aligned(f, domain)}. Have {name} sign with DKIM for {domain}, or use a bounce address that aligns."
     if _most(f.fail_service_auth, f.failing):
         return (
             f"{'In' if sure else 'If you send through'} {name}, turn on DKIM signing for {domain}, "
@@ -338,7 +386,9 @@ def _passing(stream: Stream, f: Features) -> Judgement | None:
         return None
     name, kind = stream.sender.name, stream.sender.kind
     # Passes on the customer's signature alone, from a provider's many servers.
-    if kind in FORWARDER_KINDS and _most(f.dkim_only, f.volume) and f.spf_aligned < MIXED_SHARE * f.volume and f.small_numbers:
+    # Mail that passes SPF for the customer's domain came from the customer's own servers.
+    direct = f.own_spf_pass >= MIXED_SHARE * f.volume
+    if kind in FORWARDER_KINDS and _most(f.dkim_only, f.volume) and f.spf_aligned < MIXED_SHARE * f.volume and f.small_numbers and not direct:
         return Judgement(
             Verdict.forwarded,
             _confidence(0.6, f.volume),
@@ -372,6 +422,8 @@ def _forwarded(stream: Stream, f: Features) -> Judgement | None:
         if f.fail_own_dkim:
             reasons.append(f"{f.fail_own_dkim:,} carried your own DKIM signature, broken on the way.")
         return Judgement(Verdict.forwarded, _confidence(0.9, f.volume), (*reasons, _spread(f), *_mixed_note(f)))
+    if _most(f.fail_spf_unaligned, f.failing) and not f.fail_reasoned:
+        return None
     if _most(f.fail_own_dkim, f.failing) and (f.fail_reasoned or (forwarder and f.small_numbers)):
         return Judgement(
             Verdict.forwarded,
@@ -436,6 +488,18 @@ def _misconfigured(stream: Stream, f: Features) -> Judgement | None:
     def result(base: float, *reasons: str) -> Judgement:
         return Judgement(Verdict.misconfigured, _confidence(base, f.volume), (*reasons, *_mixed_note(f)), _fix(stream, f, sure=False))
 
+    if _most(f.fail_spf_unaligned, f.failing):
+        signature = (
+            f"The DKIM signature for {stream.domain} failed."
+            if _most(f.fail_own_dkim, f.failing)
+            else f"Not signed with DKIM for {stream.domain}."
+        )
+        return result(
+            0.85,
+            f"{_of(f.fail_spf_unaligned, f.failing)} that failed passed SPF for {f.spf_domain}: the server is in your SPF record.",
+            f"{_not_aligned(f, stream.domain)}. {signature}",
+            _spread(f),
+        )
     if _most(f.fail_service_auth, f.failing):
         return result(
             0.7,
@@ -511,21 +575,29 @@ def _forged(stream: Stream, f: Features) -> Judgement | None:
 
 
 def _pool(stream: Stream, f: Features, review: str | None) -> Judgement:
-    """The scattered unnamed fragments, judged as one."""
-    networks = len({network_of(r.source_ip) for r in stream.records})
+    """The one-off fragments, judged as one."""
+    per_network: dict[str, list[Record]] = {}
+    for r in stream.records:
+        per_network.setdefault(network_of(r.source_ip), []).append(r)
+    networks = len(per_network)
+    # Every member is a stray message or two that never came back.
+    stray = all(
+        sum(r.count for r in rows) <= TRICKLE_MAX_MESSAGES and len({r.day for r in rows}) == 1 for rows in per_network.values()
+    )
     blocked = f.fail_blocked > 0 and f.fail_blocked >= BLOCKED_SHARE * f.fail_under_none
     seen = (
-        f"{_plural(f.volume, 'message')} from {_plural(networks, 'separate network')} without a server name, "
-        f"each together with others, none seen on more than {FRAGMENT_MAX_DAYS} days, none passing any check for any domain."
+        f"{_plural(f.volume, 'message')} from {_plural(networks, 'separate network')}, each seen once or on "
+        f"{FRAGMENT_MAX_DAYS} days in a row and never again, none passing a check for {stream.domain}."
     )
     reasons = [seen]
     if blocked:
         reasons.append(f"Receivers already blocked {_of(f.fail_blocked, f.fail_under_none)} by their own choice.")
     if review == "blocked":
         return Judgement(Verdict.forged, 1.0, ("You blocked these senders.", seen))
-    if networks >= POOL_MIN_NETWORKS or blocked:
+    if networks >= POOL_MIN_NETWORKS or blocked or stray:
         reasons.append("Real senders come back from the same servers; forgers keep moving.")
-        return Judgement(Verdict.forged, _confidence(0.95 if blocked else 0.85, f.volume), tuple(reasons))
+        base = 0.95 if blocked else 0.85 if networks >= POOL_MIN_NETWORKS else 0.6
+        return Judgement(Verdict.forged, _confidence(base, f.volume), tuple(reasons))
     reasons.append("Too few networks to tell a forger from a one-off server of yours.")
     return Judgement(Verdict.unexplained, _confidence(0.3, f.volume), tuple(reasons))
 

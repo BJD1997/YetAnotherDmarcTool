@@ -593,3 +593,67 @@ def test_spf_only_google_workspace_is_told_where_to_turn_on_dkim():
         "Google Workspace passes on SPF alone. Forwarded copies of its mail would be rejected. "
         "Turn on DKIM signing for example.nl in Google Workspace (Admin console: Apps, Google Workspace, Gmail, Authenticate email).",
     )
+
+
+# --- round 4
+
+
+def test_one_receiver_is_enough_when_its_reports_cover_four_weeks():
+    def quiet(days_ago):
+        return [judged("Microsoft 365", Verdict.yours, [rec(n, 2) for n in days_ago])]
+
+    assert run(quiet(range(1, 33, 4))).action == "step_up"  # 8 days over 29
+    d = run(quiet(range(1, 29, 4)))  # 7 days
+    assert d.action == "hold" and "or on 8 days over 4 weeks from one" in d.reasons[0]
+    assert run(quiet(range(1, 9))).action == "hold"  # 8 days in a row
+    two = [judged("Microsoft 365", Verdict.yours, [rec(n, 2, reporter=("google.com", "Yahoo")[n % 2]) for n in range(1, 8)])]
+    assert run(two).action == "step_up"
+
+
+def named_bounce(days_ago, count=13):
+    return Record(TODAY - timedelta(days=days_ago), "google.com", "192.0.2.77", count, "example.nl", "example.nl", "none",
+                  False, False, ptr="static.host.example")
+
+
+def test_a_named_server_with_the_own_bounce_address_holds_long_after_it_went_quiet():
+    plain = judged("203.0.113.0/24", Verdict.unexplained, [fail(45, 13)])
+    assert run([healthy(), plain]).action == "step_up"
+    named = judged("static.host.example", Verdict.unexplained, [named_bounce(45)])
+    d = run([healthy(), named])
+    assert d.action == "hold"
+    assert d.reasons[0].endswith("It is a named server that used a bounce address in example.nl.")
+    # Out of the window it is remembered.
+    known = {"static.host.example": {"name": "static.host.example", "last": (TODAY - timedelta(days=200)).isoformat(),
+                                     "open": (TODAY - timedelta(days=200)).isoformat(), "verdict": "unexplained",
+                                     "failed": 13, "own_bounce": True}}
+    d = run([healthy()], known=known)
+    assert d.action == "hold" and "a named server that used a bounce address in your domain" in d.reasons[0]
+    known["static.host.example"]["last"] = (TODAY - timedelta(days=401)).isoformat()
+    assert run([healthy()], known=known).action == "step_up"
+
+
+def test_after_a_step_back_for_a_low_rate_the_sender_has_to_be_back_at_its_share():
+    def m365(failing):
+        rows = [rec(n, 100) for n in range(1, 60)] + [fail(n, failing) for n in range(1, 60)]
+        return [judged("Microsoft 365", Verdict.yours, rows)]
+
+    back = {"day": (TODAY - timedelta(days=120)).isoformat(), "from": "reject", "to": "quarantine",
+            "causes": {"microsoft 365": "Microsoft 365"}, "low": {"microsoft 365": 0.03}}
+    d = run(m365(5), policy="quarantine", last_step_back=back)
+    assert d.reasons[0] == (
+        f"Stepped back on {back['day']} because Microsoft 365 failed. No new step until Microsoft 365 fails "
+        "no more often than before (3% of its mail)."
+    )
+    # Back at 3%: that hold is gone; what still fails is named by the ladder itself.
+    d = run(m365(3), policy="quarantine", last_step_back=back)
+    assert not any(r.startswith("Stepped back") for r in d.reasons)
+    # A sender that broke stops holding after 90 days, as before.
+    del back["low"]
+    assert not any(r.startswith("Stepped back") for r in run(m365(5), policy="quarantine", last_step_back=back).reasons)
+
+
+def test_held_since_follows_sp_for_subdomain_mail():
+    from dataclasses import replace
+
+    rows = [replace(rec(n, policy_p="reject"), header_from="news.example.nl", subdomain=True, policy_sp="none") for n in (3, 2, 1)]
+    assert held_since([judged("News", Verdict.yours, rows)], "none") == TODAY - timedelta(days=3)

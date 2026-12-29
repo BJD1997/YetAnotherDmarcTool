@@ -58,7 +58,7 @@ class FakeEngine:
         return next(c for c in self.calls if c.today == day(n))
 
 
-def run(records, options=rp.Options(warmup_days=2), truth=TRUTH, start_policy="none"):
+def run(records, options=rp.Options(warmup_days=2, lag_days=1), truth=TRUTH, start_policy="none"):
     return rp.replay_domain(DOMAIN, {"records": records, "truth": truth, "start_policy": start_policy}, options)
 
 
@@ -76,7 +76,7 @@ def test_the_engine_sees_only_reports_that_have_arrived(monkeypatch):
 
 def test_only_the_window_is_passed_on(monkeypatch):
     engine = FakeEngine(monkeypatch)
-    run([ok(n) for n in range(12)], rp.Options(warmup_days=2, window_days=5))
+    run([ok(n) for n in range(12)], rp.Options(warmup_days=2, lag_days=1, window_days=5))
     assert min(r.day for r in engine.call(11).records) >= day(6)
 
 
@@ -121,7 +121,7 @@ def test_known_senders_with_the_real_engine():
     that sender is a hit on a known sender and the watch takes the step back."""
     records = [ok(n, 20, reporter=r) for n in range(30) for r in ("google.com", "Yahoo")]
     records = [r for r in records if r.day < day(20)] + [bad(n, 20) for n in range(20, 30)]
-    result = run(records, rp.Options(warmup_days=14))
+    result = run(records, rp.Options(warmup_days=14, lag_days=1))
     assert result.days_to_quarantine is None  # taken back
     assert [e.action for e in result.timeline if e.action != "hold"] == ["step_up", "step_back"]
     (back,) = result.step_backs
@@ -150,13 +150,27 @@ def test_a_step_back_is_applied_the_next_day(monkeypatch):
     assert day(6) not in [c.today for c in engine.calls]
 
 
-def test_one_day_can_take_back_two_steps(monkeypatch):
+def test_the_watch_is_asked_once_a_day_and_says_where_to(monkeypatch):
     FakeEngine(monkeypatch, step_up_on=[3, 5], step_back_on_failure=True)
     result = run([ok(n) for n in range(12)] + [bad(8, 3)])
+    # One step down a day; the watch of the first step takes over the day after.
     assert [(b.from_policy, b.to_policy, b.day) for b in result.step_backs] == [
-        ("reject", "quarantine", day(9)), ("quarantine", "none", day(9)),
+        ("reject", "quarantine", day(9)), ("quarantine", "none", day(10)),
     ]
     assert (result.final_policy, result.real_hit) == ("none", 3)
+
+    # Straight to the policy before the first step when the watch says so.
+    def to_origin(*, records_after, origin_policy, **_):
+        return Decision("step_back", origin_policy, ("broken",)) if any(not r.dmarc_pass for r in records_after) else None
+
+    monkeypatch.setattr(rp.watch, "should_step_back", to_origin)
+    result = run([ok(n) for n in range(12)] + [bad(8, 3)])
+    assert [(b.from_policy, b.to_policy) for b in result.step_backs] == [("reject", "none")]
+    assert result.final_policy == "none"
+
+
+def test_reports_arrive_two_days_late_by_default():
+    assert rp.Options().lag_days == 2
 
 
 def test_hits_under_the_starting_policy_are_counted_apart(monkeypatch):
@@ -175,13 +189,13 @@ def test_reports_after_a_step_show_the_new_policy(monkeypatch):
     assert sorted(r.disposition for r in late) == ["none", "quarantine"]
 
     engine = FakeEngine(monkeypatch, step_up_on=[3])
-    run([ok(n) for n in range(8)], rp.Options(warmup_days=2, follow_policy=False))
+    run([ok(n) for n in range(8)], rp.Options(warmup_days=2, lag_days=1, follow_policy=False))
     assert {r.policy_p for r in engine.call(7).records} == {"none"}
 
 
 def test_shadow_never_changes_the_policy(monkeypatch):
     engine = FakeEngine(monkeypatch, step_up_on=[3, 4, 6])
-    result = run([ok(n) for n in range(9)] + [bad(7, 5)], rp.Options(warmup_days=2, apply=False))
+    result = run([ok(n) for n in range(9)] + [bad(7, 5)], rp.Options(warmup_days=2, lag_days=1, apply=False))
     assert {c.policy for c in engine.calls} == {"none"}
     assert (result.final_policy, result.real_hit, result.step_ups) == ("none", 0, 0)
     assert result.action_flips == 4  # hold, up, up, hold, up, hold
@@ -207,7 +221,7 @@ def test_truth_matchers_most_specific_first():
 
 def test_verdicts_are_scored_against_the_truth():
     records = [ok(n, 20, reporter=r) for n in range(20) for r in ("google.com", "Yahoo")]
-    result = run(records, rp.Options(warmup_days=14))
+    result = run(records, rp.Options(warmup_days=14, lag_days=1))
     assert result.confusion["real"]["yours"] == 19 * 40  # the last day has not arrived
     scored = rp.accuracy([result])
     assert scored["right_share"] == 1.0 and scored["wrong_per_1000"] == 0
@@ -223,7 +237,7 @@ def test_totals_and_json(monkeypatch):
     result = rp.replay({
         "a.example": {"records": [ok(n) for n in range(8)], "start_policy": "none"},
         "b.example": {"records": [ok(n) for n in range(3)], "start_policy": "none"},
-    }, rp.Options(warmup_days=2))
+    }, rp.Options(warmup_days=2, lag_days=1))
     out = rp.to_dict(result)
     json.dumps(out)
     assert out["totals"]["reached_strict"] == 1 and out["totals"]["reached_strict_share"] == 0.5

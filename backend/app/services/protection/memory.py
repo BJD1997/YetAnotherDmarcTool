@@ -2,17 +2,26 @@
 that goes to JSON as it is; the caller stores it with the analysis and hands
 it back the next day.
 
-    {"version": 1, "updated": "2026-11-30",
+    {"version": 2, "updated": "2026-11-30",
      "domain": {"policy": "quarantine", "since": "2026-10-01", "origin": "none",
-                "back": {"day": ..., "from": "reject", "to": "none", "causes": {key: name}}},
+                "back": {"day": ..., "from": "reject", "to": "none", "causes": {key: name},
+                         "low": {key: 0.03}},   causes that failed a little: their share before
+                "failing": {"day": ..., "causes": {key: name}, "low": {...}}},   known senders failing when last seen
      "senders": {key: {"name": ..., "first": day, "last": day, "days": 12, "gap": 30,
                        "verdict": "misconfigured", "since": day,   last verdict, and from when
                        "yours": day,      last day it was judged yours (or approved)
                        "open": day,       failing and not fixed or explained since
                        "hit": day,        last day with failing mail
                        "hit_gap": 30,     longest pause between failing days
-                       "failed": 240}},   failing messages when last seen
-     "fragments": {"ip:203.0.113.0/24": day}}   first day of each pooled network
+                       "failed": 240,     failing messages when last seen
+                       "rate": 0.03,      share of its own mail that fails while it works
+                       "peak": 0.06,      that share in its worst week
+                       "base": 0.03,      rate and peak when the policy became strict
+                       "base_peak": 0.06,
+                       "own_bounce": true}},   a named server that used the customer's bounce address
+     "fragments": {"ip:203.0.113.0/24": day}}   first day of each pooled sender
+
+Version 1 had no rate, peak, base, own_bounce, low or failing; it loads as it is.
 
 Days are ISO strings. Without a memory the engine builds one from the
 records it is given, which may reach back further than the window."""
@@ -20,13 +29,16 @@ records it is given, which may reach back further than the window."""
 from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
 
-from app.services.protection.naming import base_key, network_of
+from app.services.protection.naming import base_key, name_sender
 from app.services.protection.simulate import is_hit
 from app.services.protection.streams import POOL_KEY
 from app.services.protection.types import REAL, Judgement, Record, Stream, Verdict
-from app.services.protection.verdict import counts_as_passed_on
+from app.services.protection.verdict import counts_as_passed_on, named_own_bounce
+from app.services.protection.watch import BASELINE_DAYS, residual
 
-VERSION = 1
+VERSION = 2
+READABLE = (1, 2)
+PENDING_BACK_DAYS = 30  # failing senders noted this long ago still explain a step back
 FORGET_AFTER_DAYS = 400
 MAX_FRAGMENTS = 2000
 REBUILD_STEP_DAYS = 30
@@ -42,7 +54,7 @@ def empty() -> dict:
 
 
 def usable(memory: Mapping | None) -> bool:
-    return isinstance(memory, Mapping) and memory.get("version") == VERSION and isinstance(memory.get("senders"), Mapping)
+    return isinstance(memory, Mapping) and memory.get("version") in READABLE and isinstance(memory.get("senders"), Mapping)
 
 
 def _day(value) -> date | None:
@@ -80,13 +92,13 @@ def reviewed(memory: Mapping, reviews: Mapping[str, str] | None) -> dict:
 
 
 def first_seen(memory: Mapping | None) -> dict[str, date]:
-    """First day of every remembered sender without a name. A network seen
-    before is not a one-off: build_streams keeps it out of the pool."""
+    """First day of every remembered sender. One seen before is not a
+    one-off: build_streams keeps it out of the pool."""
     if not usable(memory):
         return {}
     out = {key: _day(day) for key, day in (memory.get("fragments") or {}).items()}
     for key, m in memory["senders"].items():
-        if key.startswith("ip:") and m.get("first"):
+        if m.get("first"):
             out[key] = _day(m["first"])
     return {key: day for key, day in out.items() if day}
 
@@ -126,6 +138,11 @@ def _note_sender(m: dict, stream: Stream, judgement: Judgement, today: date, rev
         m["verdict"], m["since"] = verdict, today.isoformat()
     if judgement.verdict == Verdict.yours or (judgement.verdict in REAL and review == "approved"):
         m["yours"] = today.isoformat()
+    before = residual(stream)
+    if before is not None:
+        m["rate"], m["peak"] = round(before[0], 4), round(before[1], 4)
+    if named_own_bounce(stream):
+        m["own_bounce"] = True
 
     failing = sorted(
         {r.day for r in stream.records if is_hit(r, stream.domain, "reject") and not counts_as_passed_on(stream.sender.kind, r, stream.domain)}
@@ -156,10 +173,12 @@ def update(
     open_real: Mapping[str, Mapping] | None = None,
     back_causes: Mapping[str, str] | None = None,
     track_policy: bool = True,
+    back_low: Mapping[str, float] | None = None,
 ) -> dict:
     """The memory after today's analysis. `open_real`: ladder.open_real of
     the same streams. `back_causes`: the known senders failing now, noted
-    when the policy turns out lower than remembered."""
+    when the policy turns out lower than remembered; `back_low`: those of
+    them that fail a little, with the share that failed before."""
     out = _copy(memory) if usable(memory) else empty()
     reviews = reviews or {}
     senders, fragments = out["senders"], out["fragments"]
@@ -169,12 +188,17 @@ def update(
             continue
         if stream.sender.key == POOL_KEY:
             for record in stream.records:
-                key = "ip:" + network_of(record.source_ip)
-                fragments[key] = min(fragments.get(key) or record.day.isoformat(), record.day.isoformat())
+                key = name_sender(record, stream.domain).key
+                was = senders.pop(key, None) or {}
+                days = filter(None, [fragments.get(key), was.get("first"), record.day.isoformat()])
+                fragments[key] = min(days)
             continue
         key = stream.sender.key
-        fragments.pop(key, None)
-        _note_sender(senders.setdefault(key, {}), stream, judgement, today, reviews.get(key), (open_real or {}).get(key))
+        m = senders.setdefault(key, {})
+        pooled = fragments.pop(key, None)
+        if pooled:
+            m["first"] = min(filter(None, [m.get("first"), pooled]))
+        _note_sender(m, stream, judgement, today, reviews.get(key), (open_real or {}).get(key))
 
     for key, m in senders.items():
         if _closed(key, reviews):
@@ -188,12 +212,21 @@ def update(
     out["fragments"] = {key: day for day, key in kept}
 
     if track_policy:
-        _note_policy(out["domain"], (current_policy or "none").lower(), policy_since, today, back_causes or {})
+        _note_policy(out, (current_policy or "none").lower(), policy_since, today, back_causes or {}, back_low or {})
     out["updated"] = today.isoformat()
     return out
 
 
-def _note_policy(domain: dict, policy: str, policy_since: date | None, today: date, back_causes: Mapping[str, str]) -> None:
+def _note_policy(
+    memory: dict, policy: str, policy_since: date | None, today: date, causes: Mapping[str, str], low: Mapping[str, float]
+) -> None:
+    domain, senders = memory["domain"], memory["senders"]
+    pending = domain.get("failing") or {}
+    if causes:
+        pending = domain["failing"] = {"day": today.isoformat(), "causes": dict(causes), "low": dict(low)}
+    elif pending and (today - _day(pending["day"])).days > PENDING_BACK_DAYS:
+        del domain["failing"]
+        pending = {}
     before = domain.get("policy")
     if before is None:
         domain["policy"], domain["since"] = policy, (policy_since or today).isoformat()
@@ -202,10 +235,24 @@ def _note_policy(domain: dict, policy: str, policy_since: date | None, today: da
         return
     if _rank(policy) > _rank(before):
         domain.setdefault("origin", before)
+        # What failed before the step. A sender that was away was not being hit.
+        recent = (today - timedelta(days=BASELINE_DAYS)).isoformat()
+        for m in senders.values():
+            if "base" not in m:
+                present = (m.get("last") or "") >= recent
+                m["base"] = m.get("rate", 0.0) if present else 0.0
+                m["base_peak"] = m.get("peak", 0.0) if present else 0.0
     else:
-        domain["back"] = {"day": today.isoformat(), "from": before, "to": policy, "causes": dict(back_causes)}
+        domain["back"] = {"day": today.isoformat(), "from": before, "to": policy, "causes": dict(pending.get("causes") or {})}
+        if pending.get("low"):
+            domain["back"]["low"] = dict(pending["low"])
+        domain.pop("failing", None)
         if _rank(policy) <= _rank(domain.get("origin")):
             domain.pop("origin", None)
+        if _rank(policy) == 0:
+            for m in senders.values():
+                m.pop("base", None)
+                m.pop("base_peak", None)
     domain["policy"], domain["since"] = policy, (policy_since or today).isoformat()
 
 
@@ -236,7 +283,7 @@ def rebuild(
         cut -= timedelta(days=REBUILD_STEP_DAYS)
     for cut in reversed(cuts):
         seen = [r for r in records if in_window(r, cut, window_days)]
-        streams = build_streams(domain, seen, keep=reviews or (), first_seen=first_seen(memory))
+        streams = build_streams(domain, seen, keep=reviews or (), first_seen=first_seen(memory), today=cut)
         judged = [(s, judge(s, reviews, memory["senders"])) for s in streams]
         memory = update(
             memory, judged, today=cut, reviews=reviews, open_real=open_real(judged, "reject", memory["senders"]),

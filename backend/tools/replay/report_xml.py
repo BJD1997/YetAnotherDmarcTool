@@ -63,7 +63,8 @@ def parse_xml(doc: bytes) -> list[Record]:
         raise BadReport("report has no period")
     day = datetime.fromtimestamp(int(begin), tz=timezone.utc).date()
     policy_p = _text(root, "policy_published/p")
-    published_domain = (_text(root, "policy_published/domain") or "").lower()
+    published_domain = (_text(root, "policy_published/domain") or "").lower().rstrip(".")
+    published = {tag: (_text(root, f"policy_published/{tag}") or "").lower() or None for tag in ("sp", "adkim", "aspf")}
 
     records = []
     for row in root.findall("record"):
@@ -82,13 +83,14 @@ def parse_xml(doc: bytes) -> list[Record]:
             for s in row.findall("auth_results/spf")
         )
         envelope_from = _text(row, "identifiers/envelope_from")
+        header_from = (_text(row, "identifiers/header_from") or published_domain).lower().rstrip(".")
         records.append(
             Record(
                 day=day,
                 reporter=reporter,
                 source_ip=ip,
                 count=int(count),
-                header_from=(_text(row, "identifiers/header_from") or published_domain).lower(),
+                header_from=header_from,
                 envelope_from=envelope_from.lower() if envelope_from else None,
                 disposition=(_text(evaluated, "disposition") or "none").lower(),
                 dkim_aligned=(_text(evaluated, "dkim") or "").lower() == "pass",
@@ -97,6 +99,10 @@ def parse_xml(doc: bytes) -> list[Record]:
                 spf=spf,
                 reasons=reasons,
                 policy_p=policy_p.lower() if policy_p else None,
+                policy_sp=published["sp"],
+                policy_adkim=published["adkim"],
+                policy_aspf=published["aspf"],
+                subdomain=bool(published_domain) and header_from.endswith("." + published_domain),
             )
         )
     return records
