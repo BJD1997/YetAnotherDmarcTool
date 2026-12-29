@@ -18,6 +18,7 @@ ENV = {
 @pytest.fixture(autouse=True)
 def verified(monkeypatch):
     seen = []
+    monkeypatch.setattr(azure_update, "pinned", lambda repo, version: f"{repo}@{version}")
     monkeypatch.setattr(azure_update, "verify", lambda image, version: seen.append((image, version)))
     return seen
 
@@ -34,7 +35,9 @@ class FakeArm:
     def __init__(self):
         self.calls = []
 
-    def retag(self, path, repos, version):
+    def retag(self, path, images):
+        assert list(images) == ENV["IMAGE_REPOS"].split(",")
+        (version,) = {image.partition("@")[2] for image in images.values()}
         self.calls.append(("retag", path, version))
 
     def run_job(self, job):
@@ -62,6 +65,7 @@ def test_runs_migrations_first_then_worker_api_and_itself(monkeypatch):
         ("run", "yadt-migrate"),
         ("retag", "containerApps/yadt-worker", "v0.1.5-rc2"),
         ("retag", "containerApps/yadt-api", "v0.1.5-rc2"),
+        ("env", "jobs/yadt-updater", "INSTALLED_VERSION", "v0.1.5-rc2"),
         ("retag", "jobs/yadt-updater", "v0.1.5-rc2"),
         ("schedule", "jobs/yadt-updater"),
     ]
@@ -83,7 +87,7 @@ def test_refuses_anything_but_a_newer_release(monkeypatch, target, running):
 def test_every_image_is_checked_before_anything_changes(monkeypatch, verified):
     _running(monkeypatch, "v0.1.5-rc1")
     update(ENV, FakeArm())
-    assert verified == [(f"{repo}:v0.1.5-rc2", "v0.1.5-rc2") for repo in ENV["IMAGE_REPOS"].split(",")]
+    assert verified == [(f"{repo}@v0.1.5-rc2", "v0.1.5-rc2") for repo in ENV["IMAGE_REPOS"].split(",")]
 
     def refuse(_image, _version):
         raise azure_update.UnverifiedImage("not ours")
@@ -122,6 +126,23 @@ def test_running_version_comes_from_the_api_and_the_image_tag(monkeypatch, repor
     assert seen == [{"X-Updater-Token": "s3cret"}]
 
 
+def test_running_version_on_a_digest_is_what_was_installed_last(monkeypatch):
+    monkeypatch.setattr(azure_update, "_http", lambda *_a, **_k: (200, {}))
+    env = {**ENV, "INSTALLED_VERSION": "v0.4.0"}
+    arm = FakeArm()
+    assert azure_update.running_version(env, arm) == "v0.4.0"
+    arm.tag = "v0.3.2"  # redeployed from the template since
+    assert azure_update.running_version(env, arm) == "v0.3.2"
+
+
+@pytest.mark.parametrize(
+    ("image", "expected"),
+    [("ghcr.io/x/app:v1", ("ghcr.io/x/app", "v1")), ("ghcr.io/x/app@sha256:ab", ("ghcr.io/x/app", None)), ("", ("", ""))],
+)
+def test_split_image(image, expected):
+    assert azure_update.split_image(image) == expected
+
+
 def test_a_rehearsal_without_a_named_version_uses_the_running_one(monkeypatch):
     _running(monkeypatch, "v0.4.0")
     monkeypatch.setattr(azure_update, "requested_update", lambda _url, _token: ("req-9", "", True))
@@ -136,16 +157,16 @@ def test_retag_moves_only_our_images_and_drops_app_version():
         "containers": [
             {"name": "api", "image": "ghcr.io/bjd1997/yetanotherdmarctool:v0.1.5-rc1",
              "env": [{"name": "APP_VERSION", "value": "v0.1.5-rc1"}, {"name": "FERNET_KEY", "secretRef": "fernet-key"}]},
-            {"name": "resolver", "image": "ghcr.io/bjd1997/yetanotherdmarctool-resolver:v0.1.5-rc1"},
+            {"name": "resolver", "image": "ghcr.io/bjd1997/yetanotherdmarctool-resolver@sha256:old"},
             {"name": "other", "image": "mcr.microsoft.com/something:1.2"},
         ]
     }
 
-    result = retag_template(template, ENV["IMAGE_REPOS"].split(","), "v0.1.5-rc2")
+    result = retag_template(template, {repo: f"{repo}@sha256:new" for repo in ENV["IMAGE_REPOS"].split(",")})
 
     assert [c["image"] for c in result["containers"]] == [
-        "ghcr.io/bjd1997/yetanotherdmarctool:v0.1.5-rc2",
-        "ghcr.io/bjd1997/yetanotherdmarctool-resolver:v0.1.5-rc2",
+        "ghcr.io/bjd1997/yetanotherdmarctool@sha256:new",
+        "ghcr.io/bjd1997/yetanotherdmarctool-resolver@sha256:new",
         "mcr.microsoft.com/something:1.2",
     ]
     assert result["containers"][0]["env"] == [{"name": "FERNET_KEY", "secretRef": "fernet-key"}]
@@ -167,11 +188,11 @@ def test_arm_patches_the_template_and_waits(monkeypatch):
     monkeypatch.setattr(azure_update, "_http", fake_http)
     arm = azure_update.Arm("token", "sub", "rg", sleep=lambda _s: None)
 
-    arm.retag("containerApps/yadt-worker", ["ghcr.io/bjd1997/yetanotherdmarctool"], "v0.1.5-rc2")
+    arm.retag("containerApps/yadt-worker", {"ghcr.io/bjd1997/yetanotherdmarctool": "ghcr.io/bjd1997/yetanotherdmarctool@sha256:new"})
 
     patch = [r for r in requests if r[0] == "PATCH"][0]
     assert patch[1] == "containerApps/yadt-worker"
-    assert patch[2]["properties"]["template"]["containers"][0]["image"].endswith(":v0.1.5-rc2")
+    assert patch[2]["properties"]["template"]["containers"][0]["image"].endswith("@sha256:new")
     assert [r[0] for r in requests] == ["GET", "PATCH", "GET", "GET"]
 
 
@@ -237,6 +258,7 @@ def test_rehearsal_runs_every_step_on_the_running_version(monkeypatch):
         ("run", "yadt-migrate"),
         ("retag", "containerApps/yadt-worker", "v0.1.5-rc2"),
         ("retag", "containerApps/yadt-api", "v0.1.5-rc2"),
+        ("env", "jobs/yadt-updater", "INSTALLED_VERSION", "v0.1.5-rc2"),
         ("retag", "jobs/yadt-updater", "v0.1.5-rc2"),
         ("schedule", "jobs/yadt-updater"),
     ]

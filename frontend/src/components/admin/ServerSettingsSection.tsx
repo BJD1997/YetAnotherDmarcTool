@@ -16,6 +16,7 @@ export default function ServerSettingsSection({ settings, section }: { settings:
 
   const current = (key: string) => (key in draft ? draft[key] : section.fields.find((f) => f.key === key)?.value);
   const source = current("hosted_reports_source");
+  const passwordAgain = ["hosted_reports_imap_host", "hosted_reports_imap_port", "hosted_reports_imap_username"].some((key) => key in draft);
   const edit = (key: string, value: SettingValue) => { save.reset(); setDraft((d) => ({ ...d, [key]: value })); };
 
   function submit(e: FormEvent) {
@@ -38,6 +39,7 @@ export default function ServerSettingsSection({ settings, section }: { settings:
         <SettingField
           key={field.key} field={field} value={current(field.key) ?? null} edited={field.key in draft}
           disabled={!editable || field.source === "environment"} onChange={(value) => edit(field.key, value)}
+          enterAgain={field.key === "hosted_reports_imap_password" && passwordAgain}
         />
       ))}
 
@@ -87,14 +89,14 @@ function RedirectUri({ value }: { value: string }) {
   );
 }
 
-function SettingField({ field, value, edited, disabled, onChange }: {
-  field: ServerSettingField; value: SettingValue; edited: boolean; disabled: boolean; onChange: (value: SettingValue) => void;
+function SettingField({ field, value, edited, disabled, onChange, enterAgain }: {
+  field: ServerSettingField; value: SettingValue; edited: boolean; disabled: boolean; onChange: (value: SettingValue) => void; enterAgain: boolean;
 }) {
   const text = FIELD_TEXT[field.key] ?? { label: field.env_name };
   const id = `setting-${field.key}`;
   const fromEnv = field.source === "environment";
   const helpId = `${id}-help`;
-  const placeholder = field.secret && field.is_set && !edited ? "Saved (not shown)" : "";
+  const placeholder = field.secret && field.is_set && !edited ? (enterAgain ? "Enter it again" : "Saved (not shown)") : "";
   const common = { id, disabled, "aria-describedby": helpId, className: "input", style: field.kind === "text" ? { width: "100%" } : undefined };
 
   if (field.kind === "boolean") {

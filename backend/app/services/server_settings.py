@@ -75,6 +75,10 @@ FIELDS = {field.key: field for fields in SECTIONS.values() for field in fields}
 # Another mailbox: the saved position in the old one means nothing there.
 MAILBOX_KEYS = {"hosted_reports_source", "hosted_reports_mailbox_address", "hosted_reports_tenant_id"}
 
+# Where the IMAP password is sent.
+_IMAP_LOGIN_KEYS = ("hosted_reports_imap_host", "hosted_reports_imap_port", "hosted_reports_imap_username")
+_IMAP_PASSWORD = "hosted_reports_imap_password"
+
 _DEFAULTS = {key: Settings.model_fields[key].default for key in FIELDS}
 # Set in the environment, to something other than the default: compose files
 # may pass the defaults along.
@@ -146,6 +150,25 @@ def parse(key: str, value: object) -> object:
         if any(ord(c) < 32 for c in parsed):
             raise InvalidSetting("can't contain line breaks")
     return parsed
+
+
+def password_needed(changes: dict[str, object]) -> str | None:
+    """What's missing when `changes` (None: cleared) would send the current
+    IMAP password to another server or as another user."""
+    moved = any(
+        key in changes and (_DEFAULTS[key] if changes[key] is None else changes[key]) != getattr(settings, key)
+        for key in _IMAP_LOGIN_KEYS
+    )
+    if not moved or not settings.hosted_reports_imap_password:
+        return None
+    if set_by_environment(_IMAP_PASSWORD):
+        return (
+            "HOSTED_REPORTS_IMAP_PASSWORD is set by the server's environment: "
+            "change the IMAP server, port and username there too"
+        )
+    if _IMAP_PASSWORD in changes:
+        return None
+    return "Enter the password again: the IMAP server, port or username changed"
 
 
 def _check_service_account(raw: str) -> None:

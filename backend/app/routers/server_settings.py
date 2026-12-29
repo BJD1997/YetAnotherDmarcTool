@@ -117,6 +117,10 @@ async def save_section(
         except server_settings.InvalidSetting as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} {exc}") from exc
 
+    await server_settings.load(db)  # another process may have saved since
+    problem = server_settings.password_needed(parsed)
+    if problem:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problem)
     if parsed.get("require_admin_passkey"):
         passkeys.require_available()
 

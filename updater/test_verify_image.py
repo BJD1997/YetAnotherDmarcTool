@@ -1,9 +1,10 @@
+import io
 import subprocess
 
 import pytest
 
 import verify_image
-from verify_image import UnverifiedImage, verify
+from verify_image import UnverifiedImage, pinned, verify
 
 
 def _cosign(monkeypatch, code, stderr=""):
@@ -40,3 +41,42 @@ def test_refuses_when_the_check_cannot_run(monkeypatch):
     monkeypatch.setattr(verify_image.subprocess, "run", missing)
     with pytest.raises(UnverifiedImage, match="couldn't check"):
         verify("ghcr.io/x/app:v0.4.0", "v0.4.0")
+
+
+def _registry(monkeypatch, digest):
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request if isinstance(request, str) else (request.method, request.full_url, request.headers["Authorization"]))
+        response = io.BytesIO(b'{"token": "t"}')
+        response.headers = {"Docker-Content-Digest": digest}
+        return response
+
+    monkeypatch.setattr(verify_image.urllib.request, "urlopen", urlopen)
+    return asked
+
+
+def test_pinned_is_the_digest_behind_the_tag(monkeypatch):
+    digest = "sha256:" + "a" * 64
+    asked = _registry(monkeypatch, digest)
+    assert pinned("ghcr.io/x/app", "v0.4.0") == f"ghcr.io/x/app@{digest}"
+    assert asked == [
+        "https://ghcr.io/token?service=ghcr.io&scope=repository:x/app:pull",
+        ("HEAD", "https://ghcr.io/v2/x/app/manifests/v0.4.0", "Bearer t"),
+    ]
+
+
+@pytest.mark.parametrize("digest", [None, "", "sha256:short"])
+def test_no_digest_means_no_update(monkeypatch, digest):
+    _registry(monkeypatch, digest)
+    with pytest.raises(UnverifiedImage, match="no digest"):
+        pinned("ghcr.io/x/app", "v0.4.0")
+
+
+def test_a_registry_that_cannot_be_reached_means_no_update(monkeypatch):
+    def down(*_args, **_kwargs):
+        raise OSError("no route")
+
+    monkeypatch.setattr(verify_image.urllib.request, "urlopen", down)
+    with pytest.raises(UnverifiedImage, match="couldn't look up"):
+        pinned("ghcr.io/x/app", "v0.4.0")

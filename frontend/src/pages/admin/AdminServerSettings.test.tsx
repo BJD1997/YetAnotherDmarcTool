@@ -73,6 +73,19 @@ describe("AdminServerSettings", () => {
     expect(mailbox.getByLabelText("IMAP server")).toBeInTheDocument();
   });
 
+  it("asks for the IMAP password again when the server changes", async () => {
+    api.get.mockResolvedValue(settings({ sections: [{ id: "report_mailbox", testable: true, fields: [
+      field("hosted_reports_source", { value: "imap", is_set: true }),
+      field("hosted_reports_imap_host", { value: "imap.example.com", is_set: true, source: "saved" }),
+      field("hosted_reports_imap_password", { secret: true, is_set: true, source: "saved" }),
+    ] }] }));
+    renderWithAppProviders(<AdminServerSettings />);
+    const mailbox = await card("Report mailbox");
+    expect(mailbox.getByLabelText("Password")).toHaveAttribute("placeholder", "Saved (not shown)");
+    fireEvent.change(mailbox.getByLabelText("IMAP server"), { target: { value: "imap.other.example" } });
+    expect(mailbox.getByLabelText("Password")).toHaveAttribute("placeholder", "Enter it again");
+  });
+
   it("shows each test result", async () => {
     api.get.mockResolvedValue(settings());
     api.post.mockResolvedValue({ results: [{ name: "Cloudflare", ok: false, message: "Cloudflare refused: bad token." }] });

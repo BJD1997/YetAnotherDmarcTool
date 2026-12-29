@@ -214,3 +214,55 @@ async def test_wizard_done_is_remembered(api):
     assert (await client.get(BASE)).json()["wizard_done"] is False
     assert (await client.post(f"{BASE}/wizard-done")).status_code == 204
     assert (await client.get(BASE)).json()["wizard_done"] is True
+
+
+IMAP = {
+    "hosted_reports_imap_host": "imap.example.com", "hosted_reports_imap_username": "reports",
+    "hosted_reports_imap_password": "first",
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("hosted_reports_imap_host", "imap.other.example"), ("hosted_reports_imap_host", None),
+        ("hosted_reports_imap_port", 1993), ("hosted_reports_imap_username", "other"),
+    ],
+)
+async def test_the_saved_imap_password_is_not_sent_elsewhere(api, key, value):
+    client, owner_factory = api
+    await _unlock(client, await _signed_in(client, owner_factory))
+    url = f"{BASE}/report_mailbox"
+    assert (await client.put(url, json={"values": IMAP})).status_code == 200
+    before = getattr(settings, key)
+
+    refused = await client.put(url, json={"values": {key: value}})
+    assert refused.status_code == 422
+    assert "Enter the password again" in refused.json()["detail"]
+    assert getattr(settings, key) == before
+
+    # The same value, and other fields, don't need it.
+    assert (await client.put(url, json={"values": {key: before, "hosted_reports_imap_folder": "Reports"}})).status_code == 200
+    assert (await client.put(url, json={"values": {key: value, "hosted_reports_imap_password": "second"}})).status_code == 200
+    assert settings.hosted_reports_imap_password == "second"
+
+
+async def test_removing_the_imap_password_allows_another_server(api):
+    client, owner_factory = api
+    await _unlock(client, await _signed_in(client, owner_factory))
+    url = f"{BASE}/report_mailbox"
+    await client.put(url, json={"values": IMAP})
+    change = {"hosted_reports_imap_host": "imap.other.example", "hosted_reports_imap_password": None}
+    assert (await client.put(url, json={"values": change})).status_code == 200
+    assert settings.hosted_reports_imap_password is None
+
+
+async def test_an_imap_password_from_the_environment_stays_with_its_server(api, monkeypatch):
+    client, owner_factory = api
+    await _unlock(client, await _signed_in(client, owner_factory))
+    monkeypatch.setattr(server_settings, "_FROM_ENV", frozenset({"hosted_reports_imap_password"}))
+    monkeypatch.setattr(settings, "hosted_reports_imap_password", "from-env")
+    response = await client.put(f"{BASE}/report_mailbox", json={"values": {"hosted_reports_imap_host": "imap.other.example"}})
+    assert response.status_code == 422
+    assert "environment" in response.json()["detail"]
+    assert settings.hosted_reports_imap_host is None
