@@ -74,7 +74,7 @@ def by_network(monkeypatch):
     def fake(record, own_domain):
         if record.ptr:
             return SenderName("host.example", "host.example", None, "ptr")
-        net = streams.network(record.source_ip)
+        net = streams.network_of(record.source_ip)
         return SenderName("ip:" + net, net, None, "ip")
 
     monkeypatch.setattr(streams, "name_sender", fake)

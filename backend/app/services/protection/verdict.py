@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.services.protection import sender_map
-from app.services.protection.streams import FRAGMENT_MAX_DAYS, POOL_KEY, POOL_MIN_NETWORKS, network
+from app.services.protection.streams import FRAGMENT_MAX_DAYS, POOL_KEY, POOL_MIN_NETWORKS, network_of
 from app.services.protection.types import Judgement, Record, Stream, Verdict
 
 # Kinds that pass on other people's mail.
@@ -392,7 +392,7 @@ def _forged(stream: Stream, f: Features) -> Judgement | None:
 
 def _pool(stream: Stream, f: Features, review: str | None) -> Judgement:
     """The scattered unnamed fragments, judged as one."""
-    networks = len({network(r.source_ip) for r in stream.records})
+    networks = len({network_of(r.source_ip) for r in stream.records})
     blocked = f.fail_blocked >= BLOCKED_SHARE * f.failing
     seen = (
         f"{_plural(f.volume, 'message')} from {_plural(networks, 'separate network')} without a server name, "

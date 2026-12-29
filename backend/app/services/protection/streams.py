@@ -5,7 +5,7 @@ are merged into one stream, so they are judged together."""
 
 from collections.abc import Collection, Iterable
 
-from app.services.protection.naming import network as network
+from app.services.protection.naming import network_of
 from app.services.protection.naming import name_sender
 from app.services.protection.types import Record, SenderName, Stream
 
