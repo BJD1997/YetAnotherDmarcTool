@@ -89,7 +89,7 @@ def _is_own(domain: str, own: str) -> bool:
     return own.endswith("." + domain) and sender_map.base_domain(own) == sender_map.base_domain(domain)
 
 
-def _network(ip: str) -> str:
+def network(ip: str) -> str:
     try:
         addr = ipaddress.ip_address(ip.strip())
     except ValueError:
@@ -114,5 +114,5 @@ def name_sender(record: Record, own_domain: str) -> SenderName:
     if candidates:
         return _unmapped(*candidates[0])
 
-    network = _network(record.source_ip)
+    network = network(record.source_ip)
     return SenderName("ip:" + network, network, None, "ip")

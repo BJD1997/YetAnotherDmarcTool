@@ -106,3 +106,16 @@ def test_every_failing_sender_is_named_largest_first():
     )
     assert d.policy == "quarantine"
     assert [r.split(" had ")[0] for r in d.reasons] == ["Exact Online", "Microsoft 365"]
+
+
+def test_scattered_pool_never_triggers_a_step_back():
+    from app.services.protection.watch import known_senders
+
+    pool = Stream("example.nl", SenderName("pool:unnamed", "Scattered unnamed servers", None, "ip"), [rec("203.0.113.5", 50, passes=False, days_after=-5)])
+    for verdict in (Verdict.forged, Verdict.unexplained, Verdict.yours):
+        before_step = [*BEFORE, (pool, Judgement(verdict, 0.9, ()))]
+        assert "pool:unnamed" not in known_senders(before_step, {"pool:unnamed": "approved"})
+        after = [rec(M365, 100), rec("203.0.113.5", 80, passes=False, disposition="reject"), rec("198.51.100.4", 30, passes=False, disposition="reject")]
+        assert should_step_back(
+            judged_before=before_step, records_after=after, domain="example.nl", previous_policy="none", stepped_on=STEP
+        ) is None

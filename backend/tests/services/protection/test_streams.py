@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from app.services.protection import streams
-from app.services.protection.types import Record, SenderName
+from app.services.protection.types import DkimAuth, Record, SenderName, SpfAuth
 
 DAY = date(2026, 12, 1)
 
@@ -58,3 +58,99 @@ def test_own_domain_is_passed_to_naming(monkeypatch):
 
 def test_no_records():
     assert streams.build_streams("example.nl", []) == []
+
+
+# --- the pool of scattered unnamed servers
+
+
+def frag(ip, day=0, count=4, **kw):
+    fields = dict(envelope_from=None, disposition="none", dkim_aligned=False, spf_aligned=False)
+    fields.update(kw)
+    return Record(date(2026, 12, 1 + day), "google.com", ip, count, "example.nl", **fields)
+
+
+@pytest.fixture
+def by_network(monkeypatch):
+    def fake(record, own_domain):
+        if record.ptr:
+            return SenderName("host.example", "host.example", None, "ptr")
+        net = streams.network(record.source_ip)
+        return SenderName("ip:" + net, net, None, "ip")
+
+    monkeypatch.setattr(streams, "name_sender", fake)
+
+
+def keys(result):
+    return [s.sender.key for s in result]
+
+
+def test_scattered_fragments_become_one_stream(by_network):
+    records = [frag(f"198.18.{n}.7", day=n % 2) for n in range(12)]
+    result = streams.build_streams("example.nl", records)
+    assert keys(result) == ["pool:unnamed"]
+    assert (result[0].volume, result[0].sender.name, result[0].sender.source) == (48, "Scattered unnamed servers", "ip")
+
+
+def test_one_or_two_fragments_stay_separate(by_network):
+    result = streams.build_streams("example.nl", [frag("198.18.1.7"), frag("198.18.2.7")])
+    assert keys(result) == ["ip:198.18.1.0/24", "ip:198.18.2.0/24"]
+
+
+def test_network_that_comes_back_stays_its_own_stream(by_network):
+    """What a forgotten server of the customer looks like."""
+    scattered = [frag(f"198.18.{n}.7") for n in range(5)]
+    recurring = [frag("203.0.113.9", day=d, count=1) for d in (0, 10, 20)]
+    two_days = [frag("203.0.114.9", day=d, count=1) for d in (0, 10)]
+    result = streams.build_streams("example.nl", scattered + recurring + two_days)
+    assert keys(result) == ["pool:unnamed", "ip:203.0.113.0/24"]
+    assert result[0].volume == 22
+
+
+def test_anything_passing_keeps_a_network_out(by_network):
+    scattered = [frag(f"198.18.{n}.7") for n in range(5)]
+    cases = [
+        frag("203.0.1.9", dkim_aligned=True),
+        frag("203.0.2.9", spf=(SpfAuth("example.nl", "mfrom", "pass"),)),
+        frag("203.0.3.9", spf=(SpfAuth("mail.host.example", "helo", "pass"),)),
+        frag("203.0.4.9", dkim=(DkimAuth("sub.example.nl", "s", "pass"),)),
+    ]
+    result = streams.build_streams("example.nl", scattered + cases)
+    assert sorted(keys(result)) == ["ip:203.0.1.0/24", "ip:203.0.2.0/24", "ip:203.0.3.0/24", "ip:203.0.4.0/24", "pool:unnamed"]
+
+
+def test_one_passing_row_keeps_the_whole_network_out(by_network):
+    scattered = [frag(f"198.18.{n}.7") for n in range(5)]
+    mixed = [frag("203.0.1.9"), frag("203.0.1.10", spf_aligned=True)]
+    result = streams.build_streams("example.nl", scattered + mixed)
+    assert "ip:203.0.1.0/24" in keys(result)
+
+
+def test_named_servers_are_never_pooled(by_network):
+    records = [frag(f"198.18.{n}.7", ptr=f"vps{n}.host.example") for n in range(5)]
+    assert keys(streams.build_streams("example.nl", records)) == ["host.example"]
+
+
+def test_own_bounce_address_or_fake_signature_keeps_nothing_out(by_network):
+    """Both are free to write, so a forger could hold a domain open with them."""
+    records = [frag(f"198.18.{n}.7") for n in range(3)]
+    records.append(frag("203.0.1.9", envelope_from="example.nl", spf=(SpfAuth("example.nl", "mfrom", "softfail"),)))
+    records.append(frag("203.0.2.9", dkim=(DkimAuth("example.nl", "s", "fail"),)))
+    assert keys(streams.build_streams("example.nl", records)) == ["pool:unnamed"]
+
+
+def test_one_off_server_without_any_identity_hides_in_the_pool(by_network):
+    """The stated limit: a yearly run from a server with no name, SPF or DKIM."""
+    forgers = [frag(f"198.18.{n}.7") for n in range(10)]
+    yearly_run = [frag("203.0.113.9", count=300, envelope_from="example.nl")]
+    assert keys(streams.build_streams("example.nl", forgers + yearly_run)) == ["pool:unnamed"]
+    # Reviewed, it is judged by itself.
+    kept = streams.build_streams("example.nl", forgers + yearly_run, keep={"ip:203.0.113.0/24": "approved"})
+    assert keys(kept) == ["ip:203.0.113.0/24", "pool:unnamed"]
+    # Alone, it is not pooled.
+    assert keys(streams.build_streams("example.nl", yearly_run)) == ["ip:203.0.113.0/24"]
+
+
+def test_kept_networks_do_not_count_towards_the_pool(by_network):
+    records = [frag(f"198.18.{n}.7") for n in range(3)]
+    result = streams.build_streams("example.nl", records, keep=["ip:198.18.0.0/24"])
+    assert "pool:unnamed" not in keys(result)

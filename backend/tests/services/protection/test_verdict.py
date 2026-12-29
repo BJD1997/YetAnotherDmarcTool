@@ -95,7 +95,7 @@ def test_clean_m365_is_yours():
     assert j.verdict is Verdict.yours
     assert j.confidence > 0.9
     assert j.fix is None
-    assert "450 of 450 messages pass DMARC" in j.reasons[0]
+    assert "450 of 450 messages passed DMARC" in j.reasons[0]
 
 
 def test_small_stream_with_one_failure_is_yours():
@@ -112,7 +112,7 @@ def test_mostly_passing_names_the_failing_rest():
     s = stream(SENDGRID, [aligned(d, "149.72.1.1", 9) for d in range(10)] + [rec(d, "149.72.1.1", 1, spf=[SpfAuth("sendgrid.net", "mfrom", "pass")]) for d in range(10)])
     j = judge(s)
     assert j.verdict is Verdict.yours
-    assert any("other 10 fail" in r for r in j.reasons)
+    assert any("remaining 10 messages failed" in r for r in j.reasons)
     assert j.confidence < judge(stream(SENDGRID, [aligned(d, "149.72.1.1", 10) for d in range(10)])).confidence
 
 
@@ -234,8 +234,8 @@ def test_mixed_provider_stream_mostly_forwarded_says_so():
 # --- forged
 
 
-def test_burst_from_unnamed_addresses_is_forged():
-    records = [plain(0, f"203.0.113.{i}", 40, reporter=["google.com", "yahoo.com"][i % 2]) for i in range(8)]
+def test_blocked_burst_from_unnamed_addresses_is_forged():
+    records = [plain(0, f"203.0.113.{i}", 40, reporter=["google.com", "yahoo.com"][i % 2], disp="reject" if i % 2 else "none") for i in range(8)]
     j = judge(stream(UNNAMED, records))
     assert j.verdict is Verdict.forged
     assert j.fix is None
@@ -251,7 +251,7 @@ def test_receivers_blocking_by_themselves_adds_weight():
 
 def test_forged_envelope_in_own_domain_from_unnamed_burst_is_forged():
     """Forgers usually put the customer's domain in the bounce address too."""
-    records = [rec(0, f"203.0.113.{i}", 50, env=DOMAIN, spf=[SpfAuth(DOMAIN, "mfrom", "fail")]) for i in range(4)]
+    records = [rec(0, f"203.0.113.{i}", 50, env=DOMAIN, disp="quarantine", spf=[SpfAuth(DOMAIN, "mfrom", "fail")]) for i in range(4)]
     assert judge(stream(UNNAMED, records)).verdict is Verdict.forged
 
 
@@ -385,3 +385,72 @@ def test_reasons_are_one_to_four_sentences():
         j = judge(s)
         assert 1 <= len(j.reasons) <= 4
         assert 0 <= j.confidence <= 1
+
+
+# --- a new server and the scattered pool
+
+
+def test_new_unnamed_server_without_receiver_blocks_is_unexplained():
+    """Could be the customer's new server on its first days."""
+    burst = [plain(d, f"203.0.113.{i}", 40) for d in range(2) for i in range(4)]
+    assert judge(stream(UNNAMED, burst)).verdict is Verdict.unexplained
+    recurring = [plain(d, "203.0.113.5", 40) for d in range(5)]
+    assert judge(stream(UNNAMED, recurring)).verdict is Verdict.unexplained
+
+
+def test_blocks_under_an_enforcing_policy_are_not_the_receivers_choice():
+    records = [plain(0, f"203.0.113.{i}", 40, disp="quarantine", p="quarantine") for i in range(8)]
+    assert judge(stream(UNNAMED, records)).verdict is Verdict.unexplained
+
+
+def pool(networks, count=4, **kw):
+    from app.services.protection.streams import POOL
+
+    return stream(POOL, [plain(n % 3, f"198.18.{n}.7", count, **kw) for n in range(networks)])
+
+
+def test_pool_of_many_networks_is_forged():
+    j = judge(pool(27, count=12))
+    assert j.verdict is Verdict.forged
+    assert j.reasons[0] == (
+        "324 messages from 27 separate networks without a server name, none seen on more than 2 days, "
+        "none passing any check for any domain."
+    )
+    assert j.fix is None
+
+
+def test_pool_of_one_or_two_networks_is_unexplained():
+    assert judge(pool(2)).verdict is Verdict.unexplained
+    j = judge(pool(1, count=1))
+    assert j.verdict is Verdict.unexplained
+    assert j.reasons[0].startswith("1 message from 1 separate network without")
+
+
+def test_pool_blocked_by_receivers_is_forged_and_surer():
+    assert judge(pool(2, disp="reject")).verdict is Verdict.forged
+    assert judge(pool(27, disp="reject")).confidence > judge(pool(27)).confidence
+
+
+def test_pool_is_never_real_whatever_the_review():
+    for review in ("approved", "ignored", "archived"):
+        assert judge(pool(27), {"pool:unnamed": review}).verdict is Verdict.forged
+        assert judge(pool(1), {"pool:unnamed": review}).verdict is Verdict.unexplained
+    assert judge(pool(1), {"pool:unnamed": "blocked"}).verdict is Verdict.forged
+
+
+# --- wording with one and with many
+
+
+def test_plural_forms():
+    one = judge(stream(M365, [aligned(0, count=1)]))
+    assert one.reasons == (
+        "1 of 1 message passed DMARC (1 with your DKIM signature, 1 from servers in your SPF).",
+        "Seen on 1 day at 1 receiver from 1 address.",
+    )
+    many = judge(stream(M365, [aligned(d, f"40.107.1.{d}", 700, reporter=f"r{d}") for d in range(2)]))
+    assert many.reasons == (
+        "1,400 of 1,400 messages passed DMARC (1,400 with your DKIM signature, 1,400 from servers in your SPF).",
+        "Seen on 2 days at 2 receivers from 2 addresses.",
+    )
+    rest = judge(stream(M365, [aligned(0, count=9), plain(0, "40.107.1.1"), plain(1, "40.107.1.1")]))
+    assert "The remaining 2 messages failed" in rest.reasons[1]

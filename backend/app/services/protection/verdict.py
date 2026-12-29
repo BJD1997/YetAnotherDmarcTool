@@ -5,6 +5,10 @@ forger with their own SendGrid account) looks the same in reports as the
 customer's own badly set up mail. It is judged misconfigured, so real mail
 is never called forged; the operator confirms the sender.
 
+Limit: a one-off server of the customer with no name, no SPF and no DKIM
+has no identity at all. Among scattered forgeries it is judged with them;
+big receivers already refuse such mail.
+
 Only forged and forwarded let a stricter policy through, so those two need
 evidence. A doubt ends in unexplained."""
 
@@ -15,6 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.services.protection import sender_map
+from app.services.protection.streams import FRAGMENT_MAX_DAYS, POOL_KEY, POOL_MIN_NETWORKS, network
 from app.services.protection.types import Judgement, Record, Stream, Verdict
 
 # Kinds that pass on other people's mail.
@@ -114,6 +119,15 @@ def _other_auth(record: Record, own: str) -> list[str]:
     return [d for d in spf + dkim if d and not _is_own(d, own)]
 
 
+def has_forwarding_evidence(record: Record, domain: str) -> bool:
+    """The receiver said so, or the customer's own DKIM signature is there but broken."""
+    if FORWARD_REASONS.intersection(record.reasons):
+        return True
+    own = _clean(domain)
+    own_sigs = [a for a in record.dkim if _is_own(_clean(a.domain), own)]
+    return bool(own_sigs) and not any(a.result == "pass" for a in own_sigs)
+
+
 def features(stream: Stream) -> Features:
     own = _clean(stream.domain)
     sender_is_service = stream.sender.key.startswith("svc:") and stream.sender.kind in SERVICE_KINDS
@@ -203,11 +217,11 @@ def _confidence(base: float, volume: int) -> float:
 
 
 def _plural(n: int, word: str) -> str:
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+    return f"{n:,} {word}" if n == 1 else f"{n:,} {word}{'es' if word.endswith('s') else 's'}"
 
 
 def _of(n: int, total: int) -> str:
-    return f"{n} of {_plural(total, 'message')}"
+    return f"{n:,} of {_plural(total, 'message')}"
 
 
 def _spread(f: Features) -> str:
@@ -237,11 +251,11 @@ def _reviewed(stream: Stream, f: Features, review: str | None) -> Judgement | No
     if review != "approved":
         return None
     if f.pass_share >= MOSTLY_SHARE:
-        return Judgement(Verdict.yours, 1.0, ("You approved this sender.", f"{_of(f.passing, f.volume)} pass DMARC."))
+        return Judgement(Verdict.yours, 1.0, ("You approved this sender.", f"{_of(f.passing, f.volume)} passed DMARC."))
     return Judgement(
         Verdict.misconfigured,
         1.0,
-        ("You approved this sender.", f"{_of(f.failing, f.volume)} fail DMARC and a stricter policy would block them."),
+        ("You approved this sender.", f"{_of(f.failing, f.volume)} failed DMARC; a stricter policy blocks such mail."),
         _fix(stream, f, sure=True),
     )
 
@@ -256,41 +270,41 @@ def _passing(stream: Stream, f: Features) -> Judgement | None:
             Verdict.forwarded,
             _confidence(0.6, f.volume),
             (
-                f"{_of(f.dkim_only, f.volume)} pass only through your own DKIM signature; {name}'s servers are not in your SPF.",
+                f"{_of(f.dkim_only, f.volume)} passed only through your own DKIM signature; {name}'s servers are not in your SPF.",
                 f"Small numbers from many addresses: {name} passes on mail you sent to its users.",
                 _spread(f),
             ),
         )
-    how = f"{f.dkim_aligned} with your DKIM signature, {f.spf_aligned} from servers in your SPF"
+    how = f"{f.dkim_aligned:,} with your DKIM signature, {f.spf_aligned:,} from servers in your SPF"
     if f.pass_share >= YOURS_SHARE or (f.failing <= 1 and f.passing >= SMALL_STREAM_PASSES):
-        return Judgement(Verdict.yours, _confidence(0.95, f.volume), (f"{_of(f.passing, f.volume)} pass DMARC ({how}).", _spread(f)))
+        return Judgement(Verdict.yours, _confidence(0.95, f.volume), (f"{_of(f.passing, f.volume)} passed DMARC ({how}).", _spread(f)))
     if _most(f.fail_reasoned, f.failing) or _most(f.fail_own_dkim, f.failing) or kind in FORWARDER_KINDS:
-        rest = f"The other {f.failing} fail; they look passed on by {name}, not sent by you."
+        rest = f"The remaining {_plural(f.failing, 'message')} failed and looked passed on by {name}, not sent by you."
     else:
-        rest = f"The other {f.failing} fail and a stricter policy would block them."
-    return Judgement(Verdict.yours, _confidence(0.8, f.volume), (f"{_of(f.passing, f.volume)} pass DMARC ({how}).", rest, _spread(f)))
+        rest = f"The remaining {_plural(f.failing, 'message')} failed; a stricter policy blocks such mail."
+    return Judgement(Verdict.yours, _confidence(0.8, f.volume), (f"{_of(f.passing, f.volume)} passed DMARC ({how}).", rest, _spread(f)))
 
 
 def _mixed_note(f: Features) -> tuple[str, ...]:
     if f.passing < MIXED_SHARE * f.volume:
         return ()
-    return (f"Mixed: {_of(f.passing, f.volume)} pass DMARC, judged on the larger failing part.",)
+    return (f"Mixed: {_of(f.passing, f.volume)} passed DMARC; judged on the failing part.",)
 
 
 def _forwarded(stream: Stream, f: Features) -> Judgement | None:
     name, forwarder = stream.sender.name, stream.sender.kind in FORWARDER_KINDS
     if _most(f.fail_reasoned, f.failing):
         what = "a mailing list" if _most(f.fail_mailing_list, f.fail_reasoned) else "forwarded"
-        reasons = [f"Receivers marked {_of(f.fail_reasoned, f.failing)} that fail as {what}."]
+        reasons = [f"Receivers marked {_of(f.fail_reasoned, f.failing)} that failed as {what}."]
         if f.fail_own_dkim:
-            reasons.append(f"{f.fail_own_dkim} carry your own DKIM signature, broken on the way.")
+            reasons.append(f"{f.fail_own_dkim:,} carried your own DKIM signature, broken on the way.")
         return Judgement(Verdict.forwarded, _confidence(0.9, f.volume), (*reasons, _spread(f), *_mixed_note(f)))
     if _most(f.fail_own_dkim, f.failing) and (f.fail_reasoned or (forwarder and f.small_numbers)):
         return Judgement(
             Verdict.forwarded,
             _confidence(0.75, f.volume),
             (
-                f"{_of(f.fail_own_dkim, f.failing)} that fail carry your own DKIM signature, broken on the way.",
+                f"{_of(f.fail_own_dkim, f.failing)} that failed carried your own DKIM signature, broken on the way.",
                 f"{name} passes on mail: the message was changed after you sent it.",
                 _spread(f),
                 *_mixed_note(f),
@@ -301,7 +315,7 @@ def _forwarded(stream: Stream, f: Features) -> Judgement | None:
             Verdict.forwarded,
             _confidence(0.55, f.volume),
             (
-                f"{_of(f.fail_other_auth, f.failing)} that fail were sent on under {name}'s own bounce address.",
+                f"{_of(f.fail_other_auth, f.failing)} that failed came under {name}'s own bounce address.",
                 f"Small numbers from many addresses: {name} passes on mail for its users.",
                 _spread(f),
                 *_mixed_note(f),
@@ -319,14 +333,14 @@ def _misconfigured(stream: Stream, f: Features) -> Judgement | None:
     if _most(f.fail_service_auth, f.failing):
         return result(
             0.7,
-            f"{_of(f.fail_service_auth, f.failing)} that fail were sent by {f.service} under its own name, not signed for {stream.domain}.",
+            f"{_of(f.fail_service_auth, f.failing)} that failed came from {f.service} under its own name, not signed for {stream.domain}.",
             f"Reports cannot show whose {f.service} account it is: confirm it is yours.",
             _spread(f),
         )
     if _most(f.fail_ptr_own, f.failing):
         return result(
             0.85,
-            f"{_of(f.fail_ptr_own, f.failing)} that fail come from a server named in {stream.domain}.",
+            f"{_of(f.fail_ptr_own, f.failing)} that failed came from a server named in {stream.domain}.",
             "It is not in your SPF record and does not sign with DKIM.",
             _spread(f),
         )
@@ -336,15 +350,15 @@ def _misconfigured(stream: Stream, f: Features) -> Judgement | None:
     if _most(f.fail_envelope_own, f.failing) and confirmed_server and not f.burst and f.fail_blocked < BLOCKED_SHARE * f.failing:
         return result(
             0.6,
-            f"{_of(f.fail_envelope_own, f.failing)} that fail use a bounce address in {stream.domain}, from servers not in your SPF record.",
+            f"{_of(f.fail_envelope_own, f.failing)} that failed used a bounce address in {stream.domain}, from servers not in your SPF record.",
             f"{sender.name} sends steadily from {_plural(f.ips, 'address')}: it looks like a server you use but did not list.",
             _spread(f),
         )
     if f.passing >= MIXED_SHARE * f.volume:
         return result(
             0.6,
-            f"{_of(f.passing, f.volume)} pass DMARC, so you use {sender.name}.",
-            f"The other {f.failing} fail: part of what you send there is not set up for {stream.domain}.",
+            f"{_of(f.passing, f.volume)} passed DMARC, so you use {sender.name}.",
+            f"The remaining {_plural(f.failing, 'message')} failed: part of what you send there is not set up for {stream.domain}.",
             _spread(f),
         )
     return None
@@ -353,22 +367,22 @@ def _misconfigured(stream: Stream, f: Features) -> Judgement | None:
 def _forged(stream: Stream, f: Features) -> Judgement | None:
     if f.passing > FORGED_MAX_PASS * f.volume or f.fail_service_auth or f.fail_ptr_own or _most(f.fail_own_dkim, f.failing):
         return None
-    score, reasons = 0, []
+    # Without receivers blocking it themselves, a new server of the customer looks the same.
+    if f.fail_blocked < BLOCKED_SHARE * f.failing:
+        return None
+    score, reasons = 2, [f"Receivers already blocked {_of(f.fail_blocked, f.failing)} by their own choice."]
     if f.fail_no_auth >= NO_AUTH_SHARE * f.failing:
         score += 2
-        reasons.append(f"{_of(f.fail_no_auth, f.failing)} pass no check for any domain.")
+        reasons.append(f"{_of(f.fail_no_auth, f.failing)} passed no check for any domain.")
     if stream.sender.source == "ip":
         score += 2
         reasons.append("The servers have no confirmed name.")
     elif stream.sender.kind == "ISP":
         score += 1
         reasons.append(f"The servers are on an access network ({stream.sender.name}).")
-    if f.fail_blocked >= BLOCKED_SHARE * f.failing:
-        score += 2
-        reasons.append(f"Receivers already blocked {_of(f.fail_blocked, f.failing)} by their own choice.")
     if f.burst:
         score += 1
-        reasons.append(f"Burst: {f.volume} messages on {_plural(f.days, 'day')}, {round(f.top_day_share * 100)}% on one day.")
+        reasons.append(f"Burst: {_plural(f.volume, 'message')} on {_plural(f.days, 'day')}, {round(f.top_day_share * 100)}% on the busiest day.")
     if f.steady:
         score -= 1
     if score < FORGED_SCORE:
@@ -376,12 +390,32 @@ def _forged(stream: Stream, f: Features) -> Judgement | None:
     return Judgement(Verdict.forged, _confidence(min(0.95, 0.5 + 0.1 * score), f.volume), tuple(reasons[:4]))
 
 
+def _pool(stream: Stream, f: Features, review: str | None) -> Judgement:
+    """The scattered unnamed fragments, judged as one."""
+    networks = len({network(r.source_ip) for r in stream.records})
+    blocked = f.fail_blocked >= BLOCKED_SHARE * f.failing
+    seen = (
+        f"{_plural(f.volume, 'message')} from {_plural(networks, 'separate network')} without a server name, "
+        f"none seen on more than {FRAGMENT_MAX_DAYS} days, none passing any check for any domain."
+    )
+    reasons = [seen]
+    if blocked:
+        reasons.append(f"Receivers already blocked {_of(f.fail_blocked, f.failing)} by their own choice.")
+    if review == "blocked":
+        return Judgement(Verdict.forged, 1.0, ("You blocked these senders.", seen))
+    if networks >= POOL_MIN_NETWORKS or blocked:
+        reasons.append("Real senders come back from the same servers; forgers keep moving.")
+        return Judgement(Verdict.forged, _confidence(0.95 if blocked else 0.85, f.volume), tuple(reasons))
+    reasons.append("Too few networks to tell a forger from a one-off server of yours.")
+    return Judgement(Verdict.unexplained, _confidence(0.3, f.volume), tuple(reasons))
+
+
 def _unexplained(stream: Stream, f: Features) -> Judgement:
-    reasons = [f"{_of(f.failing, f.volume)} fail DMARC and nothing shows who sent them."]
+    reasons = [f"{_of(f.failing, f.volume)} failed DMARC and nothing shows who sent them."]
     if f.fail_other_auth:
-        reasons.append(f"{f.fail_other_auth} passed a check for a domain that is not yours and not a known service; that proves nothing.")
+        reasons.append(f"{f.fail_other_auth:,} passed a check for a domain that is not yours and not a known service; that proves nothing.")
     elif f.fail_own_dkim:
-        reasons.append(f"{f.fail_own_dkim} carry a broken DKIM signature of your domain: forwarded mail or an imitation.")
+        reasons.append(f"{f.fail_own_dkim:,} carried a broken DKIM signature of your domain: forwarded mail or an imitation.")
     reasons.append(_spread(f))
     if f.days == 1:
         reasons.append("One day is too little to judge.")
@@ -394,8 +428,11 @@ def judge(stream: Stream, reviews: Mapping[str, str] | None = None) -> Judgement
     f = features(stream)
     if f.volume == 0:
         return Judgement(Verdict.unexplained, 0.0, ("No messages.",))
+    review = (reviews or {}).get(stream.sender.key)
+    if stream.sender.key == POOL_KEY:
+        return _pool(stream, f, review)
     return (
-        _reviewed(stream, f, (reviews or {}).get(stream.sender.key))
+        _reviewed(stream, f, review)
         or _passing(stream, f)
         or _forwarded(stream, f)
         or _misconfigured(stream, f)

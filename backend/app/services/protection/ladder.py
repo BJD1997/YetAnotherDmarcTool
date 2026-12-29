@@ -22,7 +22,12 @@ from app.services.rating.thresholds import (
 )
 
 NEXT_POLICY = {"none": "quarantine", "quarantine": "reject"}
-MAX_SENDERS_NAMED = 5
+MAX_SENDERS_NAMED = 3  # per kind of reason
+MAX_REASONS = 6
+# A real sender's old failures stop counting after a clean run this long.
+CLEAN_RUN_MIN_DAYS = 14
+CLEAN_RUN_MIN_MAIL_DAYS = 3
+CLEAN_RUN_MIN_MESSAGES = 10
 
 Judged = list[tuple[Stream, Judgement]]
 
@@ -48,6 +53,10 @@ def within_window(judged: Judged, today: date, window_days: int) -> Judged:
 
 def _n(count: int, noun: str = "message") -> str:
     return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
+
+def _count(count: int) -> str:
+    return "counts" if count == 1 else "count"
 
 
 def _capped(reasons: list[tuple[int, str]], what: str) -> list[str]:
@@ -82,40 +91,103 @@ def shows_mailing_list(stream: Stream) -> bool:
     return any("mailing_list" in record.reasons for record in stream.records)
 
 
-def _sender_holds(judged: Judged, next_policy: str) -> list[str]:
-    unexplained = [
-        (
-            stream.volume,
-            f"{stream.sender.name} sent {_n(stream.volume)} and it is not clear whose mail this is; "
-            "approve or block it first.",
-        )
-        for stream, judgement in judged
-        if judgement.verdict == Verdict.unexplained
-    ]
+def _real_hits(judged: Judged, policy: str) -> dict[str, dict[date, int]]:
+    """Per sender and day, the messages that count as a real sender's mail hit."""
+    hits: dict[str, dict[date, int]] = {}
+    for h in simulate(judged, policy).hits:
+        if h.verdict in REAL:
+            days = hits.setdefault(h.sender_key, {})
+            days[h.day] = days.get(h.day, 0) + h.messages
+    return hits
 
-    hit: dict[str, int] = {}
-    last_hit: dict[str, date] = {}
-    for h in simulate(judged, next_policy).hits:
-        hit[h.sender_key] = hit.get(h.sender_key, 0) + h.messages
-        last_hit[h.sender_key] = max(h.day, last_hit.get(h.sender_key, h.day))
 
-    real = []
+def fixed_since(stream: Stream, hit_days: dict[date, int]) -> date | None:
+    """First day of the clean run after the sender's last hit, when that run
+    is long enough to call the sender fixed. A sender that stopped mailing
+    after failing has no clean run."""
+    if not hit_days:
+        return None
+    last_hit = max(hit_days)
+    clean = [r for r in stream.records if r.day > last_hit]
+    if not clean:
+        return None
+    days = {r.day for r in clean}
+    long_enough = (max(days) - min(days)).days + 1 >= CLEAN_RUN_MIN_DAYS
+    if long_enough and len(days) >= CLEAN_RUN_MIN_MAIL_DAYS and sum(r.count for r in clean) >= CLEAN_RUN_MIN_MESSAGES:
+        return min(days)
+    return None
+
+
+def _real_holds(judged: Judged, next_policy: str) -> tuple[list[str], list[str]]:
+    """Hold lines for real senders that would be hit, and notes on fixed ones."""
+    hits = _real_hits(judged, next_policy)
+    holds, notes = [], []
     for stream, judgement in judged:
-        count = hit.get(stream.sender.key, 0)
-        if judgement.verdict not in REAL or not count:
+        hit_days = hits.get(stream.sender.key)
+        if judgement.verdict not in REAL or not hit_days:
             continue
-        if judgement.verdict == Verdict.misconfigured:
-            text = f"{stream.sender.name} sent {_n(count)} that would be blocked; fix its setup first."
+        name, count = stream.sender.name, sum(hit_days.values())
+        since = fixed_since(stream, hit_days)
+        if since:
+            notes.append(
+                (count, f"{name}: fixed since {since.isoformat()}; {_n(count, 'earlier failure')} no longer {_count(count)}.")
+            )
+        elif judgement.verdict == Verdict.misconfigured:
+            text = f"{name} sent {_n(count)} that would be blocked; fix its setup first."
             if judgement.fix:
                 text += f" {judgement.fix}"
+            holds.append((count, text))
         else:
-            text = (
-                f"{stream.sender.name} is a known sender, but {count:,} of its {_n(stream.volume)} failed "
-                f"the check and would be blocked (last on {last_hit[stream.sender.key].isoformat()})."
+            holds.append(
+                (
+                    count,
+                    f"{name} is a known sender, but {count:,} of its {_n(stream.volume)} failed "
+                    f"the check and would be blocked (last on {max(hit_days).isoformat()}).",
+                )
             )
-        real.append((count, text))
+    return _capped(holds, "with mail that would be blocked"), [text for _, text in sorted(notes, key=lambda item: -item[0])]
 
-    return _capped(unexplained, "are not explained") + _capped(real, "would have mail blocked")
+
+def _unexplained_holds(judged: Judged, today: date, quiet_days: int) -> tuple[list[str], list[str]]:
+    """Hold lines for unexplained senders seen lately, and one note on those
+    that stayed away."""
+    recent, quiet = [], []
+    for stream, judgement in judged:
+        if judgement.verdict != Verdict.unexplained:
+            continue
+        away = (today - max(r.day for r in stream.records)).days
+        if away > quiet_days:
+            quiet.append((stream.volume, away, stream.sender.name))
+        else:
+            recent.append(
+                (
+                    stream.volume,
+                    f"{stream.sender.name} sent {_n(stream.volume)} and it is not clear whose mail this is; "
+                    "approve or block it first.",
+                )
+            )
+    notes = []
+    if len(quiet) == 1:
+        volume, away, name = quiet[0]
+        notes.append(f"Not seen again for {away} days: {name}, {_n(volume)}. Stepping up will block it if it returns.")
+    elif quiet:
+        quiet.sort(key=lambda item: -item[0])
+        names = ", ".join(f"{name} ({_n(volume)})" for volume, _, name in quiet[:MAX_SENDERS_NAMED])
+        if len(quiet) > MAX_SENDERS_NAMED:
+            names += f" and {_n(len(quiet) - MAX_SENDERS_NAMED, 'other')}"
+        notes.append(
+            f"Not seen again for {min(away for _, away, _ in quiet)} days or more: {names}. "
+            "Stepping up will block them if they return."
+        )
+    return _capped(recent, "not explained"), notes
+
+
+def _short(reasons: list[str]) -> tuple[str, ...]:
+    """Reasons come most important first; past MAX_REASONS the tail is summed up."""
+    if len(reasons) <= MAX_REASONS:
+        return tuple(reasons)
+    rest = len(reasons) - (MAX_REASONS - 1)
+    return (*reasons[: MAX_REASONS - 1], f"And {rest} more points.")
 
 
 def _data_hold(judged: Judged, window_days: int, min_messages: int) -> str | None:
@@ -151,32 +223,37 @@ def _stability_hold(judged: Judged, current: str, today: date, policy_since: dat
 
 
 def _reject_holds(judged: Judged) -> list[str]:
-    hit: dict[str, int] = {}
+    passed_on: dict[str, int] = {}
     for h in simulate(judged, "reject").hits:
-        hit[h.sender_key] = hit.get(h.sender_key, 0) + h.messages
+        if h.verdict == Verdict.forwarded:
+            passed_on[h.sender_key] = passed_on.get(h.sender_key, 0) + h.messages
 
     lists, forwarded, spf_only = [], [], []
     for stream, judgement in judged:
         name = stream.sender.name
+        count = passed_on.get(stream.sender.key, 0)
         if judgement.verdict == Verdict.forwarded:
-            count = hit.get(stream.sender.key, 0)
-            if shows_mailing_list(stream):
-                lists.append(
-                    (
-                        stream.volume,
-                        f"Staff mail goes through a mailing list ({name}, {_n(stream.volume)}). With reject, "
-                        "lists bounce such mail and may unsubscribe readers, so the domain stays at quarantine.",
-                    )
+            listed = stream.volume if shows_mailing_list(stream) else 0
+        else:
+            # A real sender that also passes on mail.
+            listed = sum(r.count for r in stream.records if not r.dmarc_pass and "mailing_list" in r.reasons)
+        if listed:
+            lists.append(
+                (
+                    listed,
+                    f"Staff mail goes through a mailing list ({name}, {_n(listed)}). With reject, "
+                    "lists bounce such mail and may unsubscribe readers, so the domain stays at quarantine.",
                 )
-            elif count:
-                forwarded.append(
-                    (
-                        count,
-                        f"{name} passed on {_n(count)} that reject would bounce; "
-                        "at quarantine they still arrive, in the spam folder.",
-                    )
+            )
+        elif count:
+            forwarded.append(
+                (
+                    count,
+                    f"{name} passed on {_n(count)} that reject would bounce; "
+                    f"at quarantine {'it still arrives' if count == 1 else 'they still arrive'}, in the spam folder.",
                 )
-        elif judgement.verdict in REAL:
+            )
+        if judgement.verdict in REAL:
             passing = [r for r in stream.records if r.dmarc_pass]
             if passing and not any(r.dkim_aligned for r in passing):
                 spf_only.append(
@@ -187,9 +264,9 @@ def _reject_holds(judged: Judged) -> list[str]:
                     )
                 )
     return (
-        _capped(lists, "are mailing lists")
-        + _capped(forwarded, "forward mail that would bounce")
-        + _capped(spf_only, "pass on SPF alone")
+        _capped(lists, "through mailing lists")
+        + _capped(forwarded, "forwarding mail that would bounce")
+        + _capped(spf_only, "passing on SPF alone")
     )
 
 
@@ -198,7 +275,7 @@ def _step_up_reasons(judged: Judged, next_policy: str, window_days: int) -> tupl
     forged = simulate(judged, next_policy).forged_blocked()
     reasons = [
         f"No known sender would be blocked: {_n(len(real), 'sender')} with "
-        f"{_n(sum(s.volume for s in real))} in the last {window_days} days all pass."
+        f"{_n(sum(s.volume for s in real))} in the last {window_days} days."
     ]
     if forged:
         reasons.append(f"{_n(forged, 'likely forged message')} would be blocked.")
@@ -213,7 +290,10 @@ def decide(
     policy_since: date | None,
     window_days: int = 90,
     min_messages: int = READY_TO_ENFORCE_MIN_VOLUME,
+    unexplained_quiet_days: int = 30,
 ) -> Decision:
+    """An unexplained sender not seen for more than `unexplained_quiet_days`
+    no longer holds the step; the reasons name it."""
     current = (current_policy or "none").lower()
     if current == "reject":
         return Decision("hold", "reject", ("Already at reject, the strictest policy.",))
@@ -223,16 +303,19 @@ def decide(
 
     judged = within_window(judged, today, window_days)
 
-    holds = _sender_holds(judged, next_policy)
-    data = _data_hold(judged, window_days, min_messages)
-    if data:
-        holds.append(data)
+    holds, fixed = _real_holds(judged, next_policy)
+    unexplained, quiet = _unexplained_holds(judged, today, unexplained_quiet_days)
+    holds += unexplained
+    if next_policy == "reject":
+        holds += _reject_holds(judged)
     stability = _stability_hold(judged, current, today, policy_since)
     if stability:
         holds.append(stability)
-    if next_policy == "reject":
-        holds.extend(_reject_holds(judged))
+    data = _data_hold(judged, window_days, min_messages)
+    if data:
+        holds.append(data)
 
+    notes = quiet + fixed
     if holds:
-        return Decision("hold", current, tuple(holds))
-    return Decision("step_up", next_policy, _step_up_reasons(judged, next_policy, window_days))
+        return Decision("hold", current, _short(holds + notes))
+    return Decision("step_up", next_policy, _short([*_step_up_reasons(judged, next_policy, window_days), *notes]))

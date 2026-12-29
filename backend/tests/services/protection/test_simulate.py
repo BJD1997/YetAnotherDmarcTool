@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from app.services.protection.simulate import simulate, summary
-from app.services.protection.types import DayHit, Judgement, Record, SenderName, Stream, Verdict
+from app.services.protection.types import DayHit, DkimAuth, Judgement, Record, SenderName, Stream, Verdict
 
 D1 = date(2026, 12, 1)
 D2 = date(2026, 12, 2)
@@ -90,3 +90,32 @@ def test_summary_of_nothing():
         "unexplained_hit": 0,
         "by_day": [],
     }
+
+
+def mixed(verdict, kind, dkim_result="fail", dkim_domain="example.nl"):
+    broken = Record(D1, "google.com", "192.0.2.1", 3, "example.nl", None, "none", False, False,
+                    dkim=(DkimAuth(dkim_domain, "s1", dkim_result),))
+    stream = Stream("example.nl", SenderName("m365", "Microsoft 365", kind, "ptr"), [rec(count=50, passes=True), rec(count=2), broken])
+    return stream, Judgement(verdict, 0.9, ())
+
+
+def test_passed_on_mail_in_a_providers_own_stream_counts_as_forwarded():
+    sim = simulate([mixed(Verdict.yours, "Email Provider")], "quarantine")
+    assert sim.hits == (DayHit(D1, "m365", Verdict.forwarded, 3), DayHit(D1, "m365", Verdict.yours, 2))
+    assert sim.real_hit() == 2
+    assert summary(sim)["forwarded_hit"] == 3
+
+
+def test_broken_signature_at_a_sending_service_stays_real():
+    """Forwarded mail comes from the forwarder's servers; here the service itself breaks the signature."""
+    sim = simulate([mixed(Verdict.yours, "Marketing")], "quarantine")
+    assert sim.real_hit() == 5
+
+
+def test_only_yours_streams_are_split():
+    assert simulate([mixed(Verdict.misconfigured, "Email Provider")], "quarantine").real_hit() == 5
+    assert simulate([mixed(Verdict.unexplained, "Email Provider")], "quarantine").hits == (DayHit(D1, "m365", Verdict.unexplained, 5),)
+
+
+def test_somebody_elses_broken_signature_is_no_forwarding_evidence():
+    assert simulate([mixed(Verdict.yours, "Email Provider", dkim_domain="other.example")], "quarantine").real_hit() == 5

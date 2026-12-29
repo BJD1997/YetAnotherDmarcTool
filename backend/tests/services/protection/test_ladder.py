@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from app.services.protection.ladder import MAX_SENDERS_NAMED, decide, held_since
+from app.services.protection.ladder import MAX_REASONS, MAX_SENDERS_NAMED, decide, fixed_since, held_since
 from app.services.protection.types import Judgement, Record, SenderName, Stream, Verdict
 from app.services.rating.thresholds import POLICY_STABILITY_MIN_DAYS
 
@@ -180,7 +180,7 @@ def test_unknown_start_falls_back_to_the_policy_in_the_reports():
 
 def test_unknown_start_without_reports_holds():
     d = run([], policy="quarantine", since=None)
-    assert "It is not known since when p=quarantine is in place" in d.reasons[-1]
+    assert "It is not known since when p=quarantine is in place" in d.reasons[0]
 
 
 def test_held_since_stops_at_a_day_with_another_policy():
@@ -241,7 +241,7 @@ def test_every_hold_reason_is_given():
     ]
     d = run(streams, policy="quarantine", since=TODAY - timedelta(days=2))
     assert (d.action, d.policy) == ("hold", "quarantine")
-    assert [r.split()[0] for r in d.reasons] == ["Vps.example", "Mailchimp", "Too", "p=quarantine", "Staff"]
+    assert [r.split()[0] for r in d.reasons] == ["Mailchimp", "Vps.example", "Staff", "p=quarantine", "Too"]
 
 
 def test_long_lists_of_senders_are_summed_up():
@@ -251,4 +251,143 @@ def test_long_lists_of_senders_are_summed_up():
     d = run(streams)
     assert len(d.reasons) == MAX_SENDERS_NAMED + 1
     assert d.reasons[0].startswith(f"Host{MAX_SENDERS_NAMED + 3}.example sent")
-    assert d.reasons[-1] == "And 3 more senders are not explained (6 messages)."
+    assert d.reasons[-1] == "And 3 more senders not explained (6 messages)."
+
+
+def test_reasons_are_capped():
+    streams = [judged(f"Shop{n}", Verdict.misconfigured, [fail(count=n)]) for n in range(1, 6)]
+    streams += [judged(f"Host{n}.example", Verdict.unexplained, [fail(count=n)]) for n in range(1, 6)]
+    d = run(streams, policy="quarantine", since=TODAY - timedelta(days=2))
+    assert len(d.reasons) == MAX_REASONS
+    assert d.reasons[0].startswith("Shop5 sent 5 messages")
+    assert d.reasons[3] == "And 2 more senders with mail that would be blocked (3 messages)."
+    assert d.reasons[-1] == "And 5 more points."
+
+
+def test_summary_line_with_one_more_sender():
+    streams = [healthy()] + [judged(f"Host{n}.example", Verdict.unexplained, [fail(count=n)]) for n in range(1, MAX_SENDERS_NAMED + 2)]
+    assert run(streams).reasons[-1] == "And 1 more sender not explained (1 message)."
+
+
+# --- unexplained senders that stayed away
+
+
+def test_quiet_unexplained_sender_no_longer_holds():
+    d = run([healthy(), judged("Vps.example", Verdict.unexplained, [fail(days_ago=41, count=12)])])
+    assert (d.action, d.policy) == ("step_up", "quarantine")
+    assert d.reasons[-1] == "Not seen again for 41 days: Vps.example, 12 messages. Stepping up will block it if it returns."
+
+
+def test_unexplained_sender_holds_up_to_the_quiet_period():
+    at_limit = [healthy(), judged("Vps.example", Verdict.unexplained, [fail(days_ago=30)])]
+    assert run(at_limit).action == "hold"
+    assert run([healthy(), judged("Vps.example", Verdict.unexplained, [fail(days_ago=31)])]).action == "step_up"
+    assert run(at_limit, unexplained_quiet_days=10).action == "step_up"
+
+
+def test_quiet_counts_from_the_last_day_seen():
+    d = run([healthy(), judged("Vps.example", Verdict.unexplained, [fail(days_ago=70), fail(days_ago=3)])])
+    assert d.action == "hold"
+
+
+def test_quiet_senders_are_named_next_to_a_hold():
+    streams = [
+        healthy(),
+        judged("New.example", Verdict.unexplained, [fail(days_ago=2, count=4)]),
+        judged("Old.example", Verdict.unexplained, [fail(days_ago=50, count=1)]),
+        judged("Older.example", Verdict.unexplained, [fail(days_ago=80, count=7)]),
+    ]
+    d = run(streams)
+    assert d.action == "hold"
+    assert d.reasons == (
+        "New.example sent 4 messages and it is not clear whose mail this is; approve or block it first.",
+        "Not seen again for 50 days or more: Older.example (7 messages), Old.example (1 message). "
+        "Stepping up will block them if they return.",
+    )
+
+
+# --- a sender that was fixed
+
+
+def fixed_stream(verdict=Verdict.misconfigured, clean_days=range(1, 16), clean_count=2):
+    records = [fail(days_ago=n, count=10) for n in range(20, 40)] + [rec(days_ago=n, count=clean_count) for n in clean_days]
+    return judged("Mailchimp", verdict, records, fix="Sign for example.nl.")
+
+
+def test_old_failures_of_a_fixed_sender_are_ignored():
+    d = run([healthy(), fixed_stream()])
+    assert (d.action, d.policy) == ("step_up", "quarantine")
+    since = (TODAY - timedelta(days=15)).isoformat()
+    assert d.reasons[-1] == f"Mailchimp: fixed since {since}; 200 earlier failures no longer count."
+    assert run([healthy(), fixed_stream(Verdict.yours)]).action == "step_up"
+
+
+def test_clean_run_must_be_long_enough():
+    assert run([healthy(), fixed_stream(clean_days=range(1, 14))]).action == "hold"  # 13 days
+    assert run([healthy(), fixed_stream(clean_days=(1, 15))]).action == "hold"  # 2 days with mail
+    assert run([healthy(), fixed_stream(clean_days=(1, 8, 15), clean_count=3)]).action == "hold"  # 9 messages
+    assert run([healthy(), fixed_stream(clean_days=(1, 8, 15), clean_count=4)]).action == "step_up"
+
+
+def test_sender_that_stopped_after_failing_is_not_fixed():
+    d = run([healthy(), fixed_stream(clean_days=())])
+    assert d.action == "hold"
+    assert d.reasons[0].startswith("Mailchimp sent 200 messages that would be blocked; fix its setup first.")
+
+
+def test_one_new_failure_ends_the_clean_run():
+    stream, judgement = fixed_stream()
+    stream.records.append(fail(days_ago=3, count=1))
+    d = run([healthy(), (stream, judgement)])
+    assert d.action == "hold"
+    assert "Mailchimp sent 201 messages" in d.reasons[0]
+
+
+def test_spared_mail_does_not_end_the_clean_run():
+    stream, judgement = fixed_stream()
+    stream.records.append(fail(days_ago=3, count=1, reasons=("forwarded",)))
+    assert fixed_since(stream, {TODAY - timedelta(days=20): 10}) == TODAY - timedelta(days=15)
+    assert run([healthy(), (stream, judgement)]).action == "step_up"
+
+
+def test_fixed_since_without_hits():
+    assert fixed_since(healthy()[0], {}) is None
+
+
+# --- a real sender that also passes mail on
+
+
+def provider(records):
+    return judged("Microsoft 365", Verdict.yours, records, kind="Email Provider")
+
+
+def broken_own_signature(days_ago=2, count=3, reasons=()):
+    from app.services.protection.types import DkimAuth
+
+    return Record(TODAY - timedelta(days=days_ago), "google.com", "192.0.2.7", count, "example.nl", None, "none", False,
+                  False, dkim=(DkimAuth("example.nl", "s1", "fail"),), reasons=reasons)
+
+
+def test_passed_on_mail_in_a_providers_stream_does_not_hold_quarantine():
+    d = run([provider([rec(count=200), broken_own_signature()])])
+    assert (d.action, d.policy) == ("step_up", "quarantine")
+
+
+def test_passed_on_mail_in_a_providers_stream_holds_reject():
+    d = run([provider([rec(count=200), broken_own_signature()])], policy="quarantine")
+    assert d.action == "hold"
+    assert d.reasons == ("Microsoft 365 passed on 3 messages that reject would bounce; at quarantine they still arrive, in the spam folder.",)
+    one = run([provider([rec(count=200), broken_own_signature(count=1)])], policy="quarantine")
+    assert "1 message that reject would bounce; at quarantine it still arrives" in one.reasons[0]
+
+
+def test_mailing_list_use_inside_a_providers_stream_holds_reject():
+    d = run([provider([rec(count=200), broken_own_signature(reasons=("mailing_list",))])], policy="quarantine")
+    assert d.action == "hold"
+    assert d.reasons[0].startswith("Staff mail goes through a mailing list (Microsoft 365, 3 messages).")
+
+
+def test_plain_failures_in_a_providers_stream_still_hold():
+    d = run([provider([rec(count=200), fail(count=3)])])
+    assert d.action == "hold"
+    assert "Microsoft 365 is a known sender, but 3 of its 203 messages failed" in d.reasons[0]

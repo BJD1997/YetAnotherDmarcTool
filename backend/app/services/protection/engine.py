@@ -6,7 +6,7 @@ from datetime import date
 
 from app.services.protection.ladder import decide, in_window
 from app.services.protection.simulate import POLICIES, simulate, summary
-from app.services.protection.types import Decision, Judgement, Record, Simulation, Stream
+from app.services.protection.types import Decision, Judgement, Record, Simulation, Stream, Verdict
 
 
 @dataclass
@@ -29,13 +29,16 @@ def analyse(
     current_policy: str | None,
     policy_since: date | None,
     window_days: int = 90,
+    min_messages: int | None = None,
+    unexplained_quiet_days: int | None = None,
 ) -> Analysis:
     """Only records inside the window are used, also for naming and verdicts."""
     from app.services.protection.streams import build_streams
     from app.services.protection.verdict import judge
 
     recent = [r for r in records if in_window(r, today, window_days)]
-    judged = [(stream, judge(stream, reviews)) for stream in build_streams(domain, recent)]
+    judged = [(stream, judge(stream, reviews)) for stream in build_streams(domain, recent, keep=reviews or ())]
+    options = {"min_messages": min_messages, "unexplained_quiet_days": unexplained_quiet_days}
     return Analysis(
         domain=domain,
         today=today,
@@ -49,11 +52,12 @@ def analyse(
             today=today,
             policy_since=policy_since,
             window_days=window_days,
+            **{name: value for name, value in options.items() if value is not None},
         ),
     )
 
 
-def _sender(stream: Stream, judgement: Judgement) -> dict:
+def _sender(stream: Stream, judgement: Judgement, today: date) -> dict:
     days = sorted({r.day for r in stream.records})
     return {
         "key": stream.sender.key,
@@ -69,12 +73,17 @@ def _sender(stream: Stream, judgement: Judgement) -> dict:
         "days_seen": len(days),
         "first_day": days[0].isoformat() if days else None,
         "last_day": days[-1].isoformat() if days else None,
+        "quiet_days": (today - days[-1]).days if days else None,
         "ips": len({r.source_ip for r in stream.records}),
     }
 
 
 def to_dict(analysis: Analysis) -> dict:
-    senders = [_sender(stream, judgement) for stream, judgement in analysis.judged]
+    senders = [_sender(stream, judgement, analysis.today) for stream, judgement in analysis.judged]
+    counts = {verdict.value: {"senders": 0, "messages": 0} for verdict in Verdict}
+    for sender in senders:
+        counts[sender["verdict"]]["senders"] += 1
+        counts[sender["verdict"]]["messages"] += sender["volume"]
     senders.sort(key=lambda s: (-s["volume"], s["key"]))
     policies = {}
     for policy, sim in analysis.simulations.items():
@@ -86,6 +95,7 @@ def to_dict(analysis: Analysis) -> dict:
         "today": analysis.today.isoformat(),
         "window_days": analysis.window_days,
         "current_policy": analysis.current_policy,
+        "counts": counts,
         "senders": senders,
         "policies": policies,
         "decision": {

@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import date
 
 from app.services.protection.types import REAL, DayHit, Judgement, Record, Simulation, Stream, Verdict
+from app.services.protection.verdict import FORWARDER_KINDS, has_forwarding_evidence
 
 POLICIES = ("quarantine", "reject")
 
@@ -27,6 +28,19 @@ def is_hit(record: Record, domain: str, policy: str) -> bool:
     return applied_policy(record, domain, policy) in POLICIES
 
 
+def hit_verdict(stream: Stream, judgement: Judgement, record: Record) -> Verdict:
+    """What a hit on this record counts as. A mailbox provider both sends the
+    customer's mail and passes on other mail; failing mail with the customer's
+    broken signature in such a `yours` stream is the passed-on part."""
+    if (
+        judgement.verdict == Verdict.yours
+        and stream.sender.kind in FORWARDER_KINDS
+        and has_forwarding_evidence(record, stream.domain)
+    ):
+        return Verdict.forwarded
+    return judgement.verdict
+
+
 def simulate(streams: list[tuple[Stream, Judgement]], policy: str) -> Simulation:
     if policy not in POLICIES:
         raise ValueError(f"policy must be one of {POLICIES}, got {policy!r}")
@@ -34,7 +48,7 @@ def simulate(streams: list[tuple[Stream, Judgement]], policy: str) -> Simulation
     for stream, judgement in streams:
         for record in stream.records:
             if is_hit(record, stream.domain, policy):
-                hits[(record.day, stream.sender.key, judgement.verdict)] += record.count
+                hits[(record.day, stream.sender.key, hit_verdict(stream, judgement, record))] += record.count
     ordered = sorted(hits.items(), key=lambda item: (item[0][0], item[0][1], item[0][2].value))
     return Simulation(policy, tuple(DayHit(day, key, verdict, n) for (day, key, verdict), n in ordered if n))
 

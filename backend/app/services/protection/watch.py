@@ -4,6 +4,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 
 from app.services.protection.simulate import is_spared
+from app.services.protection.streams import POOL_KEY
 from app.services.protection.types import REAL, Decision, Judgement, Record, Stream, Verdict
 
 
@@ -23,6 +24,8 @@ def known_senders(
     known = {}
     for stream, judgement in judged_before:
         approved = judgement.verdict in REAL and reviews.get(stream.sender.key) == "approved"
+        if stream.sender.key == POOL_KEY:
+            continue
         if judgement.verdict == Verdict.yours or approved:
             known[stream.sender.key] = stream.sender.name
     return known

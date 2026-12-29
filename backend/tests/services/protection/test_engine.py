@@ -74,6 +74,7 @@ def test_to_dict_shape():
         "days_seen": 2,
         "first_day": "2026-12-17",
         "last_day": "2026-12-19",
+        "quiet_days": 1,
         "ips": 2,
     }
     assert out["senders"][1]["fix"] == "Add its DKIM records."
@@ -142,3 +143,65 @@ def test_no_records():
     assert analysis.judged == []
     assert analysis.decision.action == "hold"
     assert to_dict(analysis)["senders"] == []
+
+
+def test_to_dict_counts_per_verdict():
+    judged = [
+        (Stream("example.nl", SenderName("a", "A", None, "spf"), [_rec(2, 7, False)]), Judgement(Verdict.misconfigured, 0.8, ())),
+        (Stream("example.nl", SenderName("b", "B", None, "spf"), [_rec(1, 60, True)]), Judgement(Verdict.yours, 0.9, ())),
+        (Stream("example.nl", SenderName("c", "C", None, "spf"), [_rec(40, 5, True)]), Judgement(Verdict.yours, 0.9, ())),
+    ]
+    out = to_dict(Analysis("example.nl", TODAY, 90, "none", judged, {}, Decision("hold", "none", ())))
+    assert out["counts"]["yours"] == {"senders": 2, "messages": 65}
+    assert out["counts"]["misconfigured"] == {"senders": 1, "messages": 7}
+    assert out["counts"]["forged"] == {"senders": 0, "messages": 0}
+    assert set(out["counts"]) == {v.value for v in Verdict}
+    assert [s["quiet_days"] for s in out["senders"]] == [1, 2, 40]
+
+
+def _scattered(days_ago, n, first=1):
+    return [_rec(days_ago, 4, False, ip=f"203.0.{first + i}.9") for i in range(n)]
+
+
+def _healthy():
+    return [
+        Record(TODAY - timedelta(days=d), r, "192.0.2.1", 20, "example.nl", "example.nl", "none", True, True,
+               (DkimAuth("example.nl", "s1", "pass"),), (SpfAuth("example.nl", "mfrom", "pass"),), (), "none")
+        for d in range(1, 40) for r in ("google.com", "Outlook.com")
+    ]
+
+
+def test_scattered_forgeries_do_not_hold_the_domain():
+    a = analyse(domain="example.nl", records=_healthy() + _scattered(20, 6) + _scattered(5, 5, first=50),
+                reviews=None, today=TODAY, current_policy="none", policy_since=None)
+    pool = [(s, j) for s, j in a.judged if s.sender.key == "pool:unnamed"]
+    assert len(pool) == 1 and pool[0][1].verdict is Verdict.forged and pool[0][0].volume == 44
+    assert (a.decision.action, a.decision.policy) == ("step_up", "quarantine")
+
+
+def test_reviewed_network_stays_out_of_the_pool():
+    records = _healthy() + _scattered(5, 5)
+    a = analyse(domain="example.nl", records=records, reviews={"ip:203.0.1.0/24": "approved"}, today=TODAY,
+                current_policy="none", policy_since=None)
+    verdicts = {s.sender.key: j.verdict for s, j in a.judged}
+    assert verdicts["ip:203.0.1.0/24"] is Verdict.misconfigured
+    assert verdicts["pool:unnamed"] is Verdict.forged
+    assert a.decision.action == "hold"
+
+
+def test_quiet_days_reach_the_ladder():
+    records = _healthy() + _scattered(35, 1)
+    kwargs = dict(domain="example.nl", records=records, reviews=None, today=TODAY, current_policy="none", policy_since=None)
+    assert analyse(**kwargs).decision.action == "step_up"
+    assert analyse(**kwargs, unexplained_quiet_days=60).decision.action == "hold"
+
+def test_min_messages_reaches_the_ladder(monkeypatch):
+    from app.services.protection import engine
+
+    seen = {}
+    monkeypatch.setattr(engine, "decide", lambda **kw: seen.update(kw) or Decision("hold", "none", ()))
+    kwargs = dict(domain="example.nl", records=_healthy(), reviews=None, today=TODAY, current_policy="none", policy_since=None)
+    analyse(**kwargs)
+    assert "min_messages" not in seen and "unexplained_quiet_days" not in seen
+    analyse(**kwargs, min_messages=7, unexplained_quiet_days=9)
+    assert (seen["min_messages"], seen["unexplained_quiet_days"]) == (7, 9)

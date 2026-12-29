@@ -129,7 +129,6 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
 <section aria-labelledby="try-h">
   <h2 id="try-h">Try it</h2>
   <div class="pick" id="examples" role="group" aria-label="Example domains"></div>
-  <p class="about"><b>Known fault in this first version:</b> forgers mail from many unrelated networks, and each small one-day piece is still judged alone and called unexplained. That keeps even a clean domain on hold. The fix is being built.</p>
   <p class="dim about" id="about">Names and figures of the example domains are made up.</p>
   <div class="drop" id="drop">
     <h3>Or use your own reports</h3>
@@ -179,11 +178,12 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
       <thead><tr><th>Part</th><th>State</th></tr></thead>
       <tbody>
         <tr><td>Sender names from the 38,628-row map already in the install, plus SPF and DKIM domains</td><td>Works, tested</td></tr>
-        <tr><td>Verdicts: yours, set up wrong, forwarded, forged, unexplained</td><td>Works, being tuned</td></tr>
+        <tr><td>Verdicts: yours, set up wrong, forwarded, forged, unexplained</td><td>Works, tested. Forgeries scattered over many networks are judged as one group</td></tr>
         <tr><td>What-if per policy on past reports, step rules, step-back rule</td><td>Works, tested</td></tr>
-        <tr><td>Extra names for Dutch and Belgian services</td><td>Being researched</td></tr>
-        <tr><td>Inside YADT: switch per organization (off by default), DNS connection, change history</td><td>Being built</td></tr>
-        <tr><td>Page in YADT, daily job in shadow mode</td><td>Next</td></tr>
+        <tr><td>161 extra names for Dutch and Belgian services, checked against their public DNS records</td><td>Works</td></tr>
+        <tr><td>Inside YADT: switch per organization (off by default, only the operator can turn it on), change history</td><td>Works, tested</td></tr>
+        <tr><td>Analysis inside YADT from its own reports, daily job in shadow mode</td><td>Being built</td></tr>
+        <tr><td>Page in YADT</td><td>Next</td></tr>
         <tr><td>Changing a DNS record and changing it back</td><td>Next, and only on a spare domain after your yes</td></tr>
       </tbody>
     </table>
@@ -206,6 +206,8 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
   <h2 id="dec-h">Choices I made that you can change</h2>
   <ul class="plain">
     <li>A domain stays at quarantine when staff mail goes through a mailing list, when forwarded mail would be hit, or when a real sender passes on SPF alone. RFC 9989 section 7.4 says such domains should not publish reject, and that a domain at reject must sign with DKIM.</li>
+    <li>The first way to change a record is a hosted record: the customer points <span class="mono">_dmarc</span> at a name in your own zone once, and YADT changes the record there. No customer DNS passwords are stored and it works at every DNS host. Writing straight into a customer's DNS comes later, only where access can be limited to one zone.</li>
+    <li>An unexplained sender that has not come back for 30 days no longer holds a domain. If it returns after the step, its mail is blocked. The decision names such senders.</li>
     <li>Each policy is held for 14 days before the next step. The RFC suggests a month for domains with mailing-list users.</li>
     <li>A sender going through a real mail service without your signature is called set up wrong, not forged. Reports can't show whose account it is, so the page asks you to confirm.</li>
     <li>The claim is "no known real sender blocked". A sender that has not mailed yet can't be seen in reports.</li>
