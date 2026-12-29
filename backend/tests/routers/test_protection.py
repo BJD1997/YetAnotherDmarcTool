@@ -109,7 +109,13 @@ async def test_an_org_admin_cant_switch_dns_changes_on(api):
         assert (await db.get(Organization, org.id)).dns_changes_enabled is False
 
 
-async def test_live_needs_the_switch_and_a_dns_connection(api):
+async def _delegated(owner_factory, domain, status="ok"):
+    async with owner_factory() as db:
+        (await db.get(Domain, domain.id)).hosted_dmarc_status = status
+        await db.commit()
+
+
+async def test_live_needs_the_switch_and_the_hosted_record(api):
     client, owner_factory, org, _ = await _signed_in(api)
     domain = await _domain(owner_factory, org)
     url = f"/api/domains/{domain.id}"
@@ -124,22 +130,19 @@ async def test_live_needs_the_switch_and_a_dns_connection(api):
 
     await _switch_on(owner_factory, org)
     refused = await client.patch(url, json={"protection_mode": "live"})
-    assert refused.status_code == 409 and refused.json()["detail"] == "Connect a DNS provider first"
+    assert refused.status_code == 409 and refused.json()["detail"] == "Point _dmarc at the hosted record first"
 
-    # A connection for another zone doesn't count.
-    await client.put(CONNECTIONS, json={**CLOUDFLARE, "zone_name": "other.nl"})
+    # A DNS connection doesn't count, and neither does a CNAME that isn't right.
+    await client.put(CONNECTIONS, json=CLOUDFLARE)
+    await _delegated(owner_factory, domain, "wrong_target")
     assert (await client.patch(url, json={"protection_mode": "live"})).status_code == 409
     assert await _mode(owner_factory, domain) == "shadow"
 
-    connection = (await client.put(CONNECTIONS, json=CLOUDFLARE)).json()
+    await _delegated(owner_factory, domain)
     live = await client.patch(url, json={"protection_mode": "live"})
     assert live.status_code == 200 and live.json()["protection_mode"] == "live"
     assert (await client.patch(url, json={"notes": "x"})).json()["protection_mode"] == "live"
     assert (await client.patch(url, json={"protection_mode": "paused"})).status_code == 422
-
-    # Without its connection a domain can't stay live.
-    assert (await client.delete(f"{CONNECTIONS}/{connection['id']}")).status_code == 204
-    assert await _mode(owner_factory, domain) == "shadow"
 
 
 async def test_members_cant_change_the_mode(api):
@@ -227,7 +230,7 @@ async def test_another_organizations_rows_stay_out_of_reach(api):
     assert (await client.get(f"/api/domains/{mine.id}/protection/changes")).status_code == 404
     # The first organization's connection for the same zone doesn't count here.
     refused = await client.patch(f"/api/domains/{theirs.id}", json={"protection_mode": "live"})
-    assert refused.status_code == 409 and refused.json()["detail"] == "Connect a DNS provider first"
+    assert refused.status_code == 409 and refused.json()["detail"] == "Point _dmarc at the hosted record first"
     # The same zone can be connected once per organization.
     assert (await client.put(CONNECTIONS, json=CLOUDFLARE)).json()["id"] != connection["id"]
 
@@ -349,6 +352,7 @@ async def test_protection_of_a_domain(api, published):
     assert set(out) == {
         "domain", "today", "window_days", "current_policy", "policy_since", "counts", "senders", "policies",
         "decision", "mode", "dns_changes_enabled", "has_dns_connection", "published_record", "proposed_record",
+        "computed_at", "delegation", "latest_change", "can_apply", "cannot_apply_reason", "can_step_back", "reviews",
     }
     assert (out["domain"], out["mode"], out["current_policy"], out["window_days"]) == ("shop.example.nl", "shadow", "none", 90)
     assert out["dns_changes_enabled"] is False and out["has_dns_connection"] is False
@@ -358,8 +362,8 @@ async def test_protection_of_a_domain(api, published):
     assert out["decision"]["action"] in ("hold", "step_up") and out["decision"]["reasons"]
     if out["decision"]["action"] == "hold":
         assert out["proposed_record"] is None
-    # Looking writes nothing.
-    assert (await client.get(f"/api/domains/{domain.id}/protection/changes")).json()["changes"] == []
+    if out["decision"]["action"] == "hold":
+        assert (await client.get(f"/api/domains/{domain.id}/protection/changes")).json()["changes"] == []
 
 
 async def test_the_record_in_dns_decides_the_current_policy(api, published):
@@ -372,8 +376,10 @@ async def test_the_record_in_dns_decides_the_current_policy(api, published):
     out = (await client.get(url)).json()
     assert (out["current_policy"], out["policy_since"], out["decision"]["action"]) == ("reject", None, "hold")
 
+    # The stored analysis is served until somebody asks for a new one.
     published(None, lookup_failed=True)
-    out = (await client.get(url)).json()
+    assert (await client.get(url)).json()["current_policy"] == "reject"
+    out = (await client.post(f"{url}/refresh")).json()
     assert out["current_policy"] == "none" and out["policy_since"] is not None
     assert out["published_record"] == {"raw": None, "lookup_failed": True} and out["proposed_record"] is None
 
@@ -407,3 +413,327 @@ async def test_a_visitor_looking_at_protection_is_logged(visit, published):
     async with owner_factory() as db:
         views = (await db.execute(select(MspEvent).where(MspEvent.kind == "view"))).scalars().all()
     assert [(e.action, e.subject, e.result) for e in views] == [("Protection", "shop.example.nl", "ok")]
+
+
+# --- stored analysis, reviews, the hosted record, applying and stepping back ---
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from app.services.protection import service  # noqa: E402
+from app.services.protection.types import Decision  # noqa: E402
+from tests.services.protection.fakedns import dns  # noqa: E402, F401
+
+NONE = "v=DMARC1; p=none; rua=mailto:dmarc@example.nl"
+QUARANTINE = "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.nl"
+NAME = "shop.example.nl"
+
+
+@pytest.fixture
+def hosted(dns, monkeypatch):
+    """No DNS and no Cloudflare; the engine says: step up to quarantine."""
+    import dataclasses
+
+    from app.routers import protection as router_module
+
+    real = service.analyse
+    step_up = Decision("step_up", "quarantine", ("Every known sender passes.",))
+    monkeypatch.setattr(service, "analyse", lambda **kw: dataclasses.replace(real(**kw), decision=step_up))
+    monkeypatch.setattr(router_module, "fetch_published", dns.fetch_published)
+    dns.shown[NAME] = NONE
+    return dns
+
+
+async def _ready(owner_factory, org, mode=ProtectionMode.shadow, **fields):
+    """A verified domain with mail, DNS changes on, _dmarc pointed at the hosted record."""
+    await _switch_on(owner_factory, org)
+    domain = await _domain(owner_factory, org, protection_mode=mode, hosted_dmarc_status="ok", **fields)
+    await _mail(owner_factory, domain)
+    return domain
+
+
+async def _rows(owner_factory):
+    async with owner_factory() as db:
+        return (await db.execute(select(PolicyChange).order_by(PolicyChange.created_at, PolicyChange.id))).scalars().all()
+
+
+async def test_a_page_load_uses_the_stored_analysis(api, published, monkeypatch):
+    client, owner_factory, org, _ = await _signed_in(api, role=UserRole.member)
+    domain = await _domain(owner_factory, org)
+    await _mail(owner_factory, domain)
+    url = f"/api/domains/{domain.id}/protection"
+    first = (await client.get(url)).json()
+    assert first["computed_at"]
+
+    def _never(**kwargs):
+        raise AssertionError("the engine ran")
+
+    real = service.analyse
+    monkeypatch.setattr(service, "analyse", _never)
+    again = await client.get(url)
+    assert again.status_code == 200 and again.json()["computed_at"] == first["computed_at"]
+    assert again.json()["senders"] == first["senders"]
+    # Asking for a new one is for admins.
+    assert (await client.post(f"{url}/refresh")).status_code == 403
+
+    # Older than a day: worked out again.
+    monkeypatch.setattr(service, "analyse", real)
+    async with owner_factory() as db:
+        await db.execute(text("UPDATE protection_analyses SET computed_at = now() - interval '25 hours'"))
+        await db.commit()
+    assert (await client.get(url)).json()["computed_at"] > first["computed_at"]
+
+
+async def test_refresh_and_the_organizations_window(api, published):
+    client, owner_factory, org, _ = await _signed_in(api)
+    domain = await _domain(owner_factory, org)
+    await _mail(owner_factory, domain)
+    url = f"/api/domains/{domain.id}/protection"
+    first = (await client.get(url)).json()
+    assert first["window_days"] == 90
+    async with owner_factory() as db:
+        (await db.get(Organization, org.id)).rating_window_days = 30
+        await db.commit()
+    fresh = await client.post(f"{url}/refresh")
+    assert fresh.status_code == 200
+    assert fresh.json()["window_days"] == 30 and fresh.json()["computed_at"] > first["computed_at"]
+    assert (await client.get(url)).json()["computed_at"] == fresh.json()["computed_at"]
+
+
+async def test_reviewing_a_sender_by_its_key(api, published):
+    client, owner_factory, org, user = await _signed_in(api)
+    domain = await _domain(owner_factory, org)
+    await _mail(owner_factory, domain, count=30, passes=False)
+    url = f"/api/domains/{domain.id}/protection"
+    before = (await client.get(url)).json()
+    [sender] = before["senders"]
+    assert before["reviews"] == {} and sender["verdict"] != "misconfigured"
+
+    approved = await client.put(f"{url}/reviews", json={"sender_key": sender["key"], "status": "approved"})
+    assert approved.status_code == 200
+    out = approved.json()
+    assert out["reviews"] == {sender["key"]: "approved"} and out["computed_at"] > before["computed_at"]
+    assert out["senders"][0]["verdict"] == "misconfigured"
+    async with owner_factory() as db:
+        assert (await db.execute(text("SELECT reviewed_by, status FROM protection_reviews"))).one() == (user.id, "approved")
+
+    blocked = (await client.put(f"{url}/reviews", json={"sender_key": sender["key"], "status": "blocked"})).json()
+    assert blocked["reviews"] == {sender["key"]: "blocked"} and blocked["senders"][0]["verdict"] == "forged"
+    cleared = (await client.put(f"{url}/reviews", json={"sender_key": sender["key"], "status": None})).json()
+    assert cleared["reviews"] == {} and (await client.get(url)).json()["reviews"] == {}
+
+    assert (await client.put(f"{url}/reviews", json={"sender_key": sender["key"], "status": "ignored"})).status_code == 422
+    assert (await client.put(f"{url}/reviews", json={"sender_key": "", "status": "approved"})).status_code == 422
+    assert (await client.put(f"/api/domains/{uuid.uuid4()}/protection/reviews", json={"sender_key": "x", "status": "approved"})).status_code == 404
+
+
+async def test_members_change_nothing_about_protection(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api, role=UserRole.member)
+    domain = await _ready(owner_factory, org)
+    url = f"/api/domains/{domain.id}/protection"
+    change = (await client.get(url)).json()["latest_change"]
+    assert (await client.put(f"{url}/reviews", json={"sender_key": "x", "status": "approved"})).status_code == 403
+    assert (await client.post(f"{url}/delegation/check")).status_code == 403
+    assert (await client.post(f"{url}/changes/{change['id']}/apply")).status_code == 403
+    assert (await client.post(f"{url}/step-back")).status_code == 403
+    assert hosted.writes == [] and hosted.checks == []
+
+
+async def test_the_proposal_for_the_current_decision_is_there_on_a_page_load(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api)
+    domain = await _domain(owner_factory, org, protection_mode=ProtectionMode.shadow)
+    await _mail(owner_factory, domain)
+    url = f"/api/domains/{domain.id}/protection"
+
+    out = (await client.get(url)).json()
+    change = out["latest_change"]
+    assert (change["kind"], change["status"], change["mode"]) == ("step_up", "proposed", "shadow")
+    assert (change["old_record"], change["new_record"]) == (NONE, QUARANTINE) == (NONE, out["proposed_record"])
+    assert (out["can_apply"], out["cannot_apply_reason"]) == (False, "DNS changes are not switched on for this organization")
+    assert out["delegation"] == {
+        "status": None, "target": f"{NAME}._dmarc.dmarc.operator.example", "checked_at": None,
+        "instruction": out["delegation"]["instruction"],
+    }
+    assert "CNAME" in out["delegation"]["instruction"]
+    # Not again on the next look.
+    assert (await client.get(url)).json()["latest_change"]["id"] == change["id"]
+    assert len(await _rows(owner_factory)) == 1
+
+    # Refused while the switch is off, and nothing is written.
+    refused = await client.post(f"{url}/changes/{change['id']}/apply")
+    assert refused.status_code == 409 and "not switched on" in refused.json()["detail"]
+    assert (await client.post(f"{url}/step-back")).status_code == 409
+    assert hosted.writes == [] and [c.status for c in await _rows(owner_factory)] == ["proposed"]
+
+    await _switch_on(owner_factory, org)
+    out = (await client.get(url)).json()
+    assert (out["can_apply"], out["cannot_apply_reason"]) == (False, "Point _dmarc at the hosted record first")
+
+
+async def test_with_protection_off_a_look_proposes_nothing(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api)
+    domain = await _domain(owner_factory, org)
+    await _mail(owner_factory, domain)
+    out = (await client.get(f"/api/domains/{domain.id}/protection")).json()
+    assert out["decision"]["action"] == "step_up" and out["latest_change"] is None and out["can_apply"] is False
+    assert await _rows(owner_factory) == []
+
+
+async def test_checking_the_hosted_record(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api)
+    domain = await _domain(owner_factory, org, protection_mode=ProtectionMode.shadow)
+    await _mail(owner_factory, domain)
+    url = f"/api/domains/{domain.id}/protection"
+    hosted.status[NAME] = "not_delegated"
+
+    # Switch off: checked, not copied.
+    out = (await client.post(f"{url}/delegation/check")).json()
+    assert out["delegation"]["status"] == "not_delegated" and out["delegation"]["prepared"] is False
+    assert "not switched on" in out["delegation"]["detail"] and hosted.prepared == []
+    assert out["senders"] and out["decision"]
+
+    await _switch_on(owner_factory, org)
+    out = (await client.post(f"{url}/delegation/check")).json()
+    assert out["delegation"]["prepared"] is True and hosted.prepared == [NAME]
+    assert out["delegation"]["target"] == f"{NAME}._dmarc.dmarc.operator.example" and out["delegation"]["instruction"]
+    assert (await client.patch(f"/api/domains/{domain.id}", json={"protection_mode": "live"})).status_code == 409
+
+    hosted.status[NAME] = "ok"
+    out = (await client.post(f"{url}/delegation/check")).json()
+    assert out["delegation"]["status"] == "ok" and out["delegation"]["checked_at"] and out["can_apply"] is True
+    assert (await client.get(url)).json()["delegation"]["status"] == "ok"
+    assert (await client.patch(f"/api/domains/{domain.id}", json={"protection_mode": "live"})).status_code == 200
+    assert hosted.writes == []
+
+
+async def test_applying_a_change_and_stepping_back_by_hand(api, hosted):
+    client, owner_factory, org, user = await _signed_in(api)
+    domain = await _ready(owner_factory, org)
+    url = f"/api/domains/{domain.id}/protection"
+    out = (await client.get(url)).json()
+    assert out["can_apply"] is True and out["cannot_apply_reason"] is None and out["can_step_back"] is False
+
+    applied = await client.post(f"{url}/changes/{out['latest_change']['id']}/apply")
+    assert applied.status_code == 200
+    change = applied.json()
+    assert (change["status"], change["mode"], change["actor"]) == ("verified", "live", str(user.id))
+    assert change["applied_at"] and change["verified_at"] and change["error"] is None
+    assert hosted.writes == [(NAME, QUARANTINE)]
+    # A second time there is nothing to apply.
+    assert (await client.post(f"{url}/changes/{change['id']}/apply")).status_code == 409
+    assert (await client.post(f"{url}/changes/{uuid.uuid4()}/apply")).status_code == 404
+
+    out = (await client.get(url)).json()
+    assert (out["current_policy"], out["decision"]["action"]) == ("quarantine", "hold")
+    assert out["latest_change"]["id"] == change["id"] and out["can_apply"] is False and out["can_step_back"] is True
+    bell = (await client.get("/api/notifications")).json()
+    assert [(n["kind"], n["title"], n["link_path"]) for n in bell if not n["resolved_at"]] == [
+        ("policy_changed", f"{NAME} now publishes p=quarantine", f"/domains/{domain.id}/protection")
+    ]
+
+    back = await client.post(f"{url}/step-back")
+    assert back.status_code == 200
+    out = back.json()
+    assert (out["change"]["kind"], out["change"]["status"], out["change"]["new_record"]) == ("step_back", "verified", NONE)
+    assert out["latest_change"]["id"] == out["change"]["id"] and out["current_policy"] == "none"
+    assert out["decision"]["action"] == "hold" and out["decision"]["reasons"][0].startswith("Stepped back to p=none")
+    assert out["can_step_back"] is False and hosted.writes[-1] == (NAME, NONE)
+    assert [c.status for c in await _rows(owner_factory)] == ["rolled_back", "verified"]
+    assert (await client.post(f"{url}/step-back")).status_code == 409
+    history = (await client.get(f"{url}/changes")).json()["changes"]
+    assert [(c["kind"], c["status"], c["actor"]) for c in history] == [
+        ("step_back", "verified", str(user.id)), ("step_up", "rolled_back", str(user.id)),
+    ]
+
+
+async def test_a_change_that_fails_comes_back_with_its_error(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api)
+    domain = await _ready(owner_factory, org)
+    url = f"/api/domains/{domain.id}/protection"
+    change = (await client.get(url)).json()["latest_change"]
+
+    hosted.write_status = "failed"
+    failed = (await client.post(f"{url}/changes/{change['id']}/apply")).json()
+    assert (failed["status"], failed["error"], failed["applied_at"]) == ("failed", "Cloudflare said no.", None)
+    # The same step is proposed again and can be tried again.
+    out = (await client.get(url)).json()
+    assert out["latest_change"]["id"] != change["id"] and out["can_apply"] is True
+
+    hosted.write_status = "written"
+    hosted.shown[NAME] = "v=DMARC1; p=none"
+    outside = (await client.post(f"{url}/changes/{out['latest_change']['id']}/apply")).json()
+    assert (outside["status"], outside["error"]) == ("failed", "record changed outside YADT")
+    assert hosted.writes == [(NAME, QUARANTINE)]  # the failed one only
+    # The next look starts from the record as it is now.
+    out = (await client.get(url)).json()
+    assert out["published_record"]["raw"] == "v=DMARC1; p=none"
+    assert out["latest_change"]["new_record"] == "v=DMARC1; p=quarantine" and out["can_apply"] is True
+
+
+async def test_another_organizations_change_cant_be_applied(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api)
+    async with owner_factory() as db:
+        other = Organization(name="Other", dns_changes_enabled=True)
+        db.add(other)
+        await db.commit()
+    mine = await _ready(owner_factory, org)
+    theirs = await _ready(owner_factory, other, name="other.example.nl")
+    async with owner_factory() as db:
+        db.add(PolicyChange(
+            organization_id=other.id, domain_id=theirs.id, kind="step_up", mode="shadow", status="proposed",
+            old_record=NONE, new_record=QUARANTINE, old_policy="none", new_policy="quarantine", reasons=[], actor="engine",
+        ))
+        await db.commit()
+    [their_change] = await _rows(owner_factory)
+    assert (await client.post(f"/api/domains/{theirs.id}/protection/changes/{their_change.id}/apply")).status_code == 404
+    assert (await client.post(f"/api/domains/{mine.id}/protection/changes/{their_change.id}/apply")).status_code == 404
+    for path in ("step-back", "delegation/check", "refresh"):
+        assert (await client.post(f"/api/domains/{theirs.id}/protection/{path}")).status_code == 404
+    assert hosted.writes == [] and hosted.checks == []
+    assert [c.status for c in await _rows(owner_factory)] == ["proposed"]
+
+
+async def test_an_engineer_reviews_and_checks_but_only_the_msps_admin_changes_dns(visit, hosted):
+    client, owner_factory, customer, open_as = visit
+    domain = await _ready(owner_factory, customer)
+    url = f"/api/domains/{domain.id}/protection"
+
+    await open_as("engineer")
+    out = (await client.get(url)).json()
+    change = out["latest_change"]
+    assert (out["can_apply"], out["cannot_apply_reason"]) == (False, "Only an admin of the provider can change DNS")
+    key = out["senders"][0]["key"]
+    assert (await client.put(f"{url}/reviews", json={"sender_key": key, "status": "approved"})).status_code == 200
+    assert (await client.post(f"{url}/refresh")).status_code == 200
+    assert (await client.post(f"{url}/delegation/check")).status_code == 200
+    assert (await client.post(f"{url}/changes/{change['id']}/apply")).status_code == 403
+    assert (await client.post(f"{url}/step-back")).status_code == 403
+    assert hosted.writes == []
+
+    await open_as("viewer")
+    assert (await client.get(url)).status_code == 200
+    assert (await client.post(f"{url}/refresh")).status_code == 403
+    assert (await client.put(f"{url}/reviews", json={"sender_key": key, "status": None})).status_code == 403
+
+    await open_as("admin")
+    out = (await client.get(url)).json()
+    assert out["can_apply"] is True
+    applied = await client.post(f"{url}/changes/{out['latest_change']['id']}/apply")
+    assert applied.status_code == 200 and applied.json()["status"] == "verified"
+    assert (await client.post(f"{url}/step-back")).status_code == 200
+    assert [record for _, record in hosted.writes] == [QUARANTINE, NONE]
+
+    async with owner_factory() as db:
+        events = (await db.execute(select(MspEvent).where(MspEvent.kind == "change").order_by(MspEvent.created_at))).scalars().all()
+        reviewed_by = (await db.execute(text("SELECT reviewed_by FROM protection_reviews"))).scalar_one()
+    assert reviewed_by is None
+    assert [(e.action, e.result) for e in events] == [
+        ("Reviewed a sender", "ok"),
+        ("Ran the protection analysis", "ok"),
+        ("Checked the hosted DMARC record", "ok"),
+        ("Applied a policy change", "refused"),
+        ("Stepped a policy back", "refused"),
+        ("Ran the protection analysis", "refused"),
+        ("Reviewed a sender", "refused"),
+        ("Applied a policy change", "ok"),
+        ("Stepped a policy back", "ok"),
+    ]

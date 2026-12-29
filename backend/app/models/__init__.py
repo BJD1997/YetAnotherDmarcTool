@@ -4,7 +4,7 @@ hand-written DDL is kept in sync with."""
 
 from app.models.background_job import BackgroundJob
 from app.models.dkim_selector import DkimSelector
-from app.models.protection import DnsConnection, PolicyChange
+from app.models.protection import DnsConnection, PolicyChange, ProtectionAnalysis, ProtectionReview
 from app.models.rate_limit_hit import RateLimitHit
 from app.models.dismissed_detected_domain import DismissedDetectedDomain
 from app.models.domain_trend import DomainTrend

@@ -25,3 +25,8 @@ class DnsConnectionRequest(BaseModel):
         if not value:
             raise ValueError("enter the provider's API token")
         return value
+
+
+class ProtectionReviewRequest(BaseModel):
+    sender_key: str = Field(min_length=1, max_length=300)
+    status: Literal["approved", "blocked"] | None

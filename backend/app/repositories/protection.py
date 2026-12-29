@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import delete, func, select, update
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
 from app.models.enums import ProtectionMode
-from app.models.protection import DnsConnection, PolicyChange
+from app.models.protection import DnsConnection, PolicyChange, ProtectionAnalysis, ProtectionReview
 from app.services.pagination import keyset_paginate
 
 
@@ -107,3 +108,70 @@ async def list_policy_changes(
         db, select(PolicyChange).where(PolicyChange.domain_id == domain_id),
         order_column=PolicyChange.created_at, id_column=PolicyChange.id, anchor_query=anchor, limit=limit,
     )
+
+
+async def latest_step_back(db: AsyncSession, domain_id: UUID) -> PolicyChange | None:
+    """The last step back that was made or proposed."""
+    query = _newest_first(domain_id).where(
+        PolicyChange.kind == "step_back", PolicyChange.status.in_(("proposed", "applied", "verified"))
+    )
+    return (await db.execute(query.limit(1))).scalar_one_or_none()
+
+
+async def claim_policy_change(db: AsyncSession, change_id: UUID, *, actor: str, known_senders: dict | None) -> bool:
+    """proposed -> applied, for whoever gets there first."""
+    result = await db.execute(
+        update(PolicyChange)
+        .where(PolicyChange.id == change_id, PolicyChange.status == "proposed")
+        .values(
+            status="applied", mode="live", actor=actor, applied_at=datetime.now(timezone.utc), error=None,
+            known_senders=known_senders,
+        )
+    )
+    return result.rowcount > 0
+
+
+async def stored_analysis(db: AsyncSession, domain_id: UUID) -> ProtectionAnalysis | None:
+    query = select(ProtectionAnalysis).where(ProtectionAnalysis.domain_id == domain_id)
+    return (await db.execute(query.execution_options(populate_existing=True))).scalar_one_or_none()
+
+
+async def store_analysis(db: AsyncSession, *, organization_id: UUID, domain_id: UUID, result: dict) -> datetime:
+    now = datetime.now(timezone.utc)
+    await db.execute(
+        pg_insert(ProtectionAnalysis)
+        .values(organization_id=organization_id, domain_id=domain_id, computed_at=now, result=result)
+        .on_conflict_do_update(constraint="uq_protection_analyses_domain", set_={"computed_at": now, "result": result})
+    )
+    return now
+
+
+async def reviews_by_key(db: AsyncSession, domain_id: UUID) -> dict[str, str]:
+    rows = await db.execute(
+        select(ProtectionReview.sender_key, ProtectionReview.status).where(ProtectionReview.domain_id == domain_id)
+    )
+    return {key: status for key, status in rows.all()}
+
+
+async def set_review(
+    db: AsyncSession, *, organization_id: UUID, domain_id: UUID, sender_key: str, status: str | None,
+    reviewed_by: UUID | None,
+) -> None:
+    """None takes the review away."""
+    if status is None:
+        await db.execute(
+            delete(ProtectionReview).where(
+                ProtectionReview.domain_id == domain_id, ProtectionReview.sender_key == sender_key
+            )
+        )
+        return
+    new = {"status": status, "reviewed_by": reviewed_by, "reviewed_at": datetime.now(timezone.utc)}
+    await db.execute(
+        pg_insert(ProtectionReview)
+        .values(organization_id=organization_id, domain_id=domain_id, sender_key=sender_key, **new)
+        .on_conflict_do_update(constraint="uq_protection_reviews_domain_sender", set_=new)
+    )
+
+
+async def drop_analysis(db: AsyncSession, domain_id: UUID) -> None:
+    await db.execute(delete(ProtectionAnalysis).where(ProtectionAnalysis.domain_id == domain_id))

@@ -10,7 +10,7 @@ from app.db.rls import set_org_context
 from app.models.domain import Domain
 from app.models.enums import ProtectionMode
 from app.models.organization import Organization
-from app.models.protection import DnsConnection, PolicyChange
+from app.models.protection import DnsConnection, PolicyChange, ProtectionAnalysis, ProtectionReview
 from app.repositories import protection as repo
 from app.services.crypto import secrets as crypto_secrets
 
@@ -216,4 +216,97 @@ async def test_writing_into_another_organization_is_refused(rls_sessions, table)
             )
         else:
             await repo.add_policy_change(app, **_change(domain_b))
+    await app.rollback()
+
+
+async def test_analyses_and_reviews_stay_inside_their_organization(rls_sessions):
+    owner, app = rls_sessions
+    (org_a, org_b), (domain_a, domain_b) = await _two_orgs(owner, app)
+    for org, domain in ((org_a, domain_a), (org_b, domain_b)):
+        await set_org_context(app, org.id)
+        await repo.store_analysis(app, organization_id=org.id, domain_id=domain.id, result={"of": org.name})
+        await repo.store_analysis(app, organization_id=org.id, domain_id=domain.id, result={"of": org.name, "n": 2})
+        await repo.set_review(
+            app, organization_id=org.id, domain_id=domain.id, sender_key="sendgrid.net", status="approved", reviewed_by=None
+        )
+        await repo.set_review(
+            app, organization_id=org.id, domain_id=domain.id, sender_key="sendgrid.net", status="blocked", reviewed_by=None
+        )
+        await app.commit()
+
+    await set_org_context(app, org_a.id)
+    assert [a.result for a in (await app.execute(select(ProtectionAnalysis))).scalars()] == [{"of": "A", "n": 2}]
+    assert [r.organization_id for r in (await app.execute(select(ProtectionReview))).scalars()] == [org_a.id]
+    assert await repo.reviews_by_key(app, domain_a.id) == {"sendgrid.net": "blocked"}
+    assert await repo.stored_analysis(app, domain_b.id) is None
+    assert await repo.reviews_by_key(app, domain_b.id) == {}
+    # Neither can be changed or taken away from outside.
+    await repo.set_review(
+        app, organization_id=org_a.id, domain_id=domain_b.id, sender_key="sendgrid.net", status=None, reviewed_by=None
+    )
+    await repo.drop_analysis(app, domain_b.id)
+    await app.commit()
+    assert (await owner.execute(text("SELECT count(*) FROM protection_reviews"))).scalar_one() == 2
+    assert (await owner.execute(text("SELECT count(*) FROM protection_analyses"))).scalar_one() == 2
+
+    await set_org_context(app, org_a.id)
+    await repo.set_review(
+        app, organization_id=org_a.id, domain_id=domain_a.id, sender_key="sendgrid.net", status=None, reviewed_by=None
+    )
+    assert await repo.reviews_by_key(app, domain_a.id) == {}
+    await app.rollback()
+    # Without a context: nothing.
+    assert (await app.execute(select(ProtectionAnalysis))).scalars().all() == []
+    assert (await app.execute(select(ProtectionReview))).scalars().all() == []
+    await app.rollback()
+
+
+@pytest.mark.parametrize("table", ["protection_analyses", "protection_reviews"])
+async def test_an_analysis_or_review_for_another_organization_is_refused(rls_sessions, table):
+    owner, app = rls_sessions
+    (org_a, org_b), (_, domain_b) = await _two_orgs(owner, app)
+    await set_org_context(app, org_a.id)
+    with pytest.raises(DBAPIError):
+        if table == "protection_analyses":
+            await repo.store_analysis(app, organization_id=org_b.id, domain_id=domain_b.id, result={})
+        else:
+            await repo.set_review(
+                app, organization_id=org_b.id, domain_id=domain_b.id, sender_key="x", status="approved", reviewed_by=None
+            )
+    await app.rollback()
+
+
+async def test_a_review_by_sender_key_wins_over_the_senders_page(rls_sessions):
+    from app.models.enums import SenderReviewStatus
+    from app.models.sender_review import SenderReview
+    from app.services.protection import loader
+
+    owner, app = rls_sessions
+    (org_a, _), (domain_a, _) = await _two_orgs(owner, app)
+    owner.add(SenderReview(
+        organization_id=org_a.id, domain_id=domain_a.id, service_label="198.51.100.7", status=SenderReviewStatus.approved
+    ))
+    await owner.commit()
+    await set_org_context(app, org_a.id)
+    assert await loader.load_reviews(app, domain_a) == {"ip:198.51.100.0/24": "approved"}
+    await repo.set_review(
+        app, organization_id=org_a.id, domain_id=domain_a.id, sender_key="ip:198.51.100.0/24", status="blocked",
+        reviewed_by=None,
+    )
+    await repo.set_review(
+        app, organization_id=org_a.id, domain_id=domain_a.id, sender_key="mailchimp.com", status="approved",
+        reviewed_by=None,
+    )
+    assert await loader.load_reviews(app, domain_a) == {"ip:198.51.100.0/24": "blocked", "mailchimp.com": "approved"}
+    await app.rollback()
+
+
+async def test_a_review_is_approved_or_blocked(rls_sessions):
+    owner, app = rls_sessions
+    (org_a, _), (domain_a, _) = await _two_orgs(owner, app)
+    await set_org_context(app, org_a.id)
+    with pytest.raises(DBAPIError):
+        await repo.set_review(
+            app, organization_id=org_a.id, domain_id=domain_a.id, sender_key="x", status="ignored", reviewed_by=None
+        )
     await app.rollback()

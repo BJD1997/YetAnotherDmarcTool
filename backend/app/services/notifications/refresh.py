@@ -11,8 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.rls import set_platform_admin_context
 from app.db.session import async_session_factory
+from app.models.domain import Domain
 from app.models.enums import OrganizationStatus, SenderReviewStatus
 from app.models.organization import Organization
+from app.models.protection import PolicyChange
 from app.models.sender_review import SenderReview
 from app.repositories import dmarc_reports as dmarc_reports_repo
 from app.repositories.msp import waiting_requests
@@ -20,6 +22,7 @@ from app.repositories.notifications import count_open, insert_if_new, open_notif
 from app.services.ingestion.clean_values import valid_selector
 from app.repositories.selectors import known_selector_names_for_org
 from app.services.jobs.advisory_lock import try_advisory_lock
+from app.services.notifications.kinds import PROTECTION_KINDS, PROTECTION_PROPOSAL
 from app.services.notifications.sources import detected_domain_items, new_selectors
 
 logger = logging.getLogger(__name__)
@@ -83,12 +86,51 @@ async def refresh_org_notifications(db: AsyncSession, organization_id: uuid.UUID
     return created, resolved
 
 
+async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notifications) -> set[uuid.UUID]:
+    """The protection notifications that still say something: about a
+    domain's newest policy change (a proposal only while it is one), or
+    about a hosted record that still isn't pointed at."""
+    mine = [n for n in notifications if n.kind in PROTECTION_KINDS]
+    if not mine:
+        return set()
+    newest = {
+        str(change_id): status
+        for change_id, status in (
+            await db.execute(
+                select(PolicyChange.id, PolicyChange.status)
+                .where(PolicyChange.organization_id == organization_id)
+                .distinct(PolicyChange.domain_id)
+                .order_by(PolicyChange.domain_id, PolicyChange.created_at.desc(), PolicyChange.id.desc())
+            )
+        ).all()
+    }
+    delegated = set(
+        (
+            await db.execute(
+                select(Domain.id).where(Domain.organization_id == organization_id, Domain.hosted_dmarc_status == "ok")
+            )
+        ).scalars()
+    )
+    still_open = set()
+    for n in mine:
+        if ":delegation:" in n.subject_key:
+            keep = n.domain_id not in delegated
+        elif n.kind == PROTECTION_PROPOSAL:
+            keep = newest.get(n.subject_key) == "proposed"
+        else:
+            keep = n.subject_key in newest
+        if keep:
+            still_open.add(n.id)
+    return still_open
+
+
 async def resolve_handled(
     db: AsyncSession, organization_id: uuid.UUID, blocked: set[tuple[uuid.UUID, str]] | None = None
 ) -> int:
     """Resolves open notifications whose domain was added or dismissed, whose
     selector is now monitored, whose signing sender was blocked, or whose
-    visit request was answered. Cheap
+    visit request was answered, and protection notifications that are out
+    of date. Cheap
     (a few small lookups), so the API also runs it on read: the bell then
     updates as soon as something is handled, not only every 10 minutes."""
     if blocked is None:
@@ -98,8 +140,12 @@ async def resolve_handled(
     monitored = await known_selector_names_for_org(db, organization_id)
     waiting = {str(r.id) for r in await waiting_requests(db, organization_id)}
     resolved = 0
-    for notification in await open_notifications(db, organization_id):
-        if notification.kind == DOMAIN_DETECTED:
+    notifications = await open_notifications(db, organization_id)
+    protection_open = await _protection_open(db, organization_id, notifications)
+    for notification in notifications:
+        if notification.kind in PROTECTION_KINDS:
+            handled = notification.id not in protection_open
+        elif notification.kind == DOMAIN_DETECTED:
             handled = notification.subject_key in registered or notification.subject_key in dismissed
         elif notification.kind == MSP_REQUEST:
             handled = notification.subject_key not in waiting

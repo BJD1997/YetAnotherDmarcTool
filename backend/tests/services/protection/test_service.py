@@ -174,8 +174,3 @@ async def test_a_domain_without_a_record(rls_sessions, decides, monkeypatch):
     [change] = await _changes(owner)
     assert change.domain_id == apex.id and change.old_record is None and change.old_policy is None
     assert change.new_record == "v=DMARC1; p=quarantine; rua=mailto:abc+reports@hosted.example"
-
-
-async def test_apply_change_is_not_built():
-    with pytest.raises(NotImplementedError):
-        await service.apply_change(None, None)

@@ -37,6 +37,11 @@ ENGINEER = VIEWER | {
     "POST /api/onboarding/complete",
     "PUT /api/dns-connections",
     "DELETE /api/dns-connections/{connection_id}",
+    "POST /api/domains/{domain_id}/protection/refresh",
+    "PUT /api/domains/{domain_id}/protection/reviews",
+    "POST /api/domains/{domain_id}/protection/delegation/check",
+    "POST /api/domains/{domain_id}/protection/changes/{change_id}/apply",
+    "POST /api/domains/{domain_id}/protection/step-back",
 }
 # Never reached as a visitor: no sign-in needed, MSP staff in their own
 # organization, or closed.

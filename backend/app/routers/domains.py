@@ -21,7 +21,6 @@ from app.repositories.dmarc_reports import (
 from app.repositories.domains import count_subdomains, get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
-from app.repositories.protection import dns_connection_for
 from app.schemas.domains import DetectedDomainAddRequest, DomainCreateRequest, DomainUpdateRequest
 from app.services.auth.rate_limit import domain_add_limiter, enforce, hosted_address_limiter
 from app.services.cloudflare.dns_provisioner import ensure_authorization_record, release_authorization_records
@@ -337,8 +336,8 @@ async def update_domain(
             org = await get_organization(db, user.organization_id)
             if not org.dns_changes_enabled:
                 raise HTTPException(status.HTTP_409_CONFLICT, "DNS changes are not switched on for this organization")
-            if await dns_connection_for(db, user.organization_id, domain.name) is None:
-                raise HTTPException(status.HTTP_409_CONFLICT, "Connect a DNS provider first")
+            if domain.hosted_dmarc_status != "ok":
+                raise HTTPException(status.HTTP_409_CONFLICT, "Point _dmarc at the hosted record first")
         domain.protection_mode = body.protection_mode
     await db.flush()
     await db.refresh(domain)

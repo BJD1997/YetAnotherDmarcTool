@@ -9,11 +9,12 @@ from app.models.protection import DnsConnection, PolicyChange
 from app.models.user import User
 from app.repositories import protection as repo
 from app.repositories.domains import get_owned_domain
-from app.schemas.protection import DnsConnectionRequest
+from app.schemas.protection import DnsConnectionRequest, ProtectionReviewRequest
 from app.services import msp
-from app.services.auth.rate_limit import live_dns_limiter
+from app.services.auth.rate_limit import enforce, live_dns_limiter, recheck_limiter
 from app.services.outbound import outside_transaction
-from app.services.protection.service import analyse_domain, fetch_published
+from app.services.protection import service
+from app.services.protection.service import fetch_published
 
 router = APIRouter(tags=["protection"])
 
@@ -21,7 +22,7 @@ router = APIRouter(tags=["protection"])
 async def require_dns_admin(user: User = Depends(require_org_admin)) -> User:
     """Org admins, and of the MSP's staff only its admins."""
     if isinstance(user, msp.Visitor) and user.msp_role != msp.ADMIN:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "only an admin of the provider can change DNS connections")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only an admin of the provider can change DNS")
     return user
 
 
@@ -33,25 +34,6 @@ def _connection_out(connection: DnsConnection) -> dict:
         "zone_ref": connection.zone_ref,
         "created_at": connection.created_at.isoformat(),
         "updated_at": connection.updated_at.isoformat(),
-    }
-
-
-def _change_out(change: PolicyChange) -> dict:
-    return {
-        "id": str(change.id),
-        "created_at": change.created_at.isoformat(),
-        "kind": change.kind,
-        "mode": change.mode,
-        "status": change.status,
-        "old_record": change.old_record,
-        "new_record": change.new_record,
-        "old_policy": change.old_policy,
-        "new_policy": change.new_policy,
-        "reasons": change.reasons,
-        "actor": change.actor,
-        "error": change.error,
-        "applied_at": change.applied_at.isoformat() if change.applied_at else None,
-        "verified_at": change.verified_at.isoformat() if change.verified_at else None,
     }
 
 
@@ -80,9 +62,33 @@ async def delete_dns_connection(
 ) -> None:
     if not await repo.delete_dns_connection(db, user.organization_id, connection_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "DNS connection not found")
-    # Live needs a connection.
-    await repo.live_to_shadow(db, user.organization_id, only_unconnected=True)
     await db.commit()
+
+
+def _may_change_dns(user: User) -> bool:
+    return not isinstance(user, msp.Visitor) or user.msp_role == msp.ADMIN
+
+
+async def _recomputed(db: AsyncSession, domain_id: uuid.UUID, user: User) -> dict:
+    """Looks the record up, runs the engine, stores and returns the outcome. Commits."""
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    async with outside_transaction(db, user.organization_id):
+        published = await fetch_published(domain.name)
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    result, computed_at = await service.refresh_analysis(db, domain, published=published)
+    return await _shown(db, domain, user, result, computed_at)
+
+
+async def _shown(db: AsyncSession, domain, user: User, result: dict | None = None, computed_at=None, **extra) -> dict:
+    """The analysis as the page shows it, from the stored one when none is given. Commits."""
+    if result is None:
+        stored = await service.fresh_stored(db, domain)
+        if stored is None:
+            return {**await _recomputed(db, domain.id, user), **extra}
+        result, computed_at = stored
+    out = await service.view(db, domain, result, computed_at, may_change_dns=_may_change_dns(user))
+    await db.commit()
+    return {**out, **extra}
 
 
 @router.get("/domains/{domain_id}/protection")
@@ -90,12 +96,95 @@ async def get_protection(
     domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict:
     """Senders with verdicts, the what-if per policy, the next step and the
-    record it would publish."""
+    record it would publish. From the stored analysis when it is younger
+    than a day."""
     domain = await get_owned_domain(db, domain_id, user.organization_id)
-    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
-        published = await fetch_published(domain.name)
+    if await service.fresh_stored(db, domain) is None:
+        await enforce(live_dns_limiter, str(user.id), "too many requests — please wait and try again")
+    return await _shown(db, domain, user)
+
+
+@router.post("/domains/{domain_id}/protection/refresh")
+async def refresh_protection(
+    domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_org_admin)
+) -> dict:
+    await get_owned_domain(db, domain_id, user.organization_id)
+    await enforce(recheck_limiter, str(user.organization_id), "too many requests — please wait and try again")
+    return await _recomputed(db, domain_id, user)
+
+
+@router.put("/domains/{domain_id}/protection/reviews")
+async def review_sender(
+    domain_id: uuid.UUID,
+    body: ProtectionReviewRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_org_admin),
+) -> dict:
+    """Approves or blocks a sender by its key; null takes the review away."""
     domain = await get_owned_domain(db, domain_id, user.organization_id)
-    return await analyse_domain(db, domain, published=published)
+    await enforce(live_dns_limiter, str(user.id), "too many requests — please wait and try again")
+    await repo.set_review(
+        db, organization_id=domain.organization_id, domain_id=domain.id, sender_key=body.sender_key,
+        status=body.status, reviewed_by=None if isinstance(user, msp.Visitor) else user.id,
+    )
+    return await _recomputed(db, domain_id, user)
+
+
+@router.post("/domains/{domain_id}/protection/delegation/check")
+async def check_delegation(
+    domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_org_admin)
+) -> dict:
+    """Checks the CNAME at _dmarc. Returns the analysis; its `delegation`
+    also has `detail` and `prepared`."""
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    await enforce(recheck_limiter, str(user.organization_id), "too many requests — please wait and try again")
+    checked = await service.check_delegation(db, domain)
+    out = await _shown(db, domain, user)
+    return {**out, "delegation": checked}
+
+
+@router.post("/domains/{domain_id}/protection/changes/{change_id}/apply")
+async def apply_policy_change(
+    domain_id: uuid.UUID,
+    change_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_dns_admin),
+) -> dict:
+    """Publishes a proposed record. The change comes back as it ended:
+    verified, applied (not read back yet) or failed with `error`."""
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    change = await db.get(PolicyChange, change_id)
+    if change is None or change.domain_id != domain.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "policy change not found")
+    await enforce(recheck_limiter, str(user.organization_id), "too many requests — please wait and try again")
+    try:
+        change = await service.apply_change(db, change, str(user.id), retries=service.CONFIRM_RETRIES)
+    except service.Refused as exc:
+        await db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    out = service.change_out(change)
+    await db.commit()
+    return out
+
+
+@router.post("/domains/{domain_id}/protection/step-back")
+async def step_policy_back(
+    domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_dns_admin)
+) -> dict:
+    """Puts back the record from before the last step up. Returns the
+    analysis, with the step back as `change`."""
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    await enforce(recheck_limiter, str(user.organization_id), "too many requests — please wait and try again")
+    try:
+        change = await service.step_back(
+            db, domain, str(user.id), ["Put back by hand."], retries=service.CONFIRM_RETRIES
+        )
+    except service.Refused as exc:
+        await db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    out = service.change_out(change)
+    await db.flush()
+    return await _shown(db, domain, user, change=out)
 
 
 @router.get("/domains/{domain_id}/protection/changes")
@@ -108,4 +197,4 @@ async def list_policy_changes(
 ) -> dict:
     domain = await get_owned_domain(db, domain_id, user.organization_id)
     changes, has_more = await repo.list_policy_changes(db, domain.id, limit=limit, before_id=before_id)
-    return {"changes": [_change_out(change) for change in changes], "has_more": has_more}
+    return {"changes": [service.change_out(change) for change in changes], "has_more": has_more}

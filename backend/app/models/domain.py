@@ -78,10 +78,14 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
     # Overrides the organization's min_messages_to_enforce; None = use it.
     min_messages_to_enforce: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
-    # live needs the organization's dns_changes_enabled and a DNS connection.
+    # live needs the organization's dns_changes_enabled and hosted_dmarc_status "ok".
     protection_mode: Mapped[ProtectionMode] = mapped_column(
         pg_enum(ProtectionMode, "protection_mode"), nullable=False, default=ProtectionMode.off, server_default="off"
     )
+    # Whether _dmarc.<domain> is a CNAME to the hosted record, as last
+    # checked (hosted_record.Delegation.status). None: never checked.
+    hosted_dmarc_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hosted_dmarc_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # <random>+reports@<hosted domain> — an operator-hosted rua= address for
     # customers with no mailbox of their own to dedicate. Generated on

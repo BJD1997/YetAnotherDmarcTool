@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.dmarc_aggregate import DmarcAggregateRecord, DmarcAggregateReport
 from app.models.domain import Domain
 from app.models.enums import AuthResult, SenderReviewStatus
+from app.repositories import protection as protection_repo
 from app.repositories.dmarc_reports import (
     latest_published_policy_for_domain,
     list_sender_reviews_for_domain,
@@ -143,7 +144,8 @@ def sender_key(service_label: str, own_domain: str = "") -> str:
 async def load_reviews(db: AsyncSession, domain: Domain) -> dict[str, str]:
     """Approved and blocked senders by engine key: a service name becomes
     "svc:<name>", a domain what the engine calls that domain, an IP its
-    "ip:<network>"; when both land on one key, approved wins."""
+    "ip:<network>"; when both land on one key, approved wins. A review by
+    sender key (protection_reviews) wins over all of these."""
     reviews: dict[str, str] = {}
     for review in await list_sender_reviews_for_domain(db, domain.id):
         if review.status not in (SenderReviewStatus.approved, SenderReviewStatus.blocked):
@@ -151,6 +153,8 @@ async def load_reviews(db: AsyncSession, domain: Domain) -> dict[str, str]:
         key = sender_key(review.service_label, domain.name)
         if reviews.get(key) != SenderReviewStatus.approved.value:
             reviews[key] = review.status.value
+    # Reviews made on the protection page win.
+    reviews.update(await protection_repo.reviews_by_key(db, domain.id))
     return reviews
 
 

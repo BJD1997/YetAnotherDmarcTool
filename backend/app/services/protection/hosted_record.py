@@ -198,6 +198,11 @@ def _same_record(a: str | None, b: str | None) -> bool:
     return a is not None and b is not None and _normalise(a) == _normalise(b)
 
 
+def same_record(a: str | None, b: str | None) -> bool:
+    """Two records that say the same; no record equals no record."""
+    return (a is None and b is None) or _same_record(a, b)
+
+
 def _txt_content(record: str) -> str:
     """Cloudflare's form: each string of at most 255 bytes in quotes."""
     chunks = [record[i : i + _TXT_STRING_LENGTH] for i in range(0, len(record), _TXT_STRING_LENGTH)]
@@ -496,6 +501,21 @@ def _instruction(domain: str, name: str, target: str, delete: str | None) -> str
         f"On {domain}'s DNS: {first}create a CNAME record at {name} pointing to {target}. "
         f"Nothing else may exist at {name}. Do it in one change if the DNS panel allows it."
     )
+
+
+def instruction_for(domain_name: str, status: str | None) -> str | None:
+    """What the customer has to do in DNS for a delegation with this status."""
+    try:
+        domain = _clean_domain(domain_name)
+        target = target_name(domain)
+    except HostedRecordError:
+        return None
+    name = f"_dmarc.{domain}"
+    if status == "conflict":
+        return f"On {domain}'s DNS: delete the TXT record at {name} and keep only the CNAME to {target}."
+    if status in ("ok", "inconsistent"):
+        return None
+    return _instruction(domain, name, target, {"not_delegated": "TXT", "wrong_target": "CNAME"}.get(status))
 
 
 async def check_delegation(domain_name: str) -> Delegation:

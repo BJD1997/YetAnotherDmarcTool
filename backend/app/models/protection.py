@@ -65,3 +65,46 @@ class PolicyChange(UUIDPkMixin, Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Step up only: key and name of the senders that were known when it was
+    # made. A step back follows when one of them starts to fail.
+    known_senders: Mapped[dict[str, str] | None] = mapped_column(JSONB, nullable=True)
+
+
+class ProtectionAnalysis(UUIDPkMixin, Base):
+    """The last analysis of a domain, so a page load doesn't run the engine."""
+
+    __tablename__ = "protection_analyses"
+    __table_args__ = (UniqueConstraint("domain_id", name="uq_protection_analyses_domain"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    domain_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("domains.id", ondelete="CASCADE"), nullable=False
+    )
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    result: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class ProtectionReview(UUIDPkMixin, Base):
+    """A person's word on one sender, by the engine's sender key."""
+
+    __tablename__ = "protection_reviews"
+    __table_args__ = (
+        UniqueConstraint("domain_id", "sender_key", name="uq_protection_reviews_domain_sender"),
+        CheckConstraint("status IN ('approved', 'blocked')", name="ck_protection_reviews_status"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    domain_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("domains.id", ondelete="CASCADE"), nullable=False
+    )
+    sender_key: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # approved | blocked
+    # None for MSP staff: they are no user of this organization.
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
