@@ -16,7 +16,7 @@ from datetime import date, timedelta
 from app.services.protection.naming import OTHER_SUFFIX, base_key
 from app.services.protection.simulate import simulate
 from app.services.protection.types import REAL, Decision, Judgement, Record, Stream, Verdict
-from app.services.protection.verdict import counts_as_passed_on, dkim_howto
+from app.services.protection.verdict import counts_as_passed_on, dkim_howto, named_own_bounce
 from app.services.rating.thresholds import (
     POLICY_STABILITY_MIN_DAYS,
     READY_TO_ENFORCE_MIN_VOLUME,
@@ -40,6 +40,9 @@ RETURN_MARGIN_DAYS = 7
 LONG_HOLD_DAYS = 30  # from here on a hold says since when
 PARKED_MIN_DAYS = 30  # only forgeries for this long: nobody mails for the domain
 STEP_BACK_HOLD_DAYS = 90
+# One receiver is enough for a quiet domain when its reports cover this much.
+LONE_REPORTER_MIN_DAYS = 8
+LONE_REPORTER_MIN_SPAN_DAYS = 28
 
 Judged = list[tuple[Stream, Judgement]]
 
@@ -87,7 +90,7 @@ def held_since(judged: Judged, policy: str) -> date | None:
     other_by_day: dict[date, bool] = {}
     for stream, _ in judged:
         for record in stream.records:
-            differs = record.policy_p is not None and record.policy_p.lower() != policy
+            differs = record.published is not None and record.published.lower() != policy
             other_by_day[record.day] = other_by_day.get(record.day, False) or differs
     since = None
     for day in sorted(other_by_day, reverse=True):
@@ -240,7 +243,10 @@ def _real_holds(
 
 def returns_within(remembered: Mapping | None, quiet_days: int) -> int:
     """Days an unexplained sender keeps holding after its last mail: longer
-    for one that came back before after a long pause."""
+    for one that came back before after a long pause, and for a named server
+    that used the customer's bounce address, which may well be the customer's."""
+    if (remembered or {}).get("own_bounce"):
+        return REMEMBER_DAYS
     gap = int((remembered or {}).get("gap") or 0)
     if gap <= 1:
         return quiet_days
@@ -264,7 +270,8 @@ def _unexplained_holds(
             continue
         key = stream.sender.key
         away = (today - max(r.day for r in stream.records)).days
-        if away > returns_within((known or {}).get(key), quiet_days):
+        own_bounce = named_own_bounce(stream)
+        if away > (REMEMBER_DAYS if own_bounce else returns_within((known or {}).get(key), quiet_days)):
             quiet.append((stream.volume, away, stream.sender.name))
         elif _small(stream, judgement, real_volume, tolerate_share, reviews or {}):
             notes.append(f"{stream.sender.name}: {_n(stream.volume)} that never pass, too few to wait for. Stepping up blocks them.")
@@ -274,7 +281,8 @@ def _unexplained_holds(
                 (
                     stream.volume,
                     f"{stream.sender.name} sent {_n(stream.volume)} and it is not clear whose mail this is; "
-                    f"approve or block it first.{since}",
+                    f"approve or block it first.{since}"
+                    + (f" It is a named server that used a bounce address in {stream.domain}." if own_bounce else ""),
                 )
             )
     if len(quiet) == 1:
@@ -311,6 +319,14 @@ def _remembered_holds(judged: Judged, known: Mapping[str, Mapping] | None, today
                     f"Open since {opened.isoformat()}. Fix its setup, or block it if it is not yours.",
                 )
             )
+        elif m.get("verdict") == Verdict.unexplained.value and m.get("own_bounce") and away <= REMEMBER_DAYS:
+            holds.append(
+                (
+                    failed,
+                    f"{name} last mailed on {last.isoformat()}: a named server that used a bounce address in your "
+                    f"domain, and it is not clear whose mail this is. Open since {opened.isoformat()}. Approve or block it.",
+                )
+            )
         elif m.get("verdict") == Verdict.unexplained.value and int(m.get("gap") or 0) > 1 and away <= returns_within(m, quiet_days):
             holds.append(
                 (
@@ -322,26 +338,46 @@ def _remembered_holds(judged: Judged, known: Mapping[str, Mapping] | None, today
     return _capped(holds, "remembered from earlier reports")
 
 
-def _back_hold(judged: Judged, back: Mapping | None, today: date) -> list[str]:
+def _back_hold(judged: Judged, back: Mapping | None, today: date, known: Mapping[str, Mapping] | None = None) -> list[str]:
     """After a step back: no new step until each sender that caused it has a
-    clean run, or STEP_BACK_HOLD_DAYS have passed."""
+    clean run, or STEP_BACK_HOLD_DAYS have passed. A sender that failed a
+    little (`low`: its share before) holds until it fails no more often than
+    before, however long that takes, as long as it mails."""
     day = _day((back or {}).get("day"))
-    if day is None or (today - day).days > STEP_BACK_HOLD_DAYS:
+    if day is None:
         return []
     from app.services.protection.watch import is_blocked
 
+    expired = (today - day).days > STEP_BACK_HOLD_DAYS
+    low = back.get("low") or {}
     streams = {stream.sender.key: stream for stream, _ in judged}
     holds = []
     for key, name in (back.get("causes") or {}).items():
         stream = streams.get(key)
+        if key in low and stream is None:
+            continue
+        if key not in low and expired:
+            continue
         rows = [] if stream is None else [r for r in stream.records if not counts_as_passed_on(stream.sender.kind, r, stream.domain)]
         failed = {r.day: r.count for r in rows if is_blocked(r)}
         # The day before the step back counts as a failure, so the run starts after it.
         failed.setdefault(day - timedelta(days=1), 0)
-        if stream is None or fixed_since(Stream(stream.domain, stream.sender, rows), failed) is None:
+        gap = int(((known or {}).get(key) or {}).get("hit_gap") or 0)
+        if stream is not None and fixed_since(Stream(stream.domain, stream.sender, rows), failed, remembered_gap=gap):
+            continue
+        if key not in low:
             holds.append(
                 f"Stepped back on {day.isoformat()} because {name} failed. No new step until {name} has "
                 f"mailed for {CLEAN_RUN_MIN_DAYS} days without failures."
+            )
+            continue
+        late = [r for r in rows if r.day >= max(day, today - timedelta(days=CLEAN_RUN_MIN_DAYS - 1))]
+        total, blocked = sum(r.count for r in late), sum(r.count for r in late if is_blocked(r))
+        enough = total >= CLEAN_RUN_MIN_MESSAGES and len({r.day for r in late}) >= CLEAN_RUN_MIN_MAIL_DAYS
+        if not enough or blocked > low[key] * total:
+            holds.append(
+                f"Stepped back on {day.isoformat()} because {name} failed. No new step until {name} fails "
+                f"no more often than before ({low[key]:.0%} of its mail)."
             )
     return holds
 
@@ -376,14 +412,19 @@ def _data_hold(
         if today is not None and is_parked(judged, today, known):
             return None
         return f"No mail of real senders in the reports of the last {window_days} days."
-    days = len({r.day for r in records})
+    report_days = {r.day for r in records}
+    days = len(report_days)
     reporters = len({r.reporter for r in records})
-    if total >= STEADY_MIN_MESSAGES and days >= STEADY_MIN_REPORT_DAYS and reporters >= STEADY_MIN_REPORTERS:
+    span = (max(report_days) - min(report_days)).days + 1
+    # Small domains are often reported by one receiver only.
+    lone = days >= LONE_REPORTER_MIN_DAYS and span >= LONE_REPORTER_MIN_SPAN_DAYS
+    if total >= STEADY_MIN_MESSAGES and days >= STEADY_MIN_REPORT_DAYS and (reporters >= STEADY_MIN_REPORTERS or lone):
         return None
     return (
         f"Too little mail to decide: {total:,} of {_n(min_messages)} in the last {window_days} days. "
         f"A quiet domain needs {STEADY_MIN_MESSAGES} messages on {STEADY_MIN_REPORT_DAYS} days from "
-        f"{STEADY_MIN_REPORTERS} receivers; this one has {total:,} on {_n(days, 'day')} from "
+        f"{STEADY_MIN_REPORTERS} receivers, or on {LONE_REPORTER_MIN_DAYS} days over "
+        f"{LONE_REPORTER_MIN_SPAN_DAYS // 7} weeks from one; this one has {total:,} on {_n(days, 'day')} from "
         f"{_n(reporters, 'receiver')}."
     )
 
@@ -503,7 +544,7 @@ def decide(
 
     judged = within_window(judged, today, window_days)
 
-    holds = _back_hold(judged, last_step_back, today)
+    holds = _back_hold(judged, last_step_back, today, known)
     real, fixed = _real_holds(judged, next_policy, today, known, reviews, tolerate_share)
     holds += real
     unexplained, quiet = _unexplained_holds(judged, today, unexplained_quiet_days, known, reviews, tolerate_share)

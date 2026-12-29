@@ -32,6 +32,7 @@ def test_first_run_notes_every_sender_and_goes_to_json():
     assert m["senders"]["shop"] == {
         "name": "Shop", "first": day(3).isoformat(), "last": day(1).isoformat(), "days": 2, "gap": 2,
         "verdict": "yours", "since": TODAY.isoformat(), "yours": TODAY.isoformat(),
+        "rate": 0.0, "peak": 0.0,
     }
     exact = m["senders"]["exact"]
     assert (exact["open"], exact["hit"], exact["failed"], exact["verdict"]) == (day(5).isoformat(), day(5).isoformat(), 40, "misconfigured")
@@ -158,3 +159,75 @@ def test_unusable_memory_starts_again():
 def test_known_keys_can_leave_out_new_senders():
     m = note(None, [judged("shop", Verdict.yours, [rec(50, passes=True)]), judged("new", Verdict.yours, [rec(5, passes=True)])])
     assert set(mem.known_keys(m, seen_before=day(29))) == {"shop"}
+
+
+# --- version 2: what failed before the step, named servers, pooled senders
+
+
+def test_a_version_1_memory_still_loads():
+    old = {"version": 1, "updated": day(1).isoformat(), "domain": {"policy": "none", "since": day(50).isoformat()},
+           "senders": {"shop": {"name": "Shop", "first": day(50).isoformat(), "last": day(1).isoformat(), "days": 9,
+                                "gap": 7, "verdict": "yours", "since": day(50).isoformat(), "yours": day(1).isoformat()}},
+           "fragments": {"ip:203.0.113.0/24": day(20).isoformat()}}
+    assert mem.usable(old) and mem.known_keys(old) == {"shop": "Shop"}
+    m = note(old, [judged("shop", Verdict.yours, [rec(0, passes=True)])], current_policy="none")
+    assert m["version"] == 2 == mem.VERSION
+    assert (m["senders"]["shop"]["first"], m["senders"]["shop"]["days"]) == (day(50).isoformat(), 10)
+    assert m["fragments"] == old["fragments"]
+    assert not mem.usable({"version": 3, "senders": {}})
+
+
+def test_the_share_that_failed_before_is_kept_from_the_step_on():
+    shop = [rec(n, 100, passes=True) for n in range(40, 1, -1)] + [rec(20, 120)]  # 3%
+    gone = [rec(80, 13)]
+    streams = [judged("shop", Verdict.yours, shop), judged("gone", Verdict.unexplained, gone)]
+    m = note(None, streams, days_ago=1, current_policy="none")
+    assert m["senders"]["shop"]["rate"] == 0.0299 and "base" not in m["senders"]["shop"]
+    m = note(m, streams, current_policy="quarantine")
+    assert (m["senders"]["shop"]["base"], m["senders"]["shop"]["base_peak"]) == (0.0299, 0.1)
+    # Away for more than a month at the step: it was not being hit.
+    assert (m["senders"]["gone"]["rate"], m["senders"]["gone"]["base"]) == (1.0, 0.0)
+    # A second step keeps the first share; back at none it is dropped.
+    worse = [judged("shop", Verdict.yours, shop + [rec(0, 500)])]
+    m = note(m, worse, days_ago=-1, current_policy="reject")
+    assert m["senders"]["shop"]["base"] == 0.0299
+    m = note(m, worse, days_ago=-2, current_policy="none")
+    assert "base" not in m["senders"]["shop"] and "base_peak" not in m["senders"]["shop"]
+
+
+def test_a_step_back_remembers_the_senders_that_failed_the_day_before():
+    shop = [judged("shop", Verdict.yours, [rec(1, passes=True)])]
+    m = note(None, shop, days_ago=3, current_policy="reject")
+    m = note(m, shop, days_ago=2, current_policy="reject", back_causes={"shop": "Shop"}, back_low={"shop": 0.03})
+    assert m["domain"]["failing"] == {"day": day(2).isoformat(), "causes": {"shop": "Shop"}, "low": {"shop": 0.03}}
+    # The day after, at quarantine, nothing fails yet.
+    m = note(m, shop, days_ago=1, current_policy="quarantine")
+    assert m["domain"]["back"] == {"day": day(1).isoformat(), "from": "reject", "to": "quarantine",
+                                   "causes": {"shop": "Shop"}, "low": {"shop": 0.03}}
+    assert "failing" not in m["domain"]
+
+
+def test_a_named_server_with_the_own_bounce_address_is_marked():
+    row = Record(day(3), "google.com", "192.0.2.1", 13, "example.nl", "example.nl", "none", False, False, ptr="static.host.example")
+    m = note(None, [judged("static.host.example", Verdict.unexplained, [row])], current_policy="none")
+    assert m["senders"]["static.host.example"]["own_bounce"] is True
+    m = note(None, [judged("other", Verdict.unexplained, [rec(3)])], current_policy="none")
+    assert "own_bounce" not in m["senders"]["other"]
+
+
+def test_a_pooled_sender_is_remembered_by_its_key_and_keeps_its_first_day():
+    from app.services.protection.streams import POOL
+
+    stray = Record(day(9), "google.com", "198.18.1.7", 1, "example.nl", None, "none", False, False)
+    own = judged("ip:198.18.1.0/24", Verdict.unexplained, [stray])
+    m = note(None, [own], days_ago=8, current_policy="none")
+    assert "ip:198.18.1.0/24" in m["senders"]
+    pooled = (Stream("example.nl", POOL, [stray]), Judgement(Verdict.forged, 0.4, ()))
+    m = note(m, [pooled], days_ago=2, current_policy="none")
+    assert "ip:198.18.1.0/24" not in m["senders"]
+    assert m["fragments"] == {"ip:198.18.1.0/24": day(9).isoformat()}
+    assert mem.first_seen(m) == {"ip:198.18.1.0/24": day(9)}
+    # It comes back: its own sender again, first seen on the old day.
+    back = Record(day(1), "google.com", "198.18.1.7", 1, "example.nl", None, "none", False, False)
+    m = note(m, [judged("ip:198.18.1.0/24", Verdict.unexplained, [back])], current_policy="none")
+    assert m["senders"]["ip:198.18.1.0/24"]["first"] == day(9).isoformat() and m["fragments"] == {}

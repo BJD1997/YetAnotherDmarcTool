@@ -413,17 +413,29 @@ def test_pool_of_many_networks_is_forged():
     j = judge(pool(27, count=12))
     assert j.verdict is Verdict.forged
     assert j.reasons[0] == (
-        "324 messages from 27 separate networks without a server name, each together with others, none seen on more than 2 days, "
-        "none passing any check for any domain."
+        "324 messages from 27 separate networks, each seen once or on 2 days in a row and never again, "
+        "none passing a check for example.nl."
     )
     assert j.fix is None
 
 
 def test_pool_of_one_or_two_networks_is_unexplained():
     assert judge(pool(2)).verdict is Verdict.unexplained
-    j = judge(pool(1, count=1))
+    j = judge(pool(1, count=3))
     assert j.verdict is Verdict.unexplained
-    assert j.reasons[0].startswith("1 message from 1 separate network without")
+    assert j.reasons[0].startswith("3 messages from 1 separate network, ")
+
+
+def test_pool_of_stray_messages_is_forged_whatever_their_number():
+    # One or two messages each, a single day each: the pool holds nothing else.
+    j = judge(pool(1, count=1))
+    assert (j.verdict, j.confidence) == (Verdict.forged, 0.4)
+    assert judge(pool(2, count=2)).verdict is Verdict.forged
+    # One member with more mail: no longer only strays.
+    from app.services.protection.streams import POOL
+
+    mixed = stream(POOL, [plain(0, "198.18.0.7", 1), plain(5, "198.18.1.7", 3)])
+    assert judge(mixed).verdict is Verdict.unexplained
 
 
 def test_pool_blocked_by_receivers_is_forged_and_surer():
@@ -638,3 +650,87 @@ def test_where_to_turn_on_dkim():
     assert dkim_howto("Google Workspace", DOMAIN).startswith("Turn on DKIM signing for example.nl in Google Workspace")
     assert dkim_howto("Microsoft 365", DOMAIN).startswith("Turn on DKIM signing for example.nl in Microsoft 365")
     assert dkim_howto("Webshop", DOMAIN) is None
+
+
+# --- SPF that passes but does not align, rows without DKIM, several signatures
+
+
+def unaligned(day, ip="198.2.128.9", count=20, dkim=(OWN_FAIL,), aspf="s"):
+    from dataclasses import replace
+
+    row = rec(day, ip, count, env="bounce." + DOMAIN, dkim=dkim, spf=[SpfAuth("bounce." + DOMAIN, "mfrom", "pass")])
+    return replace(row, policy_aspf=aspf)
+
+
+def test_spf_passing_without_aligning_is_told_from_spf_not_passing():
+    mailchimp = SenderName("svc:mailchimp", "Mailchimp", "Marketing", "pattern")
+    j = judge(stream(mailchimp, [unaligned(d) for d in range(5)]))
+    assert j.verdict is Verdict.misconfigured
+    assert j.reasons[0] == "100 of 100 messages that failed passed SPF for bounce.example.nl: the server is in your SPF record."
+    assert j.fix == (
+        "The DKIM signature for example.nl fails at Mailchimp: check the key and the selector there. "
+        "SPF passes for bounce.example.nl but that does not align with example.nl (the record asks for strict alignment, aspf=s)."
+    )
+    f = features(stream(mailchimp, [unaligned(0)]))
+    assert (f.fail_spf_unaligned, f.own_spf_pass, f.fail_no_auth, f.strict_spf) == (20, 20, 0, True)
+    # No signature at all: the fix is to sign or to align.
+    j = judge(stream(mailchimp, [unaligned(d, dkim=()) for d in range(5)]))
+    assert j.fix.startswith("SPF passes for bounce.example.nl but that does not align with example.nl (the record")
+    assert "sign with DKIM for example.nl" in j.fix
+
+
+def test_a_failing_own_signature_at_a_service_is_named_as_the_fault():
+    rows = [
+        rec(d, "149.72.1.1", 20, env="em.sendgrid.net", dkim=[OWN_FAIL, DkimAuth("sendgrid.net", "s1", "pass")],
+            spf=[SpfAuth("em.sendgrid.net", "mfrom", "pass")])
+        for d in range(5)
+    ]
+    j = judge(stream(SENDGRID, rows))
+    assert j.verdict is Verdict.misconfigured
+    assert j.fix == "The DKIM signature for example.nl fails at SendGrid: check the key and the selector there."
+
+
+def test_own_mail_that_passes_spf_for_the_domain_is_not_called_forwarded():
+    from dataclasses import replace
+
+    from app.services.protection.verdict import counts_as_passed_on, has_forwarding_evidence
+
+    # A few messages from many addresses, passing on DKIM alone: a forwarder's
+    # pattern, but SPF passes for the customer's bounce domain.
+    passing = [
+        replace(rec(d, f"40.107.{n}.{d + 1}", 2, env="b." + DOMAIN, dkim_ok=True, dkim=[OWN_PASS],
+                    spf=[SpfAuth("b." + DOMAIN, "mfrom", "pass")]), policy_aspf="s")
+        for d in range(10) for n in range(4)
+    ]
+    assert judge(stream(M365, passing)).verdict is Verdict.yours
+    forwarded = [replace(r, envelope_from=DOMAIN, spf=(OWN_SPF_FAIL,)) for r in passing]
+    assert judge(stream(M365, forwarded)).verdict is Verdict.forwarded
+    # The same mail with the signature broken is the customer's own fault.
+    broken = unaligned(0, "40.107.1.1")
+    assert not has_forwarding_evidence(broken, DOMAIN)
+    assert not counts_as_passed_on("Email Provider", broken, DOMAIN)
+    assert has_forwarding_evidence(replace(broken, spf=(OWN_SPF_FAIL,)), DOMAIN)
+
+
+def test_rows_without_any_dkim_result_and_rows_with_several():
+    spf_only = [rec(d, "192.0.2.8", 20, env=DOMAIN, spf_ok=True, spf=[SpfAuth(DOMAIN, "mfrom", "pass")], ptr="mail.webhoster.nl") for d in range(6)]
+    host = SenderName("webhoster.nl", "Webhoster", "Web Host", "ptr")
+    assert judge(stream(host, spf_only)).verdict is Verdict.yours
+    several = [
+        rec(d, "149.72.1.1", 20, env="em.sendgrid.net", dkim_ok=True,
+            dkim=[DkimAuth("sendgrid.net", "s1", "pass"), OWN_PASS, DkimAuth(DOMAIN, "old", "fail")],
+            spf=[SpfAuth("em.sendgrid.net", "mfrom", "pass")])
+        for d in range(6)
+    ]
+    j = judge(stream(SENDGRID, several))
+    assert j.verdict is Verdict.yours
+    assert features(stream(SENDGRID, several)).fail_own_dkim == 0
+
+
+def test_named_own_bounce():
+    from app.services.protection.verdict import named_own_bounce
+
+    host = SenderName("static.host.example", "static.host.example", None, "ptr")
+    assert named_own_bounce(stream(host, [rec(0, count=13, env=DOMAIN, spf=[OWN_SPF_FAIL], ptr="static.host.example")]))
+    assert not named_own_bounce(stream(host, [rec(0, count=13, env="other.example", ptr="static.host.example")]))
+    assert not named_own_bounce(stream(UNNAMED, [rec(0, count=13, env=DOMAIN, spf=[OWN_SPF_FAIL])]))

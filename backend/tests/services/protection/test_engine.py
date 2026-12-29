@@ -76,6 +76,7 @@ def test_to_dict_shape():
         "last_day": "2026-12-19",
         "quiet_days": 1,
         "ips": 2,
+        "baseline_rate": None,
     }
     assert out["senders"][1]["fix"] == "Add its DKIM records."
     assert set(out["policies"]) == {"quarantine", "reject"}
@@ -89,7 +90,10 @@ def test_to_dict_shape():
             {"day": "2026-12-18", "real": 7, "forwarded": 0, "forged": 0, "unexplained": 0},
         ],
     }
-    assert out["decision"] == {"action": "hold", "policy": "none", "reasons": ["Fix Mailchimp first."]}
+    assert out["decision"] == {
+        "action": "hold", "policy": "none", "reasons": ["Fix Mailchimp first."], "expected_loss": None,
+    }
+    assert out["attention"] == []
 
 
 def _own_mail(days_ago, count=10):
@@ -294,7 +298,7 @@ def test_known_sender_failing_under_a_policy_the_domain_started_with():
     assert at_none.decision.action == "hold"
     # All is well: the strictest policy stays.
     fine = _run([r for r in records if r.dmarc_pass], current_policy="reject")
-    assert fine.decision == Decision("hold", "reject", ("Already at reject, the strictest policy.",))
+    assert fine.decision == Decision("hold", "reject", ("Already at reject, the strictest policy.",), expected_loss=0.0)
 
 
 def test_step_back_goes_to_the_policy_before_the_first_step_seen():
@@ -391,3 +395,103 @@ def test_new_sender_that_mostly_passes_gives_no_step_back():
     assert {s.sender.key: j.verdict for s, j in a.judged}["svc:intuit mailchimp"] is Verdict.yours
     assert a.decision.action == "hold"
     assert [s["key"] for s in a.new_senders] == ["svc:intuit mailchimp"]
+
+
+# --- round 4
+
+
+def _server(day, count=1, policy="reject", env="example.nl", ptr="static.77.2.0.192.clients.your-server.de"):
+    return Record(day, "google.com", "192.0.2.77", count, "example.nl", env, "none" if policy == "none" else policy,
+                  False, False, (), (SpfAuth(env, "mfrom", "softfail"),), (), policy, ptr)
+
+
+def test_a_returning_sender_judged_real_gives_a_step_back_and_is_listed():
+    since = TODAY - timedelta(days=40)
+    records = [r for d in _days(150, 0) for r in _m365(d, policy="none" if d < since else "reject")]
+    records += [_server(TODAY - timedelta(days=120), 3, policy="none", env="bounces.example.org")]
+    records += [_server(TODAY - timedelta(days=n)) for n in range(8, 0, -1)]
+    a = _run(records, current_policy="reject", policy_since=since)
+    key = "static.77.2.0.192.clients.your-server.de"
+    assert [(s.sender.key, j.verdict) for s, j in a.judged if s.sender.key == key] == [(key, Verdict.misconfigured)]
+    assert (a.decision.action, a.decision.policy) == ("step_back", "none")
+    assert a.decision.reasons[0].startswith(f"{key} had 8 of 8 messages fail the check since ")
+    assert a.new_senders == []
+    assert [(s["key"], s["why"], s["messages"]) for s in a.attention] == [(key, "failing", 8)]
+    assert to_dict(a)["attention"] == a.attention
+    # First seen under the policy: a new sender, no step back.
+    new = [r for r in records if r.day != TODAY - timedelta(days=120)]
+    a = _run(new, current_policy="reject", policy_since=since)
+    assert a.decision.action == "hold" and [s["key"] for s in a.new_senders] == [key] and a.attention == []
+
+
+def test_a_named_server_that_used_the_own_bounce_address_holds_the_step_for_months():
+    records = [r for d in _days(200, 0) for r in _m365(d)]
+    records += [_server(TODAY - timedelta(days=150), 13, policy="none")]
+    a = _run(records)
+    assert a.decision.action == "hold"
+    assert "a named server that used a bounce address in your domain" in a.decision.reasons[0]
+
+
+def test_own_server_hit_by_a_policy_set_elsewhere_is_listed_for_attention():
+    records = [r for d in _days(60, 0) for r in _m365(d, policy="reject")]
+    records += [_server(d, 4, ptr="web01.example.nl") for d in _days(60, 0)]
+    a = _run(records, current_policy="reject")
+    assert a.decision.action == "hold"
+    assert a.attention == [
+        {"key": "example.nl", "name": "example.nl", "why": "own_name", "messages": 116,
+         "since": (TODAY - timedelta(days=60)).isoformat()}
+    ]
+    assert _run(records, current_policy="none").attention == []
+    # A rented name is no proof; approved by the operator it is.
+    rented = [r for d in _days(60, 0) for r in _m365(d, policy="reject")] + [_server(d, 4) for d in _days(60, 0)]
+    assert _run(rented, current_policy="reject").attention == []
+    key = "static.77.2.0.192.clients.your-server.de"
+    assert [s["why"] for s in _run(rented, current_policy="reject", reviews={key: "approved"}).attention] == ["approved"]
+
+
+def test_expected_loss_and_the_share_that_failed_before_are_shown():
+    records = [r for d in _days(60, 0) for r in _m365(d)]
+    records += [Record(d, "google.com", "40.107.1.9", 12, "example.nl", "example.nl", "none", False, False,
+                       (), (SpfAuth("example.nl", "mfrom", "fail"),), (), "none",
+                       "mail-am6eur05on2040.outbound.protection.outlook.com") for d in _days(60, 0)[::5]]
+    a = _run(records)
+    out = to_dict(a)
+    assert a.decision.action == "hold" and out["decision"]["expected_loss"] == 70.8  # 144 in 61 days
+    (m365,) = out["senders"]
+    assert m365["baseline_rate"] == 0.0291
+    clean = to_dict(_run([r for r in records if r.dmarc_pass]))
+    assert clean["decision"]["expected_loss"] == 0.0 and clean["senders"][0]["baseline_rate"] == 0.0
+
+
+def test_a_low_rate_steps_back_one_step_at_a_time():
+    good = [r for d in _days(60, 0) for r in _m365(d)]
+    memory = None
+    for ago, policy in ((30, "none"), (20, "quarantine"), (10, "reject")):
+        memory = _run(good, today=TODAY - timedelta(days=ago), current_policy=policy, memory=memory).memory
+    since = TODAY - timedelta(days=10)
+    failing = [Record(TODAY - timedelta(days=n), "google.com", "40.107.1.9", 3, "example.nl", "example.nl", "reject", False,
+                      False, (), (SpfAuth("example.nl", "mfrom", "fail"),), (), "reject",
+                      "mail-am6eur05on2040.outbound.protection.outlook.com") for n in (3, 2, 1)]
+    a = _run(good + failing, current_policy="reject", policy_since=since, memory=memory)
+    assert (a.decision.action, a.decision.policy) == ("step_back", "quarantine")
+    # The day after, at quarantine: the same failures give no second step.
+    after = _run(good + failing, current_policy="quarantine", policy_since=TODAY, memory=a.memory)
+    assert after.decision.action == "hold"
+    assert after.memory["domain"]["back"]["low"] == {"svc:microsoft 365": 0.0}
+    later = _run(good + failing, today=TODAY + timedelta(days=1), current_policy="quarantine", policy_since=TODAY, memory=after.memory)
+    assert any("fails no more often than before (0% of its mail)" in r for r in later.decision.reasons)
+
+
+def test_a_stray_message_is_pooled_and_never_a_new_sender():
+    since = TODAY - timedelta(days=60)
+    records = [r for d in _days(80, 0) for r in _m365(d, policy="reject")]
+    strays = [Record(TODAY - timedelta(days=n), "google.com", f"203.0.{n}.9", 1, "example.nl", None, "reject", False, False,
+                     policy_p="reject") for n in (40, 25, 3)]
+    a = _run(records + strays, current_policy="reject", policy_since=since)
+    assert a.new_senders == []
+    verdicts = {s.sender.key: (j.verdict, s.volume) for s, j in a.judged}
+    assert verdicts["pool:unnamed"] == (Verdict.forged, 2)
+    assert verdicts["ip:203.0.3.0/24"] == (Verdict.unexplained, 1)  # three days old: not pooled yet
+    # At none the two that stayed away no longer hold the step; the fresh one does, for a week.
+    at_none = [r for d in _days(80, 0) for r in _m365(d)] + strays[:2]
+    assert _run(at_none).decision.action == "step_up"

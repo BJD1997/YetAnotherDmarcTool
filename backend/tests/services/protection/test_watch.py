@@ -149,8 +149,11 @@ def test_what_failed_before_the_step_is_not_held_against_it():
     kwargs = dict(domain="example.nl", previous_policy="none", stepped_on=STEP)
     assert should_step_back(judged_before=[(stream, judgement)], records_after=same, **kwargs) is None
     worse = [rec(M365, 200), rec(M365, 40, passes=False, disposition="quarantine")]
+    # A sender that failed now and then before is judged on three report days.
+    assert should_step_back(judged_before=[(stream, judgement)], records_after=worse, **kwargs) is None
+    worse += [rec(M365, 80, days_after=2), rec(M365, 80, days_after=3)]
     d = should_step_back(judged_before=[(stream, judgement)], records_after=worse, **kwargs)
-    assert d.reasons == ("Microsoft 365 had 40 of 240 messages fail the check since 2026-12-10; 5% failed before.",)
+    assert d.reasons == ("Microsoft 365 had 40 of 400 messages fail the check since 2026-12-10; 5% failed before.",)
 
 
 def test_rows_before_the_step_give_the_share_that_failed_before():
@@ -202,3 +205,85 @@ def test_failing_known_takes_streams():
     (f,) = failing_known(known={"k": "Shop"}, records=(), domain="example.nl", since=STEP, streams=[stream])
     assert (f.key, f.blocked, f.total, f.before) == ("k", 6, 26, 0.0)
     assert failing_known(known={"other": "X"}, records=(), domain="example.nl", since=STEP, streams=[stream]) == []
+
+
+# --- senders that fail a little
+
+
+def days(ip, per_day, failing, first=1, last=3, **kw):
+    out = []
+    for n in range(first, last + 1):
+        out += [rec(ip, per_day - failing, days_after=n), rec(ip, failing, passes=False, days_after=n, **kw)]
+    return out
+
+
+def test_a_low_rate_takes_one_step_down_a_break_goes_all_the_way():
+    low = days(M365, 100, 3)  # 9 of 300
+    d = check(low, origin_policy="none", current_policy="reject")
+    assert (d.action, d.policy) == ("step_back", "quarantine")
+    assert check(low, origin_policy="none", current_policy="quarantine").policy == "none"
+    assert check(low, origin_policy="quarantine", current_policy="reject").policy == "quarantine"
+    broken = days(M365, 100, 60)
+    assert check(broken, origin_policy="none", current_policy="reject").policy == "none"
+    # Without the policy in place: the step of this watch, as before.
+    assert check(low, origin_policy="none").policy == "none"
+
+
+def test_a_low_rate_is_not_added_up_over_months():
+    # One failure in 50 every ten days: 2%, and 5 failures only after 50 days.
+    trickle = [r for n in range(1, 200, 10) for r in (rec(M365, 49, days_after=n), rec(M365, 1, passes=False, days_after=n))]
+    assert check(trickle) is None
+    # The same share in one month is seen.
+    assert check(days(M365, 50, 1, last=10)) is not None
+
+
+def test_no_worse_than_the_worst_week_before_is_not_news():
+    stream = Stream("example.nl", SenderName(M365, "Microsoft 365", None, "ip"), [])
+    for n in range(-60, 0):
+        stream.records.append(rec(M365, 100, days_after=n))
+        if n % 5 == 0:
+            stream.records.append(rec(M365, 12, passes=False, days_after=n))
+    judged = [(stream, Judgement(Verdict.yours, 0.9, ()))]
+    kwargs = dict(judged_before=judged, domain="example.nl", previous_policy="none", stepped_on=STEP)
+    same = [r for n in range(0, 30) for r in ([rec(M365, 100, days_after=n)] + ([rec(M365, 12, passes=False, days_after=n)] if n % 5 == 0 else []))]
+    assert should_step_back(records_after=same, **kwargs) is None
+    worse = same + [rec(M365, 30, passes=False, days_after=n) for n in (27, 28, 29)]
+    assert should_step_back(records_after=worse, **kwargs) is not None
+
+
+def test_baseline_is_the_share_that_fails_while_the_sender_works():
+    from app.services.protection.watch import baseline_of
+
+    def stream(rows):
+        return Stream("example.nl", SenderName(M365, "Microsoft 365", None, "ip"), rows), Judgement(Verdict.yours, 0.9, ())
+
+    # A few percent over the whole time, however clean the last weeks were.
+    low = [rec(M365, 100, days_after=n) for n in range(-80, 0)] + [rec(M365, 240, passes=False, days_after=-70)]
+    assert round(baseline_of([stream(low)], STEP)[M365], 3) == 0.029
+    # A break that was fixed counts from the fix on.
+    fixed = [rec(M365, 10, passes=False, days_after=n) for n in range(-80, -40)] + [rec(M365, 10, days_after=n) for n in range(-40, 0)]
+    assert baseline_of([stream(fixed)], STEP)[M365] == 0.0
+    # Not seen in the month before the step: it was not being hit then.
+    gone = [rec(M365, 13, passes=False, days_after=-50)]
+    assert baseline_of([stream(gone)], STEP)[M365] == 0.0
+    still = [rec(M365, 13, passes=False, days_after=n) for n in (-50, -20, -3)]
+    assert baseline_of([stream(still)], STEP)[M365] == 1.0
+
+
+def test_subdomain_mail_under_sp_none_is_not_blocked():
+    from dataclasses import replace
+
+    from app.services.protection.watch import is_blocked
+
+    row = replace(rec(M365, 5, passes=False), header_from="news.example.nl", subdomain=True, policy_sp="none")
+    assert not is_blocked(row)
+    assert is_blocked(replace(row, policy_sp=None))
+    assert is_blocked(replace(row, disposition="quarantine"))
+
+
+def test_a_break_after_clean_weeks_is_seen_as_a_break():
+    # 14 clean days since the step, then everything fails: 2% since the step, 100% on the last day.
+    rows = [rec(M365, 50, days_after=n) for n in range(0, 14)] + [rec(M365, 15, passes=False, days_after=14)]
+    d = check(rows, origin_policy="none", current_policy="reject")
+    assert d.policy == "none"
+    assert d.reasons == ("Microsoft 365 had 15 of 15 messages fail the check since 2026-12-24; it passed before the change.",)

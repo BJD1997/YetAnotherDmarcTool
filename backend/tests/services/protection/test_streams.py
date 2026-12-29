@@ -209,3 +209,53 @@ def test_kept_networks_do_not_count_towards_the_pool(by_network):
     records = [frag(f"198.18.{n}.7") for n in range(3)]
     result = streams.build_streams("example.nl", records, keep=["ip:198.18.0.0/24"])
     assert "pool:unnamed" not in keys(result)
+
+
+# --- stray messages, weeks apart
+
+WEEK_LATER = date(2026, 12, 8)
+
+
+def test_a_stray_message_joins_the_pool_after_a_week(by_network):
+    records = [frag("198.18.1.7", count=1), frag("203.0.113.9", day=3, count=40)]
+    assert keys(streams.build_streams("example.nl", records)) == ["ip:203.0.113.0/24", "ip:198.18.1.0/24"]
+    assert "pool:unnamed" not in keys(streams.build_streams("example.nl", records, today=date(2026, 12, 7)))
+    result = streams.build_streams("example.nl", records, today=WEEK_LATER)
+    assert keys(result) == ["ip:203.0.113.0/24", "pool:unnamed"]
+    assert result[1].volume == 1
+
+
+def test_a_stray_may_pass_for_a_domain_of_its_own_or_have_a_name(by_network):
+    theirs = (SpfAuth("shop.example", "mfrom", "pass"),)
+    records = [frag("198.18.1.7", count=2, spf=theirs), frag("198.18.2.7", count=1, ptr="mail.shop.example")]
+    assert keys(streams.build_streams("example.nl", records, today=WEEK_LATER)) == ["pool:unnamed"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        dict(count=3),
+        dict(spf=(SpfAuth("bounce.example.nl", "mfrom", "pass"),)),
+        dict(dkim=(DkimAuth("example.nl", "s1", "pass"),)),
+        dict(dkim_aligned=True),
+        dict(ptr="web01.example.nl"),
+        dict(ptr="static.host.example", envelope_from="example.nl"),
+    ],
+)
+def test_what_keeps_a_small_sender_out_of_the_pool(by_network, row):
+    result = streams.build_streams("example.nl", [frag("198.18.1.7", **{"count": 1, **row})], today=WEEK_LATER)
+    assert "pool:unnamed" not in keys(result)
+
+
+def test_a_stray_that_came_back_or_is_known_stays_out(by_network):
+    twice = [frag("198.18.1.7", count=1), frag("198.18.1.7", day=20, count=1)]
+    assert keys(streams.build_streams("example.nl", twice, today=date(2026, 12, 30))) == ["ip:198.18.1.0/24"]
+    once = [frag("198.18.1.7", day=20, count=1)]
+    before = {"ip:198.18.1.0/24": date(2026, 9, 1)}
+    assert keys(streams.build_streams("example.nl", once, first_seen=before, today=date(2026, 12, 30))) == ["ip:198.18.1.0/24"]
+    assert keys(streams.build_streams("example.nl", once, keep={"ip:198.18.1.0/24"}, today=date(2026, 12, 30))) == ["ip:198.18.1.0/24"]
+
+
+def test_a_known_service_is_never_a_stray(monkeypatch):
+    monkeypatch.setattr(streams, "name_sender", lambda record, own: SenderName("svc:sendgrid/other", "SendGrid", "Marketing", "ptr"))
+    assert keys(streams.build_streams("example.nl", [frag("198.18.1.7", count=1)], today=WEEK_LATER)) == ["svc:sendgrid/other"]
