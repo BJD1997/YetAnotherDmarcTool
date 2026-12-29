@@ -28,20 +28,16 @@ from app.repositories.dmarc_reports import (
 from app.services.dmarc_analytics import service_breakdown, unreviewed_high_volume_senders
 from app.repositories.dns_checks import list_dns_check_results_at_latest_run
 from app.services.rating.score import DomainRating, compute_rating
+from app.services.rating.thresholds import (
+    POLICY_STABILITY_MIN_DAYS,
+    RATING_WINDOW_DAYS,
+    READY_TO_ENFORCE_MIN_PASS_PCT,
+    READY_TO_ENFORCE_MIN_VOLUME,
+    STEADY_MIN_MESSAGES,
+    STEADY_MIN_REPORT_DAYS,
+    STEADY_MIN_REPORTERS,
+)
 
-READY_TO_ENFORCE_MIN_VOLUME = 50
-READY_TO_ENFORCE_MIN_PASS_PCT = 98.0
-# A quiet domain is also ready with fewer messages when they are spread out:
-# at least this many messages, on this many days, from this many receivers.
-STEADY_MIN_MESSAGES = 10
-STEADY_MIN_REPORT_DAYS = 7
-STEADY_MIN_REPORTERS = 2
-POLICY_STABILITY_MIN_DAYS = 14
-# How far back the rating (and high_volume_failure, which is meant to stay
-# consistent with it) looks — a rolling window rather than all-time, so a
-# domain isn't scored against traffic from a year ago forever. The default;
-# each organization picks its own (organizations.rating_window_days).
-RATING_WINDOW_DAYS = 90
 _NEXT_POLICY_RUNG = {"none": "quarantine", "quarantine": "reject"}
 
 
