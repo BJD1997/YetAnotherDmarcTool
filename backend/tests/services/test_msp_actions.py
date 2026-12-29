@@ -40,6 +40,7 @@ ENGINEER = VIEWER | {
     "POST /api/domains/{domain_id}/protection/refresh",
     "PUT /api/domains/{domain_id}/protection/reviews",
     "POST /api/domains/{domain_id}/protection/delegation/check",
+    "POST /api/domains/{domain_id}/protection/delegation/publish",
     "POST /api/domains/{domain_id}/protection/changes/{change_id}/apply",
     "POST /api/domains/{domain_id}/protection/step-back",
 }
