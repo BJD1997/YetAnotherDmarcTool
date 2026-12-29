@@ -495,3 +495,66 @@ def test_a_stray_message_is_pooled_and_never_a_new_sender():
     # At none the two that stayed away no longer hold the step; the fresh one does, for a week.
     at_none = [r for d in _days(80, 0) for r in _m365(d)] + strays[:2]
     assert _run(at_none).decision.action == "step_up"
+
+
+# --- round 5: a sender that starts after the engine's own step
+
+
+def _stepped(extra=(), since_ago=40, **kwargs):
+    """At quarantine since `since_ago` days, a step the engine saw; `extra` rows on top of the Microsoft 365 mail."""
+    since = TODAY - timedelta(days=since_ago)
+    good = [r for d in _days(100, 0) for r in _m365(d, policy="none" if d < since else "quarantine")]
+    before = _run(good, today=since - timedelta(days=1)).memory
+    memory = _run(good, today=since + timedelta(days=1), current_policy="quarantine", policy_since=since, memory=before).memory
+    assert memory["domain"]["origin"] == "none"
+    return _run(good + list(extra), current_policy="quarantine", policy_since=since, memory=memory, **kwargs), good
+
+
+def test_own_server_that_starts_after_the_step_gives_a_step_back():
+    own = [_server(TODAY - timedelta(days=n), 8, policy="quarantine", ptr="web01.example.nl") for n in (2, 1)]
+    a, good = _stepped(own)
+    assert (a.decision.action, a.decision.policy) == ("step_back", "none")
+    assert a.decision.reasons == (
+        f"example.nl started mailing after the step and 16 of its 16 messages failed the check since {(TODAY - timedelta(days=2)).isoformat()}.",
+    )
+    assert [(s["key"], s["why"], s["messages"]) for s in a.attention] == [("example.nl", "own_name", 16)]
+    assert [s["key"] for s in a.new_senders] == ["example.nl"]
+    # At none afterwards the server holds the next step.
+    after = _run(good + own, current_policy="none", memory=a.memory)
+    assert after.memory["domain"]["back"]["causes"] == {"example.nl": "example.nl"}
+    assert after.decision.action == "hold"
+
+
+def test_a_few_messages_of_an_own_server_after_the_step_give_no_step_back():
+    few = [_server(TODAY - timedelta(days=n), 2, policy="quarantine", ptr="web01.example.nl") for n in (2, 1)]
+    a, _ = _stepped(few)
+    assert a.decision.action == "hold"
+    assert [s["why"] for s in a.attention] == ["own_name"]
+
+
+def test_approved_sender_that_starts_after_the_step_gives_a_step_back():
+    rented = [_server(TODAY - timedelta(days=n), 8, policy="quarantine") for n in (2, 1)]
+    key = "static.77.2.0.192.clients.your-server.de"
+    a, _ = _stepped(rented, reviews={key: "approved"})
+    assert (a.decision.action, a.decision.policy) == ("step_back", "none")
+    assert [(s["key"], s["why"]) for s in a.attention] == [(key, "approved")]
+
+
+def test_unproven_sender_that_starts_after_the_step_gives_no_step_back():
+    """A rented name, a service on another account, an unnamed address: a forger can send these."""
+    key = "static.77.2.0.192.clients.your-server.de"
+    rented, _ = _stepped([_server(TODAY - timedelta(days=n), 8, policy="quarantine") for n in (2, 1)])
+    assert rented.decision.action == "hold" and [s["key"] for s in rented.new_senders] == [key]
+    service, _ = _stepped([_exact(TODAY - timedelta(days=n), 50, policy="quarantine") for n in (2, 1)])
+    assert service.decision.action == "hold" and service.attention == []
+    junk, _ = _stepped([_server(TODAY - timedelta(days=n), 8, policy="quarantine", ptr=None) for n in (2, 1)])
+    assert junk.decision.action == "hold" and junk.attention == []
+
+
+def test_own_server_under_a_policy_set_elsewhere_gives_no_step_back():
+    since = TODAY - timedelta(days=40)
+    records = [r for d in _days(100, 0) for r in _m365(d, policy="quarantine")]
+    records += [_server(TODAY - timedelta(days=n), 8, policy="quarantine", ptr="web01.example.nl") for n in (2, 1)]
+    a = _run(records, current_policy="quarantine", policy_since=since)
+    assert a.decision.action == "hold"
+    assert [s["why"] for s in a.attention] == ["own_name"]

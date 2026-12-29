@@ -44,12 +44,13 @@ def _first_seen(stream: Stream, memory: Mapping) -> date:
 
 def _failing_known(
     memory: Mapping, judged, domain: str, reviews, today: date, policy_since: date | None, floor_messages: int, floor_share: float
-) -> list[watch.Failing]:
-    """Real senders that fail now, against what failed before. Looked at: a
+) -> tuple[list[watch.Failing], dict[str, str]]:
+    """Real senders that fail now, against what failed before, and the
+    senders looked at: a
     sender that was yours at some time and was first seen before the days
     looked at, and one judged real now that was there before the policy
     started. A sender first seen after that has no before: it is listed as
-    new and never gives a step back by itself. The share before is the one
+    new and gives a step back only by _failing_late. The share before is the one
     remembered from the step, else that of the weeks before."""
     since = today - timedelta(days=WATCH_DAYS - 1)
     reviews = reviews or {}
@@ -62,12 +63,62 @@ def _failing_known(
             known[key] = stream.sender.name
     remembered = memory.get("senders") or {}
     based = {key: remembered[key] for key in known if (remembered.get(key) or {}).get("base") is not None}
-    return watch.failing_known(
+    failing = watch.failing_known(
         known=known, records=(), domain=domain, since=since,
         baseline={key: m["base"] for key, m in based.items()}, peaks={key: m.get("base_peak") or 0.0 for key, m in based.items()},
         floor_messages=floor_messages, floor_share=floor_share, streams=[stream for stream, _ in judged], latest=True,
         low_from=policy_since,
     )
+    return failing, known
+
+
+def _own_named(stream: Stream, policy: str) -> bool:
+    """Half or more of the mail the policy hits comes from a server named in the domain."""
+    hit = [r for r in stream.records if is_hit(r, stream.domain, policy)]
+    named = sum(r.count for r in hit if r.ptr and _is_own(r.ptr.strip().lower().rstrip("."), stream.domain))
+    return bool(hit) and 2 * named >= sum(r.count for r in hit)
+
+
+def _surely_own(stream: Stream, judgement: Judgement, reviews, policy: str) -> str | None:
+    """Why a sender is surely the customer's: approved, own_name, yours. A
+    forger cannot make any of these."""
+    if judgement.verdict not in REAL or stream.sender.key == mem.POOL_KEY:
+        return None
+    if (reviews or {}).get(stream.sender.key) == "approved":
+        return "approved"
+    if judgement.verdict == Verdict.yours:
+        return "yours"
+    return "own_name" if _own_named(stream, policy) else None
+
+
+def _failing_late(
+    memory: Mapping, judged, domain: str, reviews, today: date, policy: str, policy_since: date | None,
+    known: Iterable[str], floor_messages: int, floor_share: float,
+) -> list[watch.Failing]:
+    """Senders first seen after a step the engine saw, surely the customer's,
+    that the policy hits. They were not hit before, so all of it counts.
+    Nothing under a policy set elsewhere. A sender that passes in part and
+    is already watched as known stays with that watch."""
+    if policy_since is None or not (memory.get("domain") or {}).get("origin"):
+        return []
+    known = set(known)
+    late = {}
+    for stream, judgement in judged:
+        key = stream.sender.key
+        why = _surely_own(stream, judgement, reviews, policy)
+        if why is None or (why == "yours" and key in known) or _first_seen(stream, memory) < policy_since:
+            continue
+        late[key] = stream.sender.name
+    if not late:
+        return []
+    since = max(policy_since, today - timedelta(days=WATCH_DAYS - 1))
+    streams = {stream.sender.key: stream for stream, _ in judged if stream.sender.key in late}
+    found = watch.failing_known(
+        known=late, records=(), domain=domain, since=since, baseline=dict.fromkeys(late, 0.0),
+        floor_messages=floor_messages, floor_share=floor_share, streams=streams.values(), low_from=policy_since,
+    )
+    # Since its first mail in the days counted, not the first day looked at.
+    return [replace(f, since=max(f.since, min(r.day for r in streams[f.key].records if r.day >= since))) for f in found]
 
 
 def _new_senders(judged, memory: Mapping, since: date | None, policy: str) -> list[dict]:
@@ -94,10 +145,13 @@ def _new_senders(judged, memory: Mapping, since: date | None, policy: str) -> li
     return sorted(out, key=lambda s: (-s["messages"], s["key"]))
 
 
-def _attention(judged, failing: list[watch.Failing], memory: Mapping, reviews, today: date, policy: str) -> list[dict]:
+def _attention(
+    judged, failing: list[watch.Failing], memory: Mapping, reviews, today: date, policy: str, started: Iterable[str] = ()
+) -> list[dict]:
     """Real senders the current policy hits: those that fail now and did not
     before, and misconfigured ones that are surely the customer's (a server
-    named in the domain, or approved)."""
+    named in the domain, or approved). `started`: keys of failing senders
+    first seen under this policy; they keep own_name or approved as their why."""
     if policy not in STRICT:
         return []
     since = today - timedelta(days=WATCH_DAYS - 1)
@@ -107,14 +161,13 @@ def _attention(judged, failing: list[watch.Failing], memory: Mapping, reviews, t
     }
     for stream, judgement in judged:
         key = stream.sender.key
-        if key in out or judgement.verdict != Verdict.misconfigured:
+        if judgement.verdict != Verdict.misconfigured or (key in out and key not in started):
             continue
         hit = [r for r in stream.records if is_hit(r, stream.domain, policy)]
         late = sum(r.count for r in hit if r.day >= since)
         if not late:
             continue
-        named = sum(r.count for r in hit if r.ptr and _is_own(r.ptr.strip().lower().rstrip("."), stream.domain))
-        why = "approved" if (reviews or {}).get(key) == "approved" else "own_name" if 2 * named >= sum(r.count for r in hit) else None
+        why = _surely_own(stream, judgement, reviews, policy)
         if why is None:
             continue
         opened = ((memory.get("senders") or {}).get(key) or {}).get("open")
@@ -166,7 +219,10 @@ def analyse(
     Under a strict policy a real sender that fails now and did not before
     gives a step_back decision, whoever set the policy: one step down for a
     sender that fails a little, to the policy before the first step for one
-    that broke. `attention` lists the real senders the policy hits.
+    that broke. So does a sender first seen after a step the engine saw,
+    when it is surely the customer's (named in the domain, approved, or
+    yours); other new senders are only listed. `attention` lists the real
+    senders the policy hits.
     `tolerate_share`: see ladder.decide; off unless given."""
     from app.services.protection.streams import build_streams
     from app.services.protection.verdict import judge
@@ -183,11 +239,17 @@ def analyse(
     judged = [(stream, judge(stream, reviews, known)) for stream in streams]
 
     since = policy_since or held_since(judged, policy)
-    failing = _failing_known(memory, judged, domain, reviews, today, since, floor_messages, floor_share)
+    failing, watched = _failing_known(memory, judged, domain, reviews, today, since, floor_messages, floor_share)
+    late = []
+    if policy in STRICT:
+        late = _failing_late(memory, judged, domain, reviews, today, policy, since, watched, floor_messages, floor_share)
+        late = [f for f in late if f.key not in {k.key for k in failing}]
     remembered = memory.get("domain") or {}
+    failing = sorted([*failing, *late], key=lambda f: -f.blocked)
     if policy in STRICT and failing:
         to = watch.step_back_to(failing, policy, remembered.get("origin") or "none")
-        decision = Decision("step_back", to, tuple(watch.reason(f) for f in failing))
+        started = {f.key for f in late}
+        decision = Decision("step_back", to, tuple(watch.reason(f, new=f.key in started) for f in failing))
     else:
         options = {
             "min_messages": min_messages,
@@ -234,7 +296,7 @@ def analyse(
         decision=decision,
         memory=new_memory,
         new_senders=_new_senders(judged, memory, since, policy),
-        attention=_attention(judged, failing, memory, reviews, today, policy),
+        attention=_attention(judged, failing, memory, reviews, today, policy, {f.key for f in late}),
         baselines=baselines,
     )
 
