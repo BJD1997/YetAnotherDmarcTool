@@ -232,7 +232,7 @@ describe("PolicyBuilder report destination", () => {
       }),
     );
 
-    expect(screen.getByRole("checkbox", { name: /reports\+abc/ })).toBeChecked();
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /reports\+abc/ })).toBeChecked());
   });
 
   it("offers a hosted address whenever the server can host one, whatever the sign-in", async () => {
@@ -251,7 +251,7 @@ describe("PolicyBuilder report destination", () => {
         rua_destination: { status: "correct", current_targets: ["reports@example.com", "reports+abc@hosted.example"] },
       }),
     );
-    expect(screen.getByTestId("generated-record").textContent).toContain("reports+abc@hosted.example");
+    await waitFor(() => expect(screen.getByTestId("generated-record").textContent).toContain("reports+abc@hosted.example"));
 
     fireEvent.click(screen.getByRole("button", { name: /Remove hosted address/ }));
 
