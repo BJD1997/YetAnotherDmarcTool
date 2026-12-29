@@ -29,6 +29,8 @@ def _org_out(org: Organization, mailbox_tenant_id=None) -> dict:
         "entra_tenant_id": str(org.entra_tenant_id) if org.entra_tenant_id else None,
         "sign_in_provider": org.sign_in_provider,
         "is_operator": org.is_operator,
+        # Set by the platform admin only.
+        "dns_changes_enabled": org.dns_changes_enabled,
         "msp_mode": settings.msp_mode,
         "spf_all_qualifier_mode": org.spf_all_qualifier_mode.value,
         "report_sender_check": org.report_sender_check.value,

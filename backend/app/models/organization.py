@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import Boolean, DateTime, Integer, String
+from sqlalchemy import Boolean, DateTime, Integer, String, false
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -69,6 +69,10 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
 
     # Until then domains need no DNS record (MSP mode, see msp.verification_off).
     verification_off_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Protection may change this organization's DNS records. Only the
+    # platform admin sets it.
+    dns_changes_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
     # Set in the admin console; None means the default in domain_setup.py.
     max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)

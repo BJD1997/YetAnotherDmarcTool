@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.models.enums import DomainMailProfile, DomainVerificationStatus
+from app.models.enums import DomainMailProfile, DomainVerificationStatus, ProtectionMode
 from app.models.mixins import TimestampMixin, UUIDPkMixin
 from app.models.pg_enum import pg_enum
 
@@ -77,6 +77,11 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
     )
     # Overrides the organization's min_messages_to_enforce; None = use it.
     min_messages_to_enforce: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # live needs the organization's dns_changes_enabled and a DNS connection.
+    protection_mode: Mapped[ProtectionMode] = mapped_column(
+        pg_enum(ProtectionMode, "protection_mode"), nullable=False, default=ProtectionMode.off, server_default="off"
+    )
 
     # <random>+reports@<hosted domain> — an operator-hosted rua= address for
     # customers with no mailbox of their own to dedicate. Generated on

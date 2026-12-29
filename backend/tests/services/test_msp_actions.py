@@ -35,6 +35,8 @@ ENGINEER = VIEWER | {
     "PUT /api/mailbox-connection/imap",
     "POST /api/notifications/{notification_id}/dismiss",
     "POST /api/onboarding/complete",
+    "PUT /api/dns-connections",
+    "DELETE /api/dns-connections/{connection_id}",
 }
 # Never reached as a visitor: no sign-in needed, MSP staff in their own
 # organization, or closed.

@@ -29,6 +29,7 @@ from app.repositories.auth import get_organization_by_google_domain, get_organiz
 from app.repositories.domains import list_hosted_domain_names_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
+from app.repositories.protection import live_to_shadow
 from app.repositories.platform_admin import (
     dns_sweep_seconds_since,
     get_admin_mfa_pending_challenge,
@@ -112,6 +113,7 @@ async def _org_out(db: AsyncSession, org: Organization, aggregates: dict | None 
         "oidc_secret_set": bool(org.oidc_client_secret),
         "status": org.status.value,
         "is_operator": org.is_operator,
+        "dns_changes_enabled": org.dns_changes_enabled,
         "verification_off_until": msp.verification_off_until(org),
         "expected_admin_email": org.expected_admin_email,
         "has_org_admin": await count_org_admins(db, org.id) > 0,
@@ -654,6 +656,10 @@ async def update_organization(
     for field in ("max_domains", "max_pending_domains", "sweep_budget_minutes"):
         if field in body.model_fields_set:
             setattr(org, field, getattr(body, field))
+    if body.dns_changes_enabled is not None and body.dns_changes_enabled != org.dns_changes_enabled:
+        org.dns_changes_enabled = body.dns_changes_enabled
+        if not body.dns_changes_enabled:
+            await live_to_shadow(db, org.id)
     await _commit_org(db)
     await db.refresh(org)
     return await _org_out(db, org)

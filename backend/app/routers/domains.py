@@ -11,7 +11,7 @@ from app.config import settings
 from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, require_org_admin
 from app.models.domain import Domain
-from app.models.enums import CheckType, DomainMailProfile, DomainVerificationStatus
+from app.models.enums import CheckType, DomainMailProfile, DomainVerificationStatus, ProtectionMode
 from app.models.user import User
 from app.repositories.dmarc_reports import (
     count_reports_for_domain,
@@ -21,6 +21,7 @@ from app.repositories.dmarc_reports import (
 from app.repositories.domains import count_subdomains, get_owned_domain, list_domains_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
+from app.repositories.protection import dns_connection_for
 from app.schemas.domains import DetectedDomainAddRequest, DomainCreateRequest, DomainUpdateRequest
 from app.services.auth.rate_limit import domain_add_limiter, enforce, hosted_address_limiter
 from app.services.cloudflare.dns_provisioner import ensure_authorization_record, release_authorization_records
@@ -76,6 +77,7 @@ def _domain_out(domain: Domain) -> dict:
         "verification_token": domain.verification_token,
         "verification_record_name": verification_record_name(domain.name),
         "mail_profile": domain.mail_profile.value,
+        "protection_mode": domain.protection_mode.value,
         "hosted_report_address": domain.hosted_report_address,
         "min_messages_to_enforce": domain.min_messages_to_enforce,
     }
@@ -267,6 +269,7 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
                 "rua_status": rua_status,
                 "last_dns_check_at": last_dns_check_at.isoformat() if last_dns_check_at else None,
                 "mail_profile": domain.mail_profile.value,
+                "protection_mode": domain.protection_mode.value,
             }
         )
 
@@ -329,6 +332,14 @@ async def update_domain(
         domain.mail_profile = body.mail_profile
     if "min_messages_to_enforce" in body.model_fields_set:
         domain.min_messages_to_enforce = body.min_messages_to_enforce
+    if body.protection_mode is not None and body.protection_mode != domain.protection_mode:
+        if body.protection_mode == ProtectionMode.live:
+            org = await get_organization(db, user.organization_id)
+            if not org.dns_changes_enabled:
+                raise HTTPException(status.HTTP_409_CONFLICT, "DNS changes are not switched on for this organization")
+            if await dns_connection_for(db, user.organization_id, domain.name) is None:
+                raise HTTPException(status.HTTP_409_CONFLICT, "Connect a DNS provider first")
+        domain.protection_mode = body.protection_mode
     await db.flush()
     await db.refresh(domain)
     await db.commit()

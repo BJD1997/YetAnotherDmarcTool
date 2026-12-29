@@ -74,5 +74,5 @@ async def test_everything_moves_to_the_new_key(api, monkeypatch):
 def test_every_encrypted_column_is_covered():
     assert {f"{table.name}.{name}" for table, name in rotation._columns()} == {
         "users.otp_secret", "platform_admins.otp_secret", "mailbox_connections.imap_password",
-        "organizations.oidc_client_secret", "server_settings.value",
+        "organizations.oidc_client_secret", "server_settings.value", "dns_connections.credential",
     }
