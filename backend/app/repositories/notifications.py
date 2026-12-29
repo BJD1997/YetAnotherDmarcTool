@@ -28,15 +28,17 @@ async def insert_if_new(
     return (await db.execute(stmt)).first() is not None
 
 
-async def subject_keys(db: AsyncSession, organization_id: uuid.UUID, kind: str, prefix: str) -> set[str]:
+async def subject_keys(
+    db: AsyncSession, organization_id: uuid.UUID, kind: str, prefix: str, *, open_only: bool = False
+) -> set[str]:
     """Subjects of this kind that start with `prefix`, open or resolved."""
-    result = await db.execute(
-        select(Notification.subject_key).where(
-            Notification.organization_id == organization_id, Notification.kind == kind,
-            Notification.subject_key.startswith(prefix, autoescape=True),
-        )
+    query = select(Notification.subject_key).where(
+        Notification.organization_id == organization_id, Notification.kind == kind,
+        Notification.subject_key.startswith(prefix, autoescape=True),
     )
-    return set(result.scalars())
+    if open_only:
+        query = query.where(Notification.resolved_at.is_(None))
+    return set((await db.execute(query)).scalars())
 
 
 async def open_notifications(

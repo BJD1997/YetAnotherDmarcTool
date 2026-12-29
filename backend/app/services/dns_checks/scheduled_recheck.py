@@ -27,6 +27,7 @@ from app.repositories.dns_checks import list_domains_due_for_check, prune_old_ru
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.selectors import list_selectors_for_domain
 from app.services.dns_checks import starttls_tls_rpt
+from app.services.dns_checks.dmarc_record import remember_record
 from app.services.dns_checks.domain_verification import recheck_ownership
 from app.services.dns_checks.registry import run_all
 from app.services.dns_checks.sweep_stats import SweepClock
@@ -133,7 +134,15 @@ async def persist_checks(
         for finding in findings[:MAX_FINDINGS_PER_TYPE]
     ]
     db.add_all(rows)
+    # The check history is pruned; the record itself stays on the domain.
+    record = next(
+        (f.details["record"] for f in findings_by_type.get(CheckType.dmarc, []) if f.details.get("record")), None
+    )
+    if record:
+        remember_record(domain, record)
     await db.flush()
+    if record:
+        await db.refresh(domain)
     await prune_old_runs(db, domain.id, KEEP_RUNS)
     return rows
 

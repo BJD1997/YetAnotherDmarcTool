@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>YADT protection trial</title>
-<meta name="claude:search" content="A trial page for the protection engine of YADT, a DMARC tool. Pick a made-up example domain or drop your own aggregate report files to see every sender named, a verdict for each, what a stricter policy would have hit, and the next step the engine proposes. Also shows build status and open questions. A plain working tool in ink blue and paper white with coloured verdict labels.">
+<meta name="claude:search" content="A trial page for the protection engine of YADT, a DMARC tool. Pick a made-up example domain or drop your own aggregate report files to see every sender named, a verdict for each, what a stricter policy would have hit, and the next step the engine proposes. Also shows the release state, replay results on real reports, open points, what the owner still has to do, and a patent overview. A plain working tool in ink blue and paper white with coloured verdict labels.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -29,6 +29,7 @@
   color-scheme:dark;
 }
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--body);-webkit-text-size-adjust:100%}
 h1,h2,h3,p,ul,ol{margin:0}
 h1,h2,h3{font-family:var(--display);text-wrap:balance;letter-spacing:-.01em}
@@ -63,6 +64,10 @@ section{display:flex;flex-direction:column;gap:14px}
 .decision.step_up{border-left-color:var(--yours)}
 .decision.step_back{border-left-color:var(--forged)}
 .decision h3{font-size:20px}
+.loss{background:var(--wrong-bg);border-radius:8px;padding:8px 12px;max-width:78ch}
+.hitnow{border-left:6px solid var(--forged);display:flex;flex-direction:column;gap:8px}
+.hitnow ul{padding-left:20px;display:flex;flex-direction:column;gap:4px;max-width:78ch}
+td.num{white-space:nowrap}
 .decision ul{padding-left:20px;display:flex;flex-direction:column;gap:4px;max-width:78ch}
 .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .tile{border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--panel)}
@@ -117,11 +122,12 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
 
 <header>
   <h1>YADT protection trial</h1>
-  <p>The engine names every sender of a domain, gives each a verdict, tries a strict policy on past reports and proposes the next step. This first version only reads reports. It changes no DNS record anywhere.</p>
+  <p>Protection is released as v0.4.0-beta11, a pre-release. It names every sender of a domain, gives each a verdict, tries a stricter policy on past reports and proposes the next step. No real DNS record has been changed yet. This page runs the same engine in your browser and only reads reports.</p>
   <div class="state">
-    <span class="tag"><span class="dot ok"></span><b>Works:</b> sender names, verdicts, what-if, step rules</span>
-    <span class="tag"><span class="dot wait"></span><b>Being built:</b> joining engine and app, then a check in a browser</span>
-    <span class="tag"><span class="dot bad"></span><b>Score on real reports:</b> not measured yet</span>
+    <span class="tag"><span class="dot ok"></span><b>Released:</b> v0.4.0-beta11, state of 2026-12-29</span>
+    <span class="tag"><span class="dot ok"></span><b>Tests:</b> 1,666 backend and 271 frontend pass</span>
+    <span class="tag"><span class="dot bad"></span><b>Real DNS change:</b> not done yet</span>
+    <span class="tag"><span class="dot wait"></span><b>"No known real sender blocked":</b> not proven at scale</span>
     <span class="tag" id="engine-state"><span class="dot wait"></span>Engine is loading in your browser</span>
   </div>
 </header>
@@ -142,6 +148,7 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
 <section aria-labelledby="res-h" id="result" hidden>
   <h2 id="res-h"><span class="mono" id="res-domain"></span></h2>
   <div class="panel decision" id="decision"></div>
+  <div class="panel hitnow" id="attention" role="status" hidden></div>
 
   <h3>What a strict policy would have hit <span class="dim" id="window"></span></h3>
   <div class="tiles" id="tiles"></div>
@@ -156,80 +163,109 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
     <div class="head"><span>Sender</span><span>Verdict</span><span class="r">Messages</span><span class="r">Pass</span></div>
     <div class="senders" id="senders"></div>
   </div>
-  <p class="dim about">Open a sender to see why it got its verdict. Say whether it is yours and the engine decides again with your answer.</p>
+  <p class="dim about">Open a sender to see why it got its verdict. Say whether it is yours and the engine decides again with your answer. Where a real sender always fails a small share of its mail, the page says so and counts it as expected loss.</p>
 </section>
 
 <section aria-labelledby="score-h">
   <h2 id="score-h">Where it stands</h2>
-  <div class="panel scroll">
-    <table>
-      <thead><tr><th>Measure</th><th>Target</th><th>Now</th></tr></thead>
-      <tbody>
-        <tr><td>Report volume with the right sender and verdict</td><td>as high as it gets</td><td>Not measured. Needs real reports and message trace.</td></tr>
-        <tr><td>Messages of known real senders the chosen policy would have hit</td><td class="num">0</td><td>Not measured.</td></tr>
-        <tr><td>Domains that reach quarantine or reject, and days taken</td><td>most</td><td>Not measured.</td></tr>
-        <tr><td>Final check: replay of unseen past reports</td><td>no known real sender blocked</td><td>Not run. The scoring agent has no data yet.</td></tr>
-      </tbody>
-    </table>
-  </div>
-  <p class="dim about">The example domains are for finding bugs. They are never a score.</p>
-  <h3>What the independent tester found, and where it stands</h3>
-  <p class="about">A separate tester replays 42 made-up attack and mishap scenarios and 100 small made-up domains day by day, with a known truth for every sender. This finds bugs. It is not the score.</p>
+  <ul class="plain">
+    <li><b>In the app:</b> Protection is a tab per domain. DNS changes are off until the platform admin switches them on per organization (admin console, organization, DNS changes).</li>
+    <li><b>Checked:</b> 1,666 backend tests and 271 frontend tests pass. The tab was checked in a browser at desktop and phone width. The update from the previous beta was rehearsed: database up, down and up again.</li>
+    <li><b>Not done:</b> any real DNS change. So far only a stand-in for Cloudflare has been written to.</li>
+  </ul>
+
+  <h3>Replay on real reports</h3>
+  <p class="about">Only totals are shown here. The replay covers 12 domains and 14,867 messages. Two domains hold 98% of them. Every domain with volume was already at p=reject, so the step-up ladder was tested as a what-if starting from p=none.</p>
+  <p class="about">The truth it is checked against is a stand-in: your own sender reviews, plus one sender judged by its pattern. It is not message trace. A separate scoring agent holds the data and scored three engine versions.</p>
   <div class="scroll"><table>
-    <thead><tr><th>In the 42 scenarios</th><th>First run</th><th>After the fixes</th></tr></thead>
+    <thead><tr><th>Measure</th><th>First engine</th><th>After fix round one</th><th>Now</th></tr></thead>
     <tbody>
-      <tr><td>Real messages hit, of senders the engine had seen before the step</td><td class="num">1,862</td><td class="num">716</td></tr>
-      <tr><td>Real messages hit on a domain that was already strict</td><td class="num">3,444</td><td class="num">49</td></tr>
-      <tr><td>Real mail called forged, per 1,000 messages</td><td class="num">0.0, with cases on single days</td><td class="num">0.0</td></tr>
-      <tr><td>Domains that reached quarantine or reject, of 40 starting at none</td><td class="num">26</td><td class="num">28</td></tr>
-      <tr><td>Verdicts right, by message volume</td><td class="num">97.7%</td><td class="num">99.3%</td></tr>
+      <tr><td>Real messages hit by the engine's own steps, without your reviews. Target: 0</td><td class="num">61</td><td class="num">939</td><td class="num">5</td></tr>
+      <tr><td>The same, with your reviews</td><td class="num">5</td><td class="num">939</td><td class="num">5</td></tr>
+      <tr><td>Last four weeks, held back: messages hit by an engine step (100 judged, 4 of them failing)</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+      <tr><td>Slow forgeries recognised, of 28 blocked messages</td><td class="num">0</td><td class="dim">not given</td><td class="num">21</td></tr>
     </tbody>
   </table></div>
   <ul class="plain">
-    <li><b>The 716 that remain</b> are mail sent on the day a known sender broke and the day after. A report about a day arrives the next day, so the record goes back one day later. Reports can't make this faster.</li>
-    <li><b>A real sender that first mails after the step</b> is still hit until someone says it is theirs (3,984 messages in the scenarios). The engine can't know it is real. YADT will notify on its first day.</li>
-    <li><b>A forger can still keep a domain on hold</b> with a steady trickle that looks like a forgotten server. That follows from your rule never to step up with an unexplained sender. A setting to let small unexplained senders pass exists, off.</li>
-    <li>Fixed: a real server grouped with forgeries, a quarterly sender forgotten after 90 days, late step back, domains already at reject not watched, endless step up and back, domains with only forgeries never protected.</li>
+    <li><b>The 939 were a regression.</b> A fix let a quiet domain step up on 21 messages. That is repaired.</li>
+    <li><b>The 5 that remain</b> are one approved sender that fails about 3% of its mail. Zero is not reachable for such a sender. The page shows it as expected loss.</li>
+    <li><b>The held-back four weeks</b> are too small to prove anything.</li>
+    <li><b>Names:</b> 99.5% of the volume got a named sender.</li>
+    <li><b>Verdicts:</b> they agree with your reviews for 99.2% of the volume, without the engine seeing those reviews. 0.3 per 1,000 messages were wrong. Real mail called forged: 0.</li>
+    <li><b>Slow forgeries</b> are one message every few weeks from a new network. The 21 of 28 are recognised in hindsight. Only 1 is recognised at first sight.</li>
+    <li><b>One real break is in the data.</b> A mail service's signature broke and about 800 messages were rejected over the following year. The engine steps back on the first day the report can be seen.</li>
   </ul>
-  <div class="panel scroll">
-    <table id="built">
-      <thead><tr><th>Part</th><th>State</th></tr></thead>
-      <tbody>
-        <tr><td>Sender names from the 38,628-row map already in the install, plus SPF and DKIM domains</td><td>Works, tested</td></tr>
-        <tr><td>Verdicts: yours, set up wrong, forwarded, forged, unexplained</td><td>Works, tested. Forgeries scattered over many networks are judged as one group</td></tr>
-        <tr><td>What-if per policy on past reports, step rules, step-back rule</td><td>Works, tested</td></tr>
-        <tr><td>161 extra names for Dutch and Belgian services, checked against their public DNS records</td><td>Works</td></tr>
-        <tr><td>Inside YADT: switch per organization (off by default, only the operator can turn it on), change history</td><td>Works, tested</td></tr>
-        <tr><td>Analysis inside YADT from its own reports, daily job in shadow mode</td><td>Works, tested</td></tr>
-        <tr><td>Protection page in YADT</td><td>Built, not yet seen in a browser</td></tr>
-        <tr><td>Changing a DNS record and changing it back</td><td>Works against a fake Cloudflare, tested. Real DNS only on a spare domain after your yes</td></tr>
-      </tbody>
-    </table>
-  </div>
+
+  <h3>Limits</h3>
+  <ul class="plain">
+    <li>The fixes were made from findings on this same data. The last run confirms the fixes. It is not an unseen test.</li>
+    <li>No whole domains could be held back.</li>
+    <li>The claim "no known real sender blocked" is <b>not proven at scale</b>. What would prove it: domains of other providers in shadow mode, where YADT decides but changes nothing.</li>
+    <li>Made-up scenarios are for finding bugs and are never a score: 66 scenarios plus a batch of 100. Real mail called forged: 0.</li>
+  </ul>
+
+  <h3>Still open in the engine</h3>
+  <ul class="plain">
+    <li>A sender that mails for the first time just before a step.</li>
+    <li>Slow forgeries are unexplained at first sight. Each one holds a step for a while.</li>
+    <li>A quiet domain with one receiver needs 50 messages before its first step.</li>
+    <li>A real sender that is new after a step and has no clear tie to the customer gets a notice, not a step back.</li>
+  </ul>
 </section>
 
 <section aria-labelledby="need-h">
   <h2 id="need-h">What I need from you</h2>
   <ol class="needs">
-    <li><b>Real reports for the replay.</b> Either a YADT database export that you make, or your yes that I copy the production database to a scratch database on the same server. I have not read the production database.</li>
-    <li><b>Message trace for your own domains</b>, read only. It is the truth the score is checked against. A sign-in with only that right; no passwords in chat.</li>
-    <li><b>A spare domain for live tests</b>, and where its DNS is hosted. No record on any domain changes before you say yes for that domain.</li>
-    <li><b>May I push the branch to GitHub?</b> The work is on a local branch <span class="mono">feat/protection</span>, made from v0.4.0-beta. It is not assigned to a release.</li>
-    <li><b>Before any customer uses it:</b> a written answer on who owns side-project code at your employer.</li>
-    <li><b>Before selling:</b> a patent check. Valimail lists US patents on sender identification and hosted authentication.</li>
+    <li><b>A first real DNS change, on the spare domain.</b> Update prod to v0.4.0-beta11 when told it is ready. Then for <span class="mono">yetanotherdmarctool.nl</span> (at Cloudflare, p=none today):
+      <ul class="plain">
+        <li>Set <span class="mono">HOSTED_DMARC_DOMAIN</span>, which says which Cloudflare zone holds the hosted records, and a token for that zone.</li>
+        <li>Switch DNS changes on for that organization.</li>
+        <li>Set the domain to Shadow first. In Shadow, YADT decides but changes nothing.</li>
+        <li>Create the CNAME at <span class="mono">_dmarc</span> that the page shows.</li>
+      </ul>
+      <span class="mono">yetanotherdmarctool.com</span> (p=reject today) stays in Shadow at first.</li>
+    <li><b>Test mail for the spare domain</b>, because it has no volume.
+      <ul class="plain">
+        <li>Add <span class="mono">yetanotherdmarctool.nl</span> as a sender domain at SMTP2GO.</li>
+        <li>Put an API key limited to that domain in a file on the host, not in chat.</li>
+        <li>Name 3 or 4 mailboxes you own at Gmail, Outlook.com and Microsoft 365.</li>
+      </ul>
+      About 15 to 20 messages a day: a good sender, a sender broken on purpose on a chosen day, and a stand-in forger. Reports come 1 to 2 days after the mail. The full ladder takes about five weeks at 14 days a step.</li>
+    <li><b>Message trace (optional).</b> It settles only the Microsoft 365 part. Export with <span class="mono">Start-HistoricalSearch -ReportType MessageTrace</span> per own domain, up to 90 days back. Drop the CSV files in <span class="mono">~/yadt-protect-holdout/trace/</span>.</li>
+    <li><b>Your contact at the IT company.</b> Which product does he pay for and what does he use in it? How many customer domains? Self-hosted or not? His domains in Shadow mode are the route to real evidence.</li>
   </ol>
+  <p class="dim about">Answered, no longer needed: who owns the code (a personal project), permission to release in the 0.4.0 beta line, real reports (copied read-only), a spare domain.</p>
 </section>
 
 <section aria-labelledby="dec-h">
-  <h2 id="dec-h">Choices I made that you can change</h2>
+  <h2 id="dec-h">Decisions taken</h2>
   <ul class="plain">
-    <li>A domain stays at quarantine when staff mail goes through a mailing list, when forwarded mail would be hit, or when a real sender passes on SPF alone. RFC 9989 section 7.4 says such domains should not publish reject, and that a domain at reject must sign with DKIM.</li>
-    <li>The first way to change a record is a hosted record: the customer points <span class="mono">_dmarc</span> at a name in your own zone once, and YADT changes the record there. No customer DNS passwords are stored and it works at every DNS host. Writing straight into a customer's DNS comes later, only where access can be limited to one zone.</li>
-    <li>An unexplained sender that has not come back for 30 days no longer holds a domain. If it returns after the step, its mail is blocked. The decision names such senders.</li>
-    <li>Each policy is held for 14 days before the next step. The RFC suggests a month for domains with mailing-list users.</li>
-    <li>A sender going through a real mail service without your signature is called set up wrong, not forged. Reports can't show whose account it is, so the page asks you to confirm.</li>
-    <li>The claim is "no known real sender blocked". A sender that has not mailed yet can't be seen in reports.</li>
+    <li><b>Hosted record by CNAME first.</b> The customer points <span class="mono">_dmarc</span> at a name in your zone once, and YADT changes the record there.</li>
+    <li><b>Reject is held back for mailing-list domains.</b> RFC 9989 section 7.4 says such domains should not publish reject.</li>
+    <li><b>14 days per step.</b></li>
+    <li><b>Automatic step back only for steps YADT made itself.</b></li>
+    <li><b>Planned for 0.5.0:</b> API tokens, tidy API docs and an MCP server (a way for AI assistants to use YADT).</li>
+    <li><b>Later wish:</b> per organization its own DNS provider, or "manual" with YADT keeping track.</li>
   </ul>
+</section>
+
+<section aria-labelledby="pat-h">
+  <h2 id="pat-h">Patents</h2>
+  <p class="about">This is a lay reading from public sources. It is not legal advice. European statuses were read from Google Patents and not confirmed in the EPO register.</p>
+  <ul class="plain">
+    <li><b>Hosted DMARC record, US only.</b> Valimail (bought by DigiCert in 2025) holds a family called "Hosted email authentication", for example US 12,015,649, running to 2036. Its main claim reads closely on any hosted DMARC record.</li>
+    <li><b>One patent in the Netherlands deserves a professional look:</b> EP 4 009 583 B1, granted December 2025. It covers automatically looking up a sender found in a DMARC report, then choosing and showing a guided fix workflow.</li>
+    <li><b>Nothing found</b> on trying stricter policies on past reports, or on automatic step back.</li>
+    <li><b>US 9,143,476, now with Proofpoint,</b> sorts mail into nearly the same four groups. It needs message-level data next to the reports. Building message trace into the product would move toward it, and toward US 11,991,139.</li>
+  </ul>
+  <h3>How to check yourself</h3>
+  <ol class="needs">
+    <li>Search Google Patents by owner: Valimail, DigiCert, Proofpoint, Return Path, MxToolbox.</li>
+    <li>Read only claim 1 and the other claims that do not refer back to an earlier claim. Those set the scope.</li>
+    <li>Check where the patent is in force at <span class="mono">register.epo.org</span>.</li>
+    <li>Ask for a free, confidential talk with a patent adviser at the Netherlands Patent Office (RVO), 088 042 40 02.</li>
+    <li>Get a patent attorney's freedom-to-operate opinion before selling to or hosting for US customers. That is a written view on whether the product can be sold without infringing.</li>
+  </ol>
 </section>
 
 </div>
@@ -243,10 +279,33 @@ const VERDICT={yours:'Yours',misconfigured:'Set up wrong',forwarded:'Forwarded',
 const SOURCE={ptr:'named by its server name',spf:'named by the domain SPF passed for',dkim:'named by its DKIM signature',pattern:'named by its server name',ip:'no name found'};
 const state={key:null,title:null,reviews:{},cache:{},py:null,about:{}};
 
+const NEXT={none:'quarantine',quarantine:'reject'};
+function nameList(a){
+  if(a.length>3)return `${a.slice(0,2).join(', ')} and ${a.length-2} others`;
+  return a.length<2?a.join(''):a.slice(0,-1).join(', ')+' and '+a[a.length-1];
+}
+// What the next step up would cost, worded like the app.
+function lossText(d,cur){
+  const loss=d.expected_loss||0,next=NEXT[cur];
+  if(loss<=0||!next||d.action=='step_back')return '';
+  const n=loss<1?1:Math.round(loss),from=(d.loss_senders||[]).length?' from '+nameList(d.loss_senders):'';
+  return `About ${fmt(n)} ${n==1?'message':'messages'} a month${from} would be hit at p=${next}.`;
+}
+function usualFailures(rate){
+  if(!rate||rate<=0)return '';
+  const pct=Math.round(rate*100);
+  return pct<1?'Usually fails less than 1% of its mail.':`Usually fails about ${pct}% of its mail.`;
+}
+function hitWhy(a,domain){return a.why=='failing'?'It passed before.':a.why=='own_name'?`A server named in ${domain}.`:'You approved it.'}
+function attentionHtml(r){
+  const hit=r.attention||[];
+  if(!hit.length)return '';
+  return `<p><b>Hit by the current policy.</b> Real mail that p=${esc(r.current_policy||'none')} stops, counted over the last 30 days:</p><ul>${hit.map(a=>`<li>${esc(a.name)}: ${fmt(a.messages)} ${a.messages==1?'message':'messages'}, since ${esc(a.since)}. ${esc(hitWhy(a,r.domain))}</li>`).join('')}</ul>`;
+}
 function decisionHtml(d,current){
-  const cur=current||'none';
+  const cur=current||'none',loss=lossText(d,cur);
   const title=d.action=='step_up'?`Ready for the next step: p=${d.policy}`:d.action=='step_back'?`Step back to p=${d.policy}`:`Stay at p=${d.policy} for now`;
-  return `<h3>${esc(title)}</h3><p class="dim">Policy in the latest reports: p=${esc(cur)}</p><ul>${d.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>`;
+  return `<h3>${esc(title)}</h3><p class="dim">Policy in the latest reports: p=${esc(cur)}</p><ul>${d.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>${loss?`<p class="loss"><b>Expected loss:</b> ${esc(loss)}</p>`:''}`;
 }
 function tile(cls,n,label){return `<div class="tile ${cls}"><div class="big">${fmt(n)}</div><div class="lab">${label}</div></div>`}
 
@@ -274,18 +333,19 @@ function render(title,r){
   $('result').hidden=false;
   $('res-domain').textContent=title;
   const d=$('decision');d.className='panel decision '+r.decision.action;d.innerHTML=decisionHtml(r.decision,r.current_policy);
+  const at=$('attention'),ah=attentionHtml(r);at.hidden=!ah;at.innerHTML=ah;
   $('window').textContent=`(last ${r.window_days} days up to ${r.today})`;
   const p=r.policies.quarantine;
-  $('tiles').innerHTML=tile('real'+(p.real_hit?' hit':''),p.real_hit,'messages of real senders hit. Target: 0')+tile('fwd',p.forwarded_hit,'forwarded messages hit')+tile('forged',p.forged_blocked,'forgeries blocked')+tile('unex',p.unexplained_hit,'unexplained messages hit');
+  $('tiles').innerHTML=tile('real'+(p.real_hit?' hit':''),p.real_hit,'messages of real senders hit. Target: 0')+tile('fwd',p.forwarded_hit,'forwarded messages hit')+tile('forged',p.forged_blocked,'likely forged messages blocked')+tile('unex',p.unexplained_hit,'unexplained messages hit');
   $('chart').innerHTML=chartSvg(p.by_day);
-  $('legend').innerHTML=[['--yours','Real senders'],['--fwd','Forwarded'],['--unex','Unexplained'],['--forged','Forged']].map(([c,l])=>`<span><i style="background:var(${c})"></i>${l}</span>`).join('');
+  $('legend').innerHTML=[['--yours','Real senders'],['--fwd','Forwarded'],['--unex','Unexplained'],['--forged','Likely forged']].map(([c,l])=>`<span><i style="background:var(${c})"></i>${l}</span>`).join('');
   const ready=!!state.py;
   $('senders').innerHTML=r.senders.map(s=>{
     const mine=state.reviews[s.key];
-    const pass=s.volume?Math.round(s.passing/s.volume*100)+'%':'';
+    const pass=s.volume?Math.round(s.passing/s.volume*100)+'%':'',usual=usualFailures(s.baseline_rate);
     return `<details class="sender"><summary><span><span class="sname">${esc(s.name)}</span><br><span class="skind">${esc(s.kind||'Unknown kind')}, ${SOURCE[s.source]||''}</span></span><span><span class="pill ${s.verdict}">${VERDICT[s.verdict]}</span></span><span class="r num">${fmt(s.volume)}</span><span class="r num">${pass}</span></summary>
 <div class="more"><ul>${s.reasons.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${s.fix?`<p class="fix"><b>Fix:</b> ${esc(s.fix)}</p>`:''}
-<p class="dim">Seen on ${s.days_seen} day${s.days_seen==1?'':'s'}, ${esc(s.first_day)} to ${esc(s.last_day)}, from ${s.ips} address${s.ips==1?'':'es'}.${mine?` You said: ${mine=='approved'?'it is mine':'not mine'}.`:''}</p>
+<p class="dim">Seen on ${s.days_seen} day${s.days_seen==1?'':'s'}, ${esc(s.first_day)} to ${esc(s.last_day)}, from ${s.ips} address${s.ips==1?'':'es'}.${usual?' '+usual:''}${mine?` You said: ${mine=='approved'?'it is mine':'not mine'}.`:''}</p>
 <div class="acts"><button type="button" data-key="${esc(s.key)}" data-set="approved" ${ready?'':'disabled'}>It is mine</button><button type="button" data-key="${esc(s.key)}" data-set="blocked" ${ready?'':'disabled'}>Not mine</button>${mine?`<button type="button" data-key="${esc(s.key)}" data-set="">Undo</button>`:''}</div></div></details>`}).join('');
 }
 

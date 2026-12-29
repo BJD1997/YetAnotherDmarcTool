@@ -31,11 +31,12 @@ class DnsConnection(UUIDPkMixin, TimestampMixin, Base):
 
 
 class PolicyChange(UUIDPkMixin, Base):
-    """One step in a domain's DMARC policy: proposed (shadow) or made (live)."""
+    """One step in a domain's DMARC policy: proposed (shadow) or made (live).
+    Kind `restore` is no step: a record put back at an empty hosted record."""
 
     __tablename__ = "policy_changes"
     __table_args__ = (
-        CheckConstraint("kind IN ('step_up', 'step_back')", name="ck_policy_changes_kind"),
+        CheckConstraint("kind IN ('step_up', 'step_back', 'restore')", name="ck_policy_changes_kind"),
         CheckConstraint("mode IN ('shadow', 'live')", name="ck_policy_changes_mode"),
         CheckConstraint(
             "status IN ('proposed', 'applied', 'verified', 'failed', 'rolled_back')", name="ck_policy_changes_status"
@@ -50,7 +51,7 @@ class PolicyChange(UUIDPkMixin, Base):
         UUID(as_uuid=True), ForeignKey("domains.id", ondelete="CASCADE"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # step_up | step_back
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # step_up | step_back | restore
     mode: Mapped[str] = mapped_column(String(8), nullable=False)  # shadow | live
     # proposed | applied | verified | failed | rolled_back
     status: Mapped[str] = mapped_column(String(16), nullable=False)

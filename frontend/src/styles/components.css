@@ -1439,6 +1439,23 @@ select.input {
   background: var(--warning-wash);
   color: var(--warning-text);
 }
+.protect-steps {
+  margin: 0.75rem 0 0;
+  padding-left: 1.4rem;
+}
+.protect-steps > li + li {
+  margin-top: 1rem;
+}
+.protect-steps-title {
+  font-weight: 600;
+}
+.protect-steps-off > div {
+  opacity: 0.5;
+}
+.protect-steps-wait {
+  font-size: 0.88rem;
+  color: var(--ink-secondary);
+}
 .protect-instruction {
   font-size: 0.88rem;
   white-space: pre-line;

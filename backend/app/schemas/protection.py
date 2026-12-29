@@ -30,3 +30,8 @@ class DnsConnectionRequest(BaseModel):
 class ProtectionReviewRequest(BaseModel):
     sender_key: str = Field(min_length=1, max_length=300)
     status: Literal["approved", "blocked"] | None
+
+
+class PublishRecordRequest(BaseModel):
+    # The record the page showed; nothing else is published.
+    record: str = Field(min_length=1, max_length=1024)

@@ -365,7 +365,9 @@ async def test_protection_of_a_domain(api, published):
     assert stored["memory"]["version"] == 2 and stored["memory"]["senders"]
     assert (out["domain"], out["mode"], out["current_policy"], out["window_days"]) == ("shop.example.nl", "shadow", "none", 90)
     assert out["dns_changes_enabled"] is False and out["has_dns_connection"] is False
-    assert out["published_record"] == {"raw": "v=DMARC1; p=none; rua=mailto:dmarc@example.nl", "lookup_failed": False}
+    assert out["published_record"] == {
+        "raw": "v=DMARC1; p=none; rua=mailto:dmarc@example.nl", "lookup_failed": False, "hosted_empty": False,
+    }
     assert sum(s["volume"] for s in out["senders"]) == 23
     assert set(out["policies"]) == {"quarantine", "reject"}
     assert out["decision"]["action"] in ("hold", "step_up") and out["decision"]["reasons"]
@@ -390,7 +392,7 @@ async def test_the_record_in_dns_decides_the_current_policy(api, published):
     assert (await client.get(url)).json()["current_policy"] == "reject"
     out = (await client.post(f"{url}/refresh")).json()
     assert out["current_policy"] == "none" and out["policy_since"] is not None
-    assert out["published_record"] == {"raw": None, "lookup_failed": True} and out["proposed_record"] is None
+    assert out["published_record"] == {"raw": None, "lookup_failed": True, "hosted_empty": False} and out["proposed_record"] is None
 
     await _switch_on(owner_factory, org)
     await client.put(CONNECTIONS, json=CLOUDFLARE)
@@ -407,7 +409,8 @@ async def test_recent_reports_say_the_policy_when_dns_shows_no_record(api, publi
     published(None)
     out = (await client.get(url)).json()
     assert (out["current_policy"], out["policy_source"]) == ("quarantine", "reports")
-    assert out["policy_since"] is not None and out["published_record"] == {"raw": None, "lookup_failed": False}
+    assert out["policy_since"] is not None
+    assert out["published_record"] == {"raw": None, "lookup_failed": False, "hosted_empty": False}
 
     # The same when the lookup fails.
     published(None, lookup_failed=True)
@@ -630,6 +633,8 @@ async def test_the_proposal_for_the_current_decision_is_there_on_a_page_load(api
     assert out["delegation"] == {
         "status": None, "target": f"{NAME}._dmarc.dmarc.operator.example", "checked_at": None, "detail": None,
         "instruction": out["delegation"]["instruction"],
+        # Step 1 on the page: this record goes to the hosted record first.
+        "copy_record": NONE, "copy_first": False, "copy_note": None, "copied": False,
     }
     assert "CNAME" in out["delegation"]["instruction"]
     # Not again on the next look.
@@ -652,6 +657,7 @@ async def test_a_first_record_always_has_a_report_address(api, hosted):
     domain = await _domain(owner_factory, org, protection_mode=ProtectionMode.shadow)
     await _mail(owner_factory, domain)
     hosted.shown[NAME] = None
+    hosted.status[NAME] = "missing"
     url = f"/api/domains/{domain.id}/protection"
 
     # No report address: no record is proposed.
@@ -894,3 +900,116 @@ async def test_an_engineer_reviews_and_checks_but_only_the_msps_admin_changes_dn
         ("Applied a policy change", "ok"),
         ("Stepped a policy back", "ok"),
     ]
+
+
+# --- a hosted record that is empty under the CNAME ---
+
+EMPTY = "The hosted record is empty: this domain has no DMARC record now. See Hosted record on this page."
+
+
+async def _seen(owner_factory, domain, record):
+    async with owner_factory() as db:
+        (await db.get(Domain, domain.id)).last_dmarc_record = record
+        await db.commit()
+
+
+async def test_live_is_refused_while_the_hosted_record_is_empty(api):
+    client, owner_factory, org, _ = await _signed_in(api)
+    await _switch_on(owner_factory, org)
+    domain = await _domain(owner_factory, org, hosted_dmarc_status="empty")
+    refused = await client.patch(f"/api/domains/{domain.id}", json={"protection_mode": "live"})
+    assert refused.status_code == 409 and refused.json()["detail"] == EMPTY
+    assert (await client.patch(f"/api/domains/{domain.id}", json={"protection_mode": "shadow"})).status_code == 200
+
+
+async def test_a_check_puts_the_last_record_back_and_shows_it_in_the_history(api, hosted):
+    client, owner_factory, org, user = await _signed_in(api)
+    domain = await _ready(owner_factory, org)
+    await _seen(owner_factory, domain, QUARANTINE)
+    hosted.shown.pop(NAME)
+    url = f"/api/domains/{domain.id}/protection"
+
+    out = (await client.post(f"{url}/delegation/check")).json()
+    assert hosted.writes == [(NAME, QUARANTINE)]
+    assert out["delegation"]["status"] == "ok"
+    assert out["delegation"]["detail"] == "The hosted record was empty. YADT put back the last record it saw."
+    # The analysis was worked out again, from the record that is back.
+    assert out["current_policy"] == "quarantine" and out["published_record"]["raw"] == QUARANTINE
+    # Beside the proposal of the fixture's step up.
+    [change] = [c for c in (await client.get(f"{url}/changes")).json()["changes"] if c["kind"] == "restore"]
+    assert (change["status"], change["actor"]) == ("verified", str(user.id))
+    assert (change["old_record"], change["new_record"]) == (None, QUARANTINE)
+
+
+async def test_the_page_says_the_domain_has_no_record_and_offers_the_one_to_publish(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api)
+    await _switch_on(owner_factory, org)
+    # Off: nothing is written by itself.
+    domain = await _domain(owner_factory, org, hosted_dmarc_status="ok")
+    await _mail(owner_factory, domain)
+    await _seen(owner_factory, domain, QUARANTINE)
+    hosted.shown.pop(NAME)
+    url = f"/api/domains/{domain.id}/protection"
+
+    # Recent reports don't say the policy: the record they show is gone.
+    out = (await client.get(url)).json()
+    assert (out["current_policy"], out["policy_source"]) == (None, None)
+    assert out["published_record"] == {"raw": None, "lookup_failed": False, "hosted_empty": True}
+    assert (out["decision"]["action"], out["decision"]["reasons"], out["proposed_record"]) == ("hold", [EMPTY], None)
+    assert out["delegation"]["status"] == "empty" and out["delegation"]["instruction"] is None
+    recovery = out["delegation"]["recovery"]
+    assert (recovery["record"], recovery["source"], recovery["can_publish"]) == (QUARANTINE, "seen", True)
+
+    out = (await client.post(f"{url}/delegation/check")).json()
+    assert out["delegation"]["status"] == "empty" and out["delegation"]["recovery"]["record"] == QUARANTINE
+    assert hosted.writes == []
+
+    refused = await client.post(f"{url}/delegation/publish", json={"record": NONE})
+    assert refused.status_code == 409 and "not the one shown" in refused.json()["detail"]
+    out = (await client.post(f"{url}/delegation/publish", json={"record": QUARANTINE})).json()
+    assert hosted.writes == [(NAME, QUARANTINE)] and out["change"]["status"] == "verified"
+    assert out["delegation"]["status"] == "ok" and out["current_policy"] == "quarantine"
+    again = await client.post(f"{url}/delegation/publish", json={"record": QUARANTINE})
+    assert again.status_code == 409 and again.json()["detail"] == "The hosted record is not empty anymore."
+
+
+async def test_only_those_who_change_dns_publish_at_an_empty_hosted_record(visit, hosted):
+    client, owner_factory, customer, open_as = visit
+    domain = await _ready(owner_factory, customer, mode=ProtectionMode.off)
+    await _seen(owner_factory, domain, QUARANTINE)
+    hosted.shown.pop(NAME)
+    url = f"/api/domains/{domain.id}/protection"
+
+    await open_as("engineer")
+    out = (await client.post(f"{url}/delegation/check")).json()
+    recovery = out["delegation"]["recovery"]
+    assert (recovery["record"], recovery["can_publish"]) == (QUARANTINE, False)
+    assert recovery["detail"] == "Only an admin of your provider can change DNS."
+    assert (await client.post(f"{url}/delegation/publish", json={"record": QUARANTINE})).status_code == 403
+    await open_as("viewer")
+    assert (await client.post(f"{url}/delegation/publish", json={"record": QUARANTINE})).status_code == 403
+    assert hosted.writes == []
+
+    await open_as("admin")
+    assert (await client.get(url)).json()["delegation"]["recovery"]["can_publish"] is True
+    done = await client.post(f"{url}/delegation/publish", json={"record": QUARANTINE})
+    assert done.status_code == 200 and hosted.writes == [(NAME, QUARANTINE)]
+    async with owner_factory() as db:
+        events = (await db.execute(select(MspEvent).where(MspEvent.kind == "change").order_by(MspEvent.created_at))).scalars().all()
+    assert [(e.action, e.result) for e in events] == [
+        ("Checked the hosted record", "ok"),
+        ("Published a record at an empty hosted record", "refused"),
+        ("Published a record at an empty hosted record", "refused"),
+        ("Published a record at an empty hosted record", "ok"),
+    ]
+
+
+async def test_a_member_publishes_nothing_at_an_empty_hosted_record(api, hosted):
+    client, owner_factory, org, _ = await _signed_in(api, role=UserRole.member)
+    domain = await _ready(owner_factory, org)
+    await _seen(owner_factory, domain, QUARANTINE)
+    hosted.shown.pop(NAME)
+    url = f"/api/domains/{domain.id}/protection"
+    assert (await client.post(f"{url}/delegation/publish", json={"record": QUARANTINE})).status_code == 403
+    out = (await client.get(url)).json()
+    assert out["delegation"]["recovery"]["can_publish"] is False and hosted.writes == []

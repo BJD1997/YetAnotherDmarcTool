@@ -1,7 +1,7 @@
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -199,6 +199,8 @@ class Settings(BaseSettings):
 
     # DNS resolver to send checker queries through (the `resolver` container) (Phase 3)
     dns_resolver_host: str = "resolver"
+    # 5335 on Azure Container Apps, where the resolver can't listen on 53.
+    dns_resolver_port: int = Field(53, ge=1, le=65535)
 
     # RFC 9116 security.txt contact — deliberately per-deployment, not
     # hardcoded, since anyone self-hosting this project needs their own

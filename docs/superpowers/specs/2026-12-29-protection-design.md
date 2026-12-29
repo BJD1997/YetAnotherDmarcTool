@@ -84,13 +84,14 @@ Types are in `types.py`. The modules:
 - `organizations.dns_changes_enabled` (bool, default false), changed only by the operator.
 - `domains.protection_mode`: off, shadow, live. Live needs the organization switch and the hosted record.
 - `dns_connections` (per organization): provider, zone, encrypted credentials. Not needed for the hosted record.
-- `policy_changes` (per domain): time, old record, new record, kind (step_up, step_back), mode (shadow, live), status (proposed, applied, verified, failed, rolled_back), reasons, who or what did it, and for a step up the senders that were known then.
+- `domains.last_dmarc_record` (+ `_at`): the DMARC record last seen for the domain, at `_dmarc.<domain>` or at the hosted target, by a DNS check or by Protection. Never emptied. `domains.hosted_dmarc_record`: the record last read back at the hosted target.
+- `policy_changes` (per domain): time, old record, new record, kind (step_up, step_back; restore for a record put back at an empty hosted record, which is no step), mode (shadow, live), status (proposed, applied, verified, failed, rolled_back), reasons, who or what did it, and for a step up the senders that were known then.
 - `protection_analyses` (per domain): the last analysis as the page shows it, plus the engine's `memory`. A page load uses it when it is younger than a day; the memory is used however old it is and is never sent to the browser. The first analysis of a domain reads 400 days of reports to build the memory, later ones the window.
 - `protection_reviews` (per domain and sender key): approved or blocked, made on the protection page. They win over the older reviews by service label. An old approval of a service also counts for its `/other` part, until that part gets a review of its own.
 - Routes under `/api/domains/{id}/protection`; listed in `msp_actions.py`.
 - Page per domain: where the domain is, the next step, what it would cost ("About N messages a month from <senders> would be hit") and its record, the what-if per policy, the senders with verdicts, reasons and review buttons, senders hit by the current policy, new senders, the hosted record, the change history.
 
-**The current policy** is the one in DNS. When DNS shows no record, the reports decide if one of the last 7 days has a report; when the lookup fails, the newest report decides. The answer says which (`policy_source`).
+**The current policy** is the one in DNS. When DNS shows no record, the reports decide if one of the last 7 days has a report; when the lookup fails, the newest report decides. The answer says which (`policy_source`). When `_dmarc` is a CNAME to the hosted record and that is empty, the domain has no policy (`published_record.hosted_empty`): the reports are not used, nothing is proposed, and the page and the DNS check say in red that the domain has no DMARC record now.
 
 **The current policy's first day** comes from the reports. For a record YADT published itself it is the day of that change; after a step back the engine starts counting the day after, because that day's mail was still judged under the stricter policy.
 
@@ -101,7 +102,7 @@ Types are in `types.py`. The modules:
 - shadow: each decision is recorded as a proposal, with a notification. Nothing is written.
 - live, with the switch on and the CNAME in place: a step up is published by the daily job, one step per 14 days.
 
-**The daily job** (per domain in shadow or live): confirm a write that wasn't read back yet, check the CNAME (a live domain that lost it goes to shadow), watch, analyse, then propose or apply.
+**The daily job** (per domain in shadow or live): confirm a write that wasn't read back yet, check the CNAME (a live domain that lost it goes to shadow; an empty hosted record gets its record back, see below), watch, analyse, then propose or apply.
 
 **Step back.** Two things can ask for one; whichever does first ends the run, and one open proposal per record is enough.
 - The watch on YADT's own step: a sender known at the step fails. It uses the engine's remembered `base` when there is one, and starts again the day after a step back.
@@ -116,18 +117,21 @@ What happens then:
 
 **Who may do what.**
 - Look: every user of the organization, and MSP staff on a visit.
-- Mode shadow, reviews, recalculate, check the CNAME: organization admins and MSP engineers.
-- Apply a proposal, step back by hand (one step), DNS connections: organization admins and MSP admins, with the switch on and the CNAME in place.
+- Mode shadow, reviews, recalculate, check the CNAME (which copies the record, or puts it back): organization admins and MSP engineers.
+- Apply a proposal, step back by hand (one step), publish a record at an empty hosted record, DNS connections: organization admins and MSP admins, with the switch on and the CNAME in place.
 - The switch itself: the operator only.
 
-**Notifications.** `protection_proposal` (shadow: a step is proposed), `policy_changed`, `policy_stepped_back`, `protection_attention`: a write that failed, a lost CNAME, a step back that needs a person, one per new sender ("<name> started mailing for <domain> after the policy became strict and <n> messages failed. Say whether it is yours."), and one per sender in `attention`, made when it starts and not again while it lasts ("p=<policy> hit <n> messages of <name> in the last 30 days." plus "It passed before.", "It is a server named in <domain>." or "You approved it."). Each is resolved when it no longer says something: the proposal is applied or replaced, the CNAME is back, the sender is reviewed or no longer listed.
+**Notifications.** `protection_proposal` (shadow: a step is proposed), `policy_changed`, `policy_stepped_back`, `protection_attention`: a write that failed, a lost CNAME, an empty hosted record ("<domain> has no DMARC record: the hosted record is empty", once while it lasts), a step back that needs a person, one per new sender ("<name> started mailing for <domain> after the policy became strict and <n> messages failed. Say whether it is yours."), and one per sender in `attention`, made when it starts and not again while it lasts ("p=<policy> hit <n> messages of <name> in the last 30 days." plus "It passed before.", "It is a server named in <domain>." or "You approved it."). Each is resolved when it no longer says something: the proposal is applied or replaced, the CNAME is back, the sender is reviewed or no longer listed.
 
 ### How a record is changed
 
 First way: a hosted record. The customer publishes `_dmarc.customer.tld CNAME <id>._dmarc.<operator's zone>` once. YADT writes the TXT at the target in the operator's own zone (Cloudflare first, the token YADT already uses for report authorization records). No customer DNS credentials are stored, one integration covers every DNS host, and a step back is one TXT write with a 300 s TTL.
 
-- `live` needs the CNAME verified: it resolves to the target and is the only record at `_dmarc.<domain>`.
+- `live` needs the CNAME verified: it resolves to the target, is the only record at `_dmarc.<domain>`, and the target holds a DMARC record.
 - The target always holds exactly one TXT. Before the customer switches, it holds a copy of their current record.
+- The order, as two steps on the page. Step 1: copy the current record to the target (a domain without a record gets `p=none` with `rua=` there). Step 2: create the CNAME; it stays greyed out until the copy was read back and still equals the published record.
+- Delegation statuses: ok, empty, not_delegated, wrong_target, missing, conflict, inconsistent, lookup_failed. `empty`: the CNAME is right and the target holds no DMARC record, so the domain has none. It is never ok: live is refused, a proposal can't be applied.
+- An empty target gets the last record YADT saw (`domains.last_dmarc_record`) back, on a check of the CNAME and in the daily job, in shadow and live with the switch on. It is the same record, so no step: a `restore` row in the history, outside the proposals and the 14 days. In off mode the page shows the record with "Publish this record". A record YADT never saw is made from the newest report (`p`, `sp`, `adkim`, `aspf`) plus `rua=` to the report destination and is never written automatically: the page shows it with "YADT never saw this domain's record. Check this one before publishing." With nothing to make one from, the page says to remove the CNAME or add the TXT at the target by hand.
 - Turning protection off leaves the last record in place.
 - `rua=` to another organizational domain still needs the report authorization record.
 

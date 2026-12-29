@@ -44,6 +44,7 @@ def _get_resolver() -> dns.asyncresolver.Resolver:
             raise DnsLookupError(f"DNS resolver {settings.dns_resolver_host!r} not reachable: {exc}") from exc
         r = dns.asyncresolver.Resolver(configure=False)
         r.nameservers = [resolver_ip]
+        r.port = settings.dns_resolver_port
         r.timeout = 5
         r.lifetime = 5
         # Confirmed against this exact unbound container (via `drill` inside

@@ -14,7 +14,9 @@ ZONE = "dmarc.operator.example"
 class FakeDns:
     def __init__(self):
         self.shown: dict[str, str | None] = {}  # what the name servers show per domain
-        self.status: dict[str, str] = {}  # delegation status per domain, "ok" when not set
+        # Delegation status per domain. Not set: the CNAME is right, so "ok"
+        # when a record is shown and "empty" when none is.
+        self.status: dict[str, str] = {}
         self.write_status = "written"
         self.read_fails = False
         self.writes: list[tuple[str, str]] = []
@@ -28,8 +30,13 @@ class FakeDns:
 
     async def check_delegation(self, name):
         self.checks.append(name)
-        status = self.status.get(name, "ok")
         record = self.shown.get(name)
+        status = self.status.get(name) or ("ok" if record else "empty")
+        if status == "empty":
+            return Delegation(
+                status="empty", domain=name, name=f"_dmarc.{name}", target=f"{name}._dmarc.{ZONE}",
+                detail=f"{name}._dmarc.{ZONE} has no DMARC record: {name} has no DMARC record right now.",
+            )
         return Delegation(
             status=status, domain=name, name=f"_dmarc.{name}", target=f"{name}._dmarc.{ZONE}",
             current_record=record, record_count=1 if record else 0,
@@ -63,7 +70,8 @@ class FakeDns:
         return PrepareResult(status="copied", record=self.shown.get(name), delegation=await self.check_delegation(name))
 
     async def fetch_published(self, name):
-        return service.Published(self.shown.get(name))
+        record = self.shown.get(name)
+        return service.Published(record, hosted_empty=record is None and name not in self.status)
 
 
 @pytest.fixture

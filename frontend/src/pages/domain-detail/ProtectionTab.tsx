@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronRight, Copy, RefreshCw } from "lucide-react"
 import type {
   DelegationStatus,
   HitSender,
+  HostedRecovery,
   PolicyChange,
   ProtectionAnalysis,
   ProtectionMode,
@@ -23,6 +24,7 @@ import {
   useCheckDelegation,
   usePolicyChanges,
   useProtection,
+  usePublishHostedRecord,
   useRefreshProtection,
   useReviewSender,
   useSetProtectionMode,
@@ -53,6 +55,7 @@ const PATH: { policy: string; label: string }[] = [
 
 const DELEGATION: Record<DelegationStatus, { label: string; role: Role }> = {
   ok: { label: "Connected", role: "good" },
+  empty: { label: "Empty: no DMARC record", role: "critical" },
   not_delegated: { label: "Not set up", role: "neutral" },
   wrong_target: { label: "Points somewhere else", role: "serious" },
   missing: { label: "No DMARC record yet", role: "serious" },
@@ -183,7 +186,14 @@ function StatusCard({ domainId, data, canManage }: CardProps) {
           </li>
         ))}
       </ol>
-      <p className="section-hint protect-gap">{policyText(data)}</p>
+      {data.published_record.hosted_empty ? (
+        <div className="alert alert--critical protect-gap" role="alert">
+          <strong>{data.domain} has no DMARC record now.</strong> The CNAME at _dmarc.{data.domain} points at the hosted
+          record, and the hosted record is empty. See Hosted record on this page.
+        </div>
+      ) : (
+        <p className="section-hint protect-gap">{policyText(data)}</p>
+      )}
 
       <div className="field-row protect-mode">
         <label className="field-label" style={{ flex: "0 0 auto" }}>
@@ -580,6 +590,7 @@ function SenderRow({
 
 function HostedRecordCard({ domainId, data, canManage }: CardProps) {
   const check = useCheckDelegation(domainId);
+  const publish = usePublishHostedRecord(domainId);
   const delegation = data.delegation;
   if (!delegation) return null;
   const status = delegation.status ? DELEGATION[delegation.status] : null;
@@ -602,7 +613,14 @@ function HostedRecordCard({ domainId, data, canManage }: CardProps) {
       </section>
     );
   }
-  const blocked = !!delegation.detail && delegation.status !== "ok" && delegation.prepared !== true;
+  const empty = delegation.status === "empty";
+  // Before the CNAME exists: copy the record first, then create the CNAME.
+  const steps = !delegation.status || ["not_delegated", "wrong_target", "missing"].includes(delegation.status);
+  const copied = delegation.copied === true || delegation.prepared === true;
+  const record = delegation.copy_record ?? data.published_record.raw;
+  const first = delegation.copy_first === true;
+  const blocked = !!delegation.detail && delegation.status !== "ok" && !copied;
+  const done = publish.data?.change;
 
   return (
     <section className="card" aria-labelledby="protect-hosted">
@@ -613,17 +631,101 @@ function HostedRecordCard({ domainId, data, canManage }: CardProps) {
       <p className="section-hint">
         One CNAME at _dmarc.{data.domain}, created once, lets the record be changed without access to this domain's DNS.
       </p>
-      {delegation.detail && (
-        <p className={blocked ? "protect-fix" : "secondary-text"} role={blocked ? "alert" : undefined}>
-          {delegation.detail}
-        </p>
+
+      {empty && (
+        <>
+          <div className="alert alert--critical" role="alert">
+            <strong>{data.domain} has no DMARC record now.</strong> The CNAME at _dmarc.{data.domain} points at the hosted
+            record, and the hosted record is empty.
+            {delegation.detail && <div className="protect-gap">{delegation.detail}</div>}
+          </div>
+          {delegation.recovery && (
+            <Recovery
+              recovery={delegation.recovery}
+              domain={data.domain}
+              canPublish={canManage && delegation.recovery.can_publish}
+              pending={publish.isPending}
+              onPublish={(value) => publish.mutate(value)}
+            />
+          )}
+        </>
       )}
-      {delegation.instruction && <p className="protect-instruction">{delegation.instruction}</p>}
-      {delegation.target && (
+      {!empty && delegation.detail && !steps && (
+        <div className={`alert alert--${blocked ? "critical" : "good"}`} role={blocked ? "alert" : "status"}>
+          {delegation.detail}
+        </div>
+      )}
+      {done && (
+        <div className={`alert alert--${done.status === "verified" ? "good" : "critical"}`} role="status">
+          {done.status === "verified" ? "The record is published." : `The record was not published. ${done.error ?? ""}`}
+        </div>
+      )}
+      {publish.isError && (
+        <div className="alert alert--critical" role="alert">
+          {errorText(publish.error)}
+        </div>
+      )}
+
+      {steps && (
+        <ol className="protect-steps">
+          <li>
+            <div className="protect-steps-title">{first ? "Start with a first record" : "Copy the current record"}</div>
+            {record ? (
+              <>
+                <p className="secondary-text">
+                  {first
+                    ? "This domain has no DMARC record. The hosted record starts with this one:"
+                    : "The hosted record has to hold the record this domain publishes now:"}
+                </p>
+                <RecordBlock record={record} label={first ? "First record" : "Current record"} />
+              </>
+            ) : (
+              <p className="protect-fix">{delegation.copy_note ?? "This domain has no DMARC record to copy."}</p>
+            )}
+            {blocked && (
+              <div className="alert alert--critical protect-gap" role="alert" style={{ marginBottom: 0 }}>
+                {delegation.detail}
+              </div>
+            )}
+            {copied && (
+              <div className="alert alert--good protect-gap" role="status" style={{ marginBottom: 0 }}>
+                {first
+                  ? "The record is in the hosted record. It is published once the CNAME exists."
+                  : "The record is copied. Creating the CNAME now changes nothing for receivers."}
+              </div>
+            )}
+            {!copied && record && !data.dns_changes_enabled && (
+              <p className="secondary-text protect-gap">
+                DNS changes are switched off for this organization, so the record cannot be copied.
+              </p>
+            )}
+            {!copied && record && canManage && data.dns_changes_enabled && (
+              <button type="button" className="btn btn--primary btn--sm protect-gap" disabled={check.isPending} onClick={() => check.mutate()}>
+                {check.isPending ? "Copying…" : first ? "Use this record" : "Copy the record"}
+              </button>
+            )}
+          </li>
+          <li className={copied ? undefined : "protect-steps-off"} aria-disabled={!copied}>
+            <div className="protect-steps-title">Create the CNAME</div>
+            {!copied && <p className="protect-steps-wait">Do step 1 first.</p>}
+            <div inert={!copied}>
+              {delegation.instruction && <p className="protect-instruction">{delegation.instruction}</p>}
+              {delegation.target && (
+                <div className="protect-gap">
+                  <CopyValue label="CNAME target" value={delegation.target} />
+                </div>
+              )}
+            </div>
+          </li>
+        </ol>
+      )}
+      {!steps && delegation.instruction && <p className="protect-instruction">{delegation.instruction}</p>}
+      {!steps && delegation.target && (
         <div className="protect-gap">
           <CopyValue label="CNAME target" value={delegation.target} />
         </div>
       )}
+
       <div className="field-row protect-gap">
         {canManage && (
           <button type="button" className="btn btn--secondary btn--sm" disabled={check.isPending} onClick={() => check.mutate()}>
@@ -642,8 +744,55 @@ function HostedRecordCard({ domainId, data, canManage }: CardProps) {
   );
 }
 
+/** The record an empty hosted record gets back. */
+function Recovery({
+  recovery,
+  domain,
+  canPublish,
+  pending,
+  onPublish,
+}: {
+  recovery: HostedRecovery;
+  domain: string;
+  canPublish: boolean;
+  pending: boolean;
+  onPublish: (record: string) => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const record = recovery.record;
+  if (!record) return recovery.detail ? <p className="protect-fix">{recovery.detail}</p> : null;
+
+  return (
+    <>
+      <p>
+        {recovery.source === "reports"
+          ? "YADT never saw this domain's record. Check this one before publishing."
+          : `The last record YADT saw${recovery.seen_at ? `, on ${when(recovery.seen_at)}` : ""}:`}
+      </p>
+      <RecordBlock record={record} label="Record to put back" />
+      {recovery.detail && <p className="protect-fix protect-gap">{recovery.detail}</p>}
+      {canPublish && !confirming && (
+        <button type="button" className="btn btn--primary protect-gap" onClick={() => setConfirming(true)}>
+          Publish this record
+        </button>
+      )}
+      {canPublish && confirming && (
+        <Confirm
+          confirmLabel={pending ? "Publishing…" : "Yes, publish it"}
+          pending={pending}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => onPublish(record)}
+        >
+          This makes the record above the DMARC record of <strong>{domain}</strong>.
+        </Confirm>
+      )}
+    </>
+  );
+}
+
 function changeTitle(change: PolicyChange): string {
   const target = change.new_policy ? `p=${change.new_policy}` : "the previous record";
+  if (change.kind === "restore") return `Record put back at the empty hosted record (${target})`;
   return change.kind === "step_back" ? `Step back to ${target}` : `Step up to ${target}`;
 }
 
@@ -653,7 +802,7 @@ function HistoryCard({ domainId, domainName, canStepBack }: { domainId: string; 
   const stepBack = useStepBack(domainId);
   const changes = data?.pages.flatMap((page) => page.changes) ?? [];
   // The newest change that reached DNS: a step up there can be undone.
-  const inDns = changes.find((c) => c.status === "applied" || c.status === "verified");
+  const inDns = changes.find((c) => c.kind !== "restore" && (c.status === "applied" || c.status === "verified"));
   const undoable = inDns?.kind === "step_up" ? inDns.id : null;
 
   return (

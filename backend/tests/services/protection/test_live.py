@@ -1052,6 +1052,277 @@ async def test_checking_the_cname_copies_the_record_first(rls_sessions, dns):
     assert (out["status"], out["prepared"]) == ("ok", False) and dns.prepared == [NAME]
 
 
+# --- a hosted record that is empty under the CNAME ---
+
+EMPTY_TITLE = f"{NAME} has no DMARC record: the hosted record is empty"
+
+
+async def _fresh(owner, domain):
+    query = select(Domain).where(Domain.id == domain.id).execution_options(populate_existing=True)
+    return (await owner.execute(query)).scalar_one()
+
+
+async def _check(app, domain, actor="engine"):
+    await set_org_context(app, domain.organization_id)
+    out = await service.check_delegation(app, await app.get(Domain, domain.id), actor)
+    await app.commit()
+    return out
+
+
+def _cname_before_the_copy(dns):
+    """The customer creates the CNAME while the target is empty: the TXT is gone."""
+    dns.status.pop(NAME, None)
+    dns.shown.pop(NAME, None)
+
+
+async def _view(app, domain):
+    await set_org_context(app, domain.organization_id)
+    fresh = await app.get(Domain, domain.id)
+    result, computed_at = await service.refresh_analysis(app, fresh)
+    out = await service.view(app, fresh, result, computed_at)
+    await app.commit()
+    return out
+
+
+async def test_a_cname_made_before_the_copy_gets_the_last_record_back(rls_sessions, dns):
+    """What went wrong on a real install: a record of its own, the CNAME
+    created without a check first, then the check."""
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow, hosted=None)
+    dns.shown[NAME] = REJECT
+    dns.status[NAME] = "not_delegated"
+    # YADT saw the record on a look at the page; nobody pressed Check.
+    await _view(app, domain)
+    assert (await _fresh(owner, domain)).last_dmarc_record == REJECT and dns.writes == [] and dns.prepared == []
+
+    _cname_before_the_copy(dns)
+    out = await _check(app, domain, "a-user")
+    assert dns.writes == [(NAME, REJECT)]
+    assert (out["status"], out["detail"]) == ("ok", "The hosted record was empty. YADT put back the last record it saw.")
+    fresh = await _fresh(owner, domain)
+    assert (fresh.hosted_dmarc_status, fresh.hosted_dmarc_record) == ("ok", REJECT)
+    [change] = await _changes(owner)
+    assert (change.kind, change.mode, change.status, change.actor) == ("restore", "live", "verified", "a-user")
+    assert (change.old_record, change.new_record, change.new_policy) == (None, REJECT, "reject")
+    assert change.verified_at is not None and change.reasons == [
+        "The hosted record was empty. The last record YADT saw was put back."
+    ]
+    # No step: the proposals and the step guard don't see it.
+    await set_org_context(app, domain.organization_id)
+    assert await repo.latest_policy_change(app, domain.id) is None
+    assert await _notes(owner) == []
+
+
+async def test_a_record_yadt_never_saw_is_shown_and_not_written(rls_sessions, dns):
+    """The same order on an install that never stored the record."""
+    owner, app = rls_sessions
+    org, domain, _ = await _setup(owner, dns, hosted="ok")
+    (await _fresh(owner, domain)).hosted_report_address = "abc+reports@hosted.example"
+    await owner.commit()
+    _cname_before_the_copy(dns)
+
+    out = await _check(app, domain, "a-user")
+    assert (out["status"], out["detail"], dns.writes) == ("empty", None, [])
+    fresh = await _fresh(owner, domain)
+    assert (fresh.hosted_dmarc_status, fresh.hosted_dmarc_record, fresh.last_dmarc_record) == ("empty", None, None)
+    assert await _changes(owner) == [] and await _mode(owner, domain) == "live"
+    assert await _notes(owner) == [("protection_attention", EMPTY_TITLE)]
+
+    # The page: no record now, and one made from the newest report to check.
+    built = "v=DMARC1; p=none; rua=mailto:abc+reports@hosted.example"
+    shown = await _view(app, domain)
+    assert shown["current_policy"] is None and shown["policy_source"] is None and shown["proposed_record"] is None
+    assert shown["published_record"] == {"raw": None, "lookup_failed": False, "hosted_empty": True}
+    assert shown["decision"]["action"] == "hold" and shown["decision"]["reasons"] == [service.EMPTY_HOSTED]
+    assert (shown["can_apply"], shown["delegation"]["status"]) == (False, "empty")
+    assert shown["delegation"]["recovery"] == {
+        "record": built, "source": "reports", "seen_at": None, "detail": None, "can_publish": True,
+    }
+    # Told once, however often it is checked.
+    await _check(app, domain)
+    await service.propose_for_all(app)
+    assert await _notes(owner) == [("protection_attention", EMPTY_TITLE)] and dns.writes == []
+    assert await _mode(owner, domain) == "live"
+
+    # Only the record the page showed is published.
+    await set_org_context(app, domain.organization_id)
+    with pytest.raises(service.Refused, match="not the one shown"):
+        await service.publish_by_hand(app, await app.get(Domain, domain.id), "a-user", REJECT)
+    await app.commit()
+    await set_org_context(app, domain.organization_id)
+    change = await service.publish_by_hand(app, await app.get(Domain, domain.id), "a-user", built)
+    await app.commit()
+    assert dns.writes == [(NAME, built)]
+    assert (change.kind, change.status, change.actor) == ("restore", "verified", "a-user")
+    assert change.reasons == ["The hosted record was empty. This record was made from the newest report."]
+    assert (await _fresh(owner, domain)).hosted_dmarc_status == "ok"
+
+    await resolve_handled(owner, org.id)
+    await owner.commit()
+    assert (await owner.execute(select(Notification.resolved_at).execution_options(populate_existing=True))).scalar_one() is not None
+    await set_org_context(app, domain.organization_id)
+    with pytest.raises(service.Refused, match="not empty anymore"):
+        await service.publish_by_hand(app, await app.get(Domain, domain.id), "a-user", built)
+    await app.commit()
+
+
+async def test_the_record_from_the_reports_keeps_what_they_show(rls_sessions, dns):
+    owner, app = rls_sessions
+    _, domain, ip = await _setup(owner, dns, hosted="empty")
+    fresh = await _fresh(owner, domain)
+    await set_org_context(app, domain.organization_id)
+    # Without a report address nothing can be made.
+    recovery = await service.recovery_for(app, await app.get(Domain, domain.id))
+    assert recovery.record is None
+    out = await service._recovery_out(app, fresh, "t.example", switch=True, refusal=None)
+    assert out["can_publish"] is False and out["detail"] == (
+        f"YADT has no record to put back. Remove the CNAME at _dmarc.{NAME}, or add a TXT record at t.example by hand."
+    )
+
+    fresh.hosted_report_address = "abc+reports@hosted.example"
+    report = await add_report(owner, domain, days_ago=0, policy="reject", sp="quarantine", adkim="s", aspf="r")
+    add_row(owner, report, ip, count=5, dkim=True)
+    await owner.commit()
+    await set_org_context(app, domain.organization_id)
+    recovery = await service.recovery_for(app, await _domain_row(app, domain))
+    assert (recovery.source, recovery.writable) == ("reports", True)
+    assert recovery.record == "v=DMARC1; p=reject; sp=quarantine; adkim=s; rua=mailto:abc+reports@hosted.example"
+    await app.commit()
+
+
+async def _domain_row(app, domain):
+    query = select(Domain).where(Domain.id == domain.id).execution_options(populate_existing=True)
+    return (await app.execute(query)).scalar_one()
+
+
+async def test_the_job_puts_the_record_back_and_the_domain_stays_live(rls_sessions, dns, decides):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns)
+    decides(Decision("hold", "none", ("Not yet.",)))
+    await service.propose_for_all(app)  # sees the record
+    assert (await _fresh(owner, domain)).last_dmarc_record == NONE
+    _cname_before_the_copy(dns)
+
+    await service.propose_for_all(app)
+    assert dns.writes == [(NAME, NONE)] and await _mode(owner, domain) == "live"
+    [change] = await _changes(owner)
+    assert (change.kind, change.status, change.actor) == ("restore", "verified", "engine")
+    assert (await _fresh(owner, domain)).hosted_dmarc_status == "ok" and await _notes(owner) == []
+    # A step up afterwards starts from the record that is back.
+    decides(STEP_UP)
+    await service.propose_for_all(app)
+    assert dns.writes[-1] == (NAME, QUARANTINE)
+
+
+async def test_the_job_puts_the_record_back_in_shadow_too(rls_sessions, dns):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow)
+    await service.propose_for_all(app)
+    _cname_before_the_copy(dns)
+    await service.propose_for_all(app)
+    assert dns.writes == [(NAME, NONE)] and (await _fresh(owner, domain)).hosted_dmarc_status == "ok"
+
+
+@pytest.mark.parametrize("why", ["off", "switch"])
+async def test_nothing_is_put_back_in_off_mode_or_with_the_switch_off(rls_sessions, dns, why):
+    owner, app = rls_sessions
+    mode = ProtectionMode.off if why == "off" else ProtectionMode.shadow
+    _, domain, _ = await _setup(owner, dns, mode=mode, switch=why != "switch", hosted="ok")
+    fresh = await _fresh(owner, domain)
+    fresh.last_dmarc_record = REJECT
+    await owner.commit()
+    _cname_before_the_copy(dns)
+
+    out = await _check(app, domain, "a-user")
+    assert (out["status"], dns.writes) == ("empty", []) and await _changes(owner) == []
+    shown = await _view(app, domain)
+    recovery = shown["delegation"]["recovery"]
+    assert (recovery["record"], recovery["source"]) == (REJECT, "seen")
+    if why == "switch":
+        assert recovery["can_publish"] is False and recovery["detail"].startswith("DNS changes are not switched on")
+        await set_org_context(app, domain.organization_id)
+        with pytest.raises(service.Refused, match="not switched on"):
+            await service.publish_by_hand(app, await app.get(Domain, domain.id), "a-user", REJECT)
+        await app.commit()
+        return
+    # Off: no notification, and a person publishes it.
+    assert recovery["can_publish"] is True and await _notes(owner) == []
+    await set_org_context(app, domain.organization_id)
+    change = await service.publish_by_hand(app, await app.get(Domain, domain.id), "a-user", REJECT)
+    await app.commit()
+    assert change.status == "verified" and dns.writes == [(NAME, REJECT)]
+
+
+async def test_a_record_that_cant_be_put_back_says_so_and_is_tried_again(rls_sessions, dns, decides):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow)
+    decides(Decision("hold", "none", ("Not yet.",)))
+    await service.propose_for_all(app)
+    _cname_before_the_copy(dns)
+
+    dns.write_status = "failed"
+    out = await _check(app, domain, "a-user")
+    assert (out["status"], out["detail"]) == ("empty", "The record could not be put back: Cloudflare said no.")
+    [change] = await _changes(owner)
+    assert (change.kind, change.status, change.error, change.applied_at) == ("restore", "failed", "Cloudflare said no.", None)
+    assert await _notes(owner) == [("protection_attention", EMPTY_TITLE)]
+
+    # Not read back counts as not done.
+    dns.write_status = "unconfirmed"
+    out = await _check(app, domain, "a-user")
+    assert out["status"] == "empty" and (await _fresh(owner, domain)).hosted_dmarc_status == "empty"
+
+    dns.write_status = "written"
+    out = await _check(app, domain, "a-user")
+    assert out["status"] == "ok"
+    [change] = await _changes(owner)
+    assert (change.status, change.error) == ("verified", None) and change.applied_at is not None
+
+
+async def test_a_last_record_with_pct_is_shown_and_not_written(rls_sessions, dns):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow)
+    fresh = await _fresh(owner, domain)
+    fresh.last_dmarc_record = "v=DMARC1; p=quarantine; pct=50"
+    await owner.commit()
+    _cname_before_the_copy(dns)
+    out = await _check(app, domain)
+    assert (out["status"], dns.writes) == ("empty", [])
+    recovery = (await _view(app, domain))["delegation"]["recovery"]
+    assert recovery["can_publish"] is False and "pct=" in recovery["detail"] and "Remove the CNAME" in recovery["detail"]
+
+
+async def test_a_domain_without_a_record_gets_its_first_record_before_the_cname(rls_sessions, dns):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow, hosted=None)
+    dns.shown.pop(NAME)
+    dns.status[NAME] = "missing"
+    out = await _check(app, domain)
+    assert out["prepared"] is False and dns.writes == []
+    assert out["detail"] == "Set a report address first. A record without one would end the reports. Don't create the CNAME yet."
+
+    (await _fresh(owner, domain)).hosted_report_address = "abc+reports@hosted.example"
+    await owner.commit()
+    first = "v=DMARC1; p=none; rua=mailto:abc+reports@hosted.example"
+    out = await _check(app, domain)
+    assert out["prepared"] is True and dns.writes == [(NAME, first)]
+    assert (await _fresh(owner, domain)).hosted_dmarc_record == first
+
+
+async def test_the_page_knows_whether_the_record_was_copied(rls_sessions, dns):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow, hosted=None)
+    dns.status[NAME] = "not_delegated"
+    shown = (await _view(app, domain))["delegation"]
+    assert (shown["copy_record"], shown["copy_first"], shown["copied"]) == (NONE, False, False)
+    await _check(app, domain)
+    assert (await _view(app, domain))["delegation"]["copied"] is True
+    # The record changed since: copy it again first.
+    dns.shown[NAME] = QUARANTINE
+    shown = (await _view(app, domain))["delegation"]
+    assert (shown["copy_record"], shown["copied"]) == (QUARANTINE, False)
+
+
 # --- two organizations ---
 
 

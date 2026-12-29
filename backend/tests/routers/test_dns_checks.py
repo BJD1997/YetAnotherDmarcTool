@@ -537,3 +537,35 @@ async def test_starttls_from_tls_rpt_counts_only_the_last_14_days(api, monkeypat
     )
     assert row["status"] == "pass"
     assert "500 of 500" in row["summary"]
+
+
+async def test_a_recheck_keeps_the_dmarc_record_it_read(api, monkeypatch):
+    """The check history is pruned; the last record seen stays on the domain."""
+    from app.models.enums import DomainVerificationStatus
+    from app.services.dns_checks import scheduled_recheck
+    from app.services.dns_checks.base import Finding
+
+    record = "v=DMARC1; p=reject; rua=mailto:dmarc@example.com"
+    found = {"record": record}
+
+    async def _dmarc_only(*args, **kwargs):
+        if found["record"] is None:
+            return {CheckType.dmarc: [Finding(status="fail", summary="No DMARC record found")]}
+        return {CheckType.dmarc: [Finding(status="pass", summary="Policy is p=reject", details=dict(found))]}
+
+    monkeypatch.setattr(scheduled_recheck, "run_all", _dmarc_only)
+    client, owner_factory = api
+    org, user = await seed_org_and_user(owner_factory, role=UserRole.org_admin)
+    domain = await _add_domain(owner_factory, org, verification_status=DomainVerificationStatus.verified)
+    await login_as(client, owner_factory, user)
+
+    assert (await client.post(f"/api/domains/{domain.id}/checks/recheck")).status_code == 200
+    async with owner_factory() as db:
+        fresh = await db.get(Domain, domain.id)
+        assert fresh.last_dmarc_record == record and fresh.last_dmarc_record_at is not None
+
+    # The record is gone: what was seen last stays.
+    found["record"] = None
+    assert (await client.post(f"/api/domains/{domain.id}/checks/recheck")).status_code == 200
+    async with owner_factory() as db:
+        assert (await db.get(Domain, domain.id)).last_dmarc_record == record

@@ -230,7 +230,7 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
                 dmarc_findings = findings_by_type.get(CheckType.dmarc, [])
                 if dmarc_findings:
                     dmarc_configured = not (
-                        len(dmarc_findings) == 1 and dmarc_findings[0].summary == "No DMARC record found"
+                        len(dmarc_findings) == 1 and dmarc_findings[0].summary.startswith("No DMARC record")
                     )
                     last_dns_check_at = dmarc_findings[0].checked_at
                 elif findings_by_type:
@@ -337,6 +337,8 @@ async def update_domain(
             org = await get_organization(db, user.organization_id)
             if not org.dns_changes_enabled:
                 raise HTTPException(status.HTTP_409_CONFLICT, protection_service.SWITCH_OFF)
+            if domain.hosted_dmarc_status == "empty":
+                raise HTTPException(status.HTTP_409_CONFLICT, protection_service.EMPTY_HOSTED)
             if domain.hosted_dmarc_status != "ok":
                 raise HTTPException(status.HTTP_409_CONFLICT, protection_service.NOT_DELEGATED)
         domain.protection_mode = body.protection_mode

@@ -82,6 +82,8 @@ export interface ProtectionDecision {
 
 export type DelegationStatus =
   | "ok"
+  // The CNAME is right and the hosted record holds nothing: the domain has no DMARC record.
+  | "empty"
   | "not_delegated"
   | "wrong_target"
   | "missing"
@@ -98,12 +100,32 @@ export interface ProtectionDelegation {
   detail?: string | null;
   // After a check: whether the current record was copied to the hosted record.
   prepared?: boolean;
+  // Before the CNAME exists: the record the hosted record has to hold first.
+  copy_record?: string | null;
+  // It is a first record: the domain has none.
+  copy_first?: boolean;
+  // Why there is no record to copy.
+  copy_note?: string | null;
+  // The hosted record holds it, read back.
+  copied?: boolean;
+  // Status "empty": the record to put back.
+  recovery?: HostedRecovery | null;
+}
+
+export interface HostedRecovery {
+  record: string | null;
+  // seen: the last record YADT saw. reports: made from the newest report.
+  source: "seen" | "reports" | null;
+  seen_at: string | null;
+  detail: string | null;
+  can_publish: boolean;
 }
 
 export interface PolicyChange {
   id: string;
   created_at: string;
-  kind: "step_up" | "step_back";
+  // restore: a record put back at an empty hosted record.
+  kind: "step_up" | "step_back" | "restore";
   mode: "shadow" | "live";
   status: "proposed" | "applied" | "verified" | "failed" | "rolled_back";
   old_policy: string | null;
@@ -137,7 +159,8 @@ export interface ProtectionAnalysis {
   mode: ProtectionMode;
   dns_changes_enabled: boolean;
   has_dns_connection: boolean;
-  published_record: { raw: string | null; lookup_failed: boolean };
+  // hosted_empty: no record, and the CNAME points at an empty hosted record.
+  published_record: { raw: string | null; lookup_failed: boolean; hosted_empty?: boolean };
   proposed_record: string | null;
   // Not sent by older servers.
   computed_at?: string | null;

@@ -13,6 +13,7 @@ from tests.services.protection.dbdata import add_domain, add_report, add_row, ne
 
 RECORD = "v=DMARC1; p=none; rua=mailto:dmarc@example.nl"
 STEP_UP = Decision("step_up", "quarantine", ("Every known sender passes.",))
+_fetch_published = service.fetch_published  # the real one; a fixture stands in for it
 
 
 @pytest.mark.parametrize(
@@ -175,3 +176,29 @@ async def test_a_domain_without_a_record(rls_sessions, decides, monkeypatch):
     # No record in DNS, but yesterday's report shows p=none.
     assert change.domain_id == apex.id and change.old_record is None and change.old_policy == "none"
     assert change.new_record == "v=DMARC1; p=quarantine; rua=mailto:abc+reports@hosted.example"
+
+
+async def test_no_record_behind_the_cname_to_the_hosted_record_is_told_apart(monkeypatch):
+    from app.services.dns_checks.dmarc_record import DmarcRecordInfo
+    from app.services.dns_checks.resolver import DnsLookupError
+    from app.services.protection import hosted_record
+
+    found = {"record": None, "cname": True}
+
+    async def _record(name):
+        return found["record"]
+
+    async def _points(name):
+        if found["cname"] is None:
+            raise DnsLookupError("SERVFAIL")
+        return found["cname"]
+
+    monkeypatch.setattr(service, "fetch_current_dmarc_record", _record)
+    monkeypatch.setattr(hosted_record, "points_at_target", _points)
+    assert await _fetch_published("example.nl") == service.Published(None, hosted_empty=True)
+    found["cname"] = False
+    assert await _fetch_published("example.nl") == service.Published(None)
+    found["cname"] = None
+    assert await _fetch_published("example.nl") == service.Published(None, lookup_failed=True)
+    found["record"] = DmarcRecordInfo(raw="v=DMARC1; p=none", tags={"p": "none"})
+    assert await _fetch_published("example.nl") == service.Published("v=DMARC1; p=none")

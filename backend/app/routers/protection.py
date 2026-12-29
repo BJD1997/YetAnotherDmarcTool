@@ -10,7 +10,7 @@ from app.models.protection import DnsConnection, PolicyChange
 from app.models.user import User
 from app.repositories import protection as repo
 from app.repositories.domains import get_owned_domain
-from app.schemas.protection import DnsConnectionRequest, ProtectionReviewRequest
+from app.schemas.protection import DnsConnectionRequest, ProtectionReviewRequest, PublishRecordRequest
 from app.services import msp
 from app.services.auth.rate_limit import enforce, live_dns_limiter, recheck_limiter
 from app.services.outbound import outside_transaction
@@ -140,13 +140,36 @@ async def review_sender(
 async def check_delegation(
     domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_org_admin)
 ) -> dict:
-    """Checks the CNAME at _dmarc. Returns the analysis; its `delegation`
-    also has `detail` and `prepared`."""
+    """Checks the CNAME at _dmarc; copies the current record to the hosted
+    record, or puts the last record back when it is empty. Returns the
+    analysis; its `delegation` also has what the check found (`detail`,
+    `prepared`)."""
     domain = await get_owned_domain(db, domain_id, user.organization_id)
     await enforce(recheck_limiter, str(user.organization_id), "too many requests — please wait and try again")
-    checked = await service.check_delegation(db, domain)
+    checked = await service.check_delegation(db, domain, str(user.id), retries=service.CONFIRM_RETRIES)
     out = await _shown(db, domain, user)
-    return {**out, "delegation": checked}
+    return {**out, "delegation": {**out["delegation"], **checked}}
+
+
+@router.post("/domains/{domain_id}/protection/delegation/publish")
+async def publish_hosted_record(
+    domain_id: uuid.UUID,
+    body: PublishRecordRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_dns_admin),
+) -> dict:
+    """Publishes the record the page showed at an empty hosted record.
+    Returns the analysis, with what was done as `change`."""
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    await enforce(recheck_limiter, str(user.organization_id), "too many requests — please wait and try again")
+    try:
+        change = await service.publish_by_hand(db, domain, str(user.id), body.record, retries=service.CONFIRM_RETRIES)
+    except service.Refused as exc:
+        await db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    out = service.change_out(change)
+    await db.flush()
+    return await _shown(db, domain, user, change=out)
 
 
 @router.post("/domains/{domain_id}/protection/changes/{change_id}/apply")

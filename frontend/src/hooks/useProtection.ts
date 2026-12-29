@@ -74,6 +74,16 @@ export function useCheckDelegation(domainId: string) {
   });
 }
 
+export function usePublishHostedRecord(domainId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (record: string) =>
+      api.post<ProtectionAnalysis & { change?: PolicyChange }>(`/domains/${domainId}/protection/delegation/publish`, { record }),
+    onSuccess: (result) => showAnalysis(queryClient, domainId, result),
+    onError: () => showAnalysis(queryClient, domainId, null),
+  });
+}
+
 export function useApplyChange(domainId: string) {
   const queryClient = useQueryClient();
   return useMutation({

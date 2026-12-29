@@ -173,6 +173,29 @@ def test_retag_moves_only_our_images_and_drops_app_version():
     assert "revisionSuffix" not in result
 
 
+def test_retag_keeps_the_resolver_port_as_the_template_set_it():
+    resolver = "ghcr.io/bjd1997/yetanotherdmarctool-resolver"
+    port = {"name": "DNS_RESOLVER_PORT", "value": "5335"}
+    start = {"command": ["unbound-plain"], "args": ["-d", "-c", "/etc/unbound/unbound-5335.conf"],
+             "probes": [{"type": "Liveness", "tcpSocket": {"port": 5335}}]}
+    images = {repo: f"{repo}@sha256:new" for repo in ENV["IMAGE_REPOS"].split(",")}
+
+    new = retag_template({"containers": [
+        {"name": "api", "image": "ghcr.io/bjd1997/yetanotherdmarctool:v0.4.0", "env": [port]},
+        {"name": "resolver", "image": f"{resolver}:v0.4.0", **start},
+    ]}, images)
+    assert new["containers"][0]["env"] == [port]
+    assert new["containers"][1] == {"name": "resolver", "image": f"{resolver}@sha256:new", **start}
+
+    # From a template before port 5335: both sides stay on 53.
+    old = retag_template({"containers": [
+        {"name": "api", "image": "ghcr.io/bjd1997/yetanotherdmarctool:v0.3.2", "env": []},
+        {"name": "resolver", "image": f"{resolver}:v0.3.2"},
+    ]}, images)
+    assert old["containers"][0]["env"] == []
+    assert old["containers"][1] == {"name": "resolver", "image": f"{resolver}@sha256:new"}
+
+
 def test_arm_patches_the_template_and_waits(monkeypatch):
     requests = []
     states = iter(["Updating", "Succeeded"])
