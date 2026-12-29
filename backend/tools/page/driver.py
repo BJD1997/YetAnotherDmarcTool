@@ -58,13 +58,19 @@ def load_files(folder: str) -> str:
 
 
 def run(key: str, reviews_json: str = "{}") -> str:
+    """Like the app: what the engine remembered on the last run of this
+    dataset goes back in, and stays out of what is returned."""
     s = _sets[key]
-    result = analyse(
-        domain=s.get("domain", key),
-        records=s["records"],
-        reviews=json.loads(reviews_json) or None,
-        today=s["today"],
-        current_policy=s["policy"],
-        policy_since=None,
+    result = to_dict(
+        analyse(
+            domain=s.get("domain", key),
+            records=s["records"],
+            reviews=json.loads(reviews_json) or None,
+            today=s["today"],
+            current_policy=s["policy"],
+            policy_since=None,
+            memory=s.get("memory"),
+        )
     )
-    return json.dumps(to_dict(result))
+    s["memory"] = result.pop("memory")
+    return json.dumps(result)

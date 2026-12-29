@@ -17,7 +17,7 @@ from app.repositories.dmarc_reports import (
     list_sender_reviews_for_domain,
     policy_p_by_day_since,
 )
-from app.services.protection.naming import name_sender
+from app.services.protection.naming import OTHER_SUFFIX, name_sender
 from app.services.protection.types import DkimAuth, Record, SpfAuth
 from app.services.source_identification.service_identifier import identify_many
 
@@ -144,8 +144,10 @@ def sender_key(service_label: str, own_domain: str = "") -> str:
 async def load_reviews(db: AsyncSession, domain: Domain) -> dict[str, str]:
     """Approved and blocked senders by engine key: a service name becomes
     "svc:<name>", a domain what the engine calls that domain, an IP its
-    "ip:<network>"; when both land on one key, approved wins. A review by
-    sender key (protection_reviews) wins over all of these."""
+    "ip:<network>"; when both land on one key, approved wins. An approved
+    service also counts for its "svc:<name>/other": it was approved before
+    the engine told the two apart. A review by sender key
+    (protection_reviews) wins over all of these."""
     reviews: dict[str, str] = {}
     for review in await list_sender_reviews_for_domain(db, domain.id):
         if review.status not in (SenderReviewStatus.approved, SenderReviewStatus.blocked):
@@ -153,6 +155,9 @@ async def load_reviews(db: AsyncSession, domain: Domain) -> dict[str, str]:
         key = sender_key(review.service_label, domain.name)
         if reviews.get(key) != SenderReviewStatus.approved.value:
             reviews[key] = review.status.value
+    for key, status in list(reviews.items()):
+        if key.startswith("svc:") and not key.endswith(OTHER_SUFFIX) and status == SenderReviewStatus.approved.value:
+            reviews[key + OTHER_SUFFIX] = status
     # Reviews made on the protection page win.
     reviews.update(await protection_repo.reviews_by_key(db, domain.id))
     return reviews

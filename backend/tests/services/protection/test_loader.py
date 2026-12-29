@@ -7,6 +7,7 @@ from app.db.rls import set_org_context
 from app.models.enums import Disposition, SenderReviewStatus
 from app.models.organization import Organization
 from app.models.sender_review import SenderReview
+from app.repositories import protection as protection_repo
 from app.services.protection import loader
 from app.services.protection.types import DkimAuth, SpfAuth
 from tests.services.protection.dbdata import add_domain, add_identity, add_report, add_row, new_ip
@@ -163,7 +164,19 @@ async def test_reviews_by_engine_key(seeded):
     assert await loader.load_reviews(app, domain) == {
         "svc:microsoft 365": "approved", "spammer.example": "blocked",
         "ip:203.0.113.0/24": "approved", "ip:198.51.100.0/24": "approved",
+        # Approved before the engine split off the part that isn't set up.
+        "svc:microsoft 365/other": "approved",
     }
+
+    # A review of that part by its own key wins.
+    await set_org_context(app, domain.organization_id)
+    await protection_repo.set_review(
+        app, organization_id=domain.organization_id, domain_id=domain.id, sender_key="svc:microsoft 365/other",
+        status="blocked", reviewed_by=None,
+    )
+    reviews = await loader.load_reviews(app, domain)
+    assert (reviews["svc:microsoft 365"], reviews["svc:microsoft 365/other"]) == ("approved", "blocked")
+    await app.rollback()
 
 
 async def test_current_policy_and_since_when(seeded):

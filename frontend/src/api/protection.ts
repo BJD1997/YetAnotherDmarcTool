@@ -31,6 +31,16 @@ export interface ProtectionSender {
   ips: number;
 }
 
+/** First seen under the current strict policy, failing, not forged, not reviewed. */
+export interface NewSender {
+  key: string;
+  name: string;
+  verdict: SenderVerdict;
+  first_day: string;
+  // Messages that failed since the policy became strict.
+  messages: number;
+}
+
 export interface PolicyImpactDay {
   day: string;
   real: number;
@@ -113,6 +123,9 @@ export interface ProtectionAnalysis {
   latest_change?: PolicyChange | null;
   can_apply?: boolean;
   cannot_apply_reason?: string | null;
+  // A step up made through YADT is in force and this person may undo it.
+  can_step_back?: boolean;
+  new_senders?: NewSender[];
   reviews?: Record<string, ReviewStatus>;
 }
 

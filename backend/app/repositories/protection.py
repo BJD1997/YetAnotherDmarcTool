@@ -96,6 +96,20 @@ async def latest_applied_live_step_up(db: AsyncSession, domain_id: UUID) -> Poli
     return (await db.execute(query.limit(1))).scalar_one_or_none()
 
 
+async def live_steps_in_force(db: AsyncSession, domain_id: UUID) -> list[PolicyChange]:
+    """The steps up made through YADT that still hold, newest first: each
+    one started from the record the one before it published."""
+    query = _newest_first(domain_id).where(
+        PolicyChange.kind == "step_up", PolicyChange.mode == "live", PolicyChange.status.in_(("applied", "verified"))
+    )
+    chain: list[PolicyChange] = []
+    for step in (await db.execute(query.execution_options(populate_existing=True))).scalars():
+        if chain and chain[-1].old_record != step.new_record:
+            break
+        chain.append(step)
+    return chain
+
+
 async def list_policy_changes(
     db: AsyncSession, domain_id: UUID, *, limit: int, before_id: UUID | None = None
 ) -> tuple[Sequence[PolicyChange], bool]:
@@ -173,5 +187,29 @@ async def set_review(
     )
 
 
-async def drop_analysis(db: AsyncSession, domain_id: UUID) -> None:
-    await db.execute(delete(ProtectionAnalysis).where(ProtectionAnalysis.domain_id == domain_id))
+async def expire_analysis(db: AsyncSession, domain_id: UUID) -> None:
+    """The stored analysis is worked out again on the next look. The row
+    stays: it holds the engine's memory."""
+    await db.execute(
+        update(ProtectionAnalysis)
+        .where(ProtectionAnalysis.domain_id == domain_id)
+        .values(computed_at=datetime(1970, 1, 1, tzinfo=timezone.utc))
+    )
+
+
+async def stored_memory(db: AsyncSession, domain_id: UUID) -> dict | None:
+    """What the engine remembers of the domain, however old the analysis is."""
+    query = select(ProtectionAnalysis.result["memory"]).where(ProtectionAnalysis.domain_id == domain_id)
+    return (await db.execute(query)).scalar_one_or_none()
+
+
+async def new_senders_by_domain(db: AsyncSession, domain_ids: Sequence[UUID]) -> dict[UUID, set[str]]:
+    """Keys of the new senders the stored analysis of each domain lists."""
+    if not domain_ids:
+        return {}
+    rows = await db.execute(
+        select(ProtectionAnalysis.domain_id, ProtectionAnalysis.result["new_senders"]).where(
+            ProtectionAnalysis.domain_id.in_(domain_ids)
+        )
+    )
+    return {domain_id: {s["key"] for s in listed or []} for domain_id, listed in rows.all()}

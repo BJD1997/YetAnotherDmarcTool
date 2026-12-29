@@ -17,6 +17,7 @@ from app.models.organization import Organization
 from app.models.protection import PolicyChange
 from app.models.sender_review import SenderReview
 from app.repositories import dmarc_reports as dmarc_reports_repo
+from app.repositories import protection as protection_repo
 from app.repositories.msp import waiting_requests
 from app.repositories.notifications import count_open, insert_if_new, open_notifications, resolve
 from app.services.ingestion.clean_values import valid_selector
@@ -88,8 +89,9 @@ async def refresh_org_notifications(db: AsyncSession, organization_id: uuid.UUID
 
 async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notifications) -> set[uuid.UUID]:
     """The protection notifications that still say something: about a
-    domain's newest policy change (a proposal only while it is one), or
-    about a hosted record that still isn't pointed at."""
+    domain's newest policy change (a proposal only while it is one), a
+    hosted record that still isn't pointed at, or a new sender nobody has
+    reviewed yet."""
     mine = [n for n in notifications if n.kind in PROTECTION_KINDS]
     if not mine:
         return set()
@@ -111,10 +113,17 @@ async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notific
             )
         ).scalars()
     )
+    asked = [n.domain_id for n in mine if ":sender:" in n.subject_key]
+    new_senders = await protection_repo.new_senders_by_domain(db, asked)
     still_open = set()
     for n in mine:
         if ":delegation:" in n.subject_key:
             keep = n.domain_id not in delegated
+        elif ":sender:" in n.subject_key:
+            # Reviewed senders are not listed.
+            keep = n.subject_key.partition(":sender:")[2] in new_senders.get(n.domain_id, ())
+        elif n.subject_key.endswith(":step_back"):
+            keep = newest.get(n.subject_key.removesuffix(":step_back")) == "proposed"
         elif n.kind == PROTECTION_PROPOSAL:
             keep = newest.get(n.subject_key) == "proposed"
         else:

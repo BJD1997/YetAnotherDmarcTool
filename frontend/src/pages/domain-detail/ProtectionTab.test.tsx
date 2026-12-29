@@ -238,7 +238,7 @@ describe("ProtectionTab", () => {
   });
 
   it("puts the previous record back from the history after a confirm", async () => {
-    serve(analysis({ mode: "live", dns_changes_enabled: true, current_policy: "quarantine" }), [
+    serve(analysis({ mode: "live", dns_changes_enabled: true, current_policy: "quarantine", can_step_back: true }), [
       change({ id: "c2", mode: "live", status: "verified", applied_at: "2026-12-28T09:00:00Z" }),
       change({ id: "c1" }),
     ]);
@@ -251,6 +251,33 @@ describe("ProtectionTab", () => {
     expect(api.post).not.toHaveBeenCalled();
     await user.click(within(history).getByRole("button", { name: "Yes, put it back" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/step-back"));
+  });
+
+  it("offers no step back when the server says there is none to make", async () => {
+    serve(analysis({ mode: "live", dns_changes_enabled: true, current_policy: "quarantine", can_step_back: false }), [
+      change({ id: "c2", mode: "live", status: "verified", applied_at: "2026-12-28T09:00:00Z" }),
+    ]);
+    renderWithAppProviders(<ProtectionTab />);
+
+    const history = (await screen.findByRole("heading", { name: "History" })).closest("section")!;
+    expect(await within(history).findByText("Published and checked")).toBeInTheDocument();
+    expect(within(history).queryByRole("button", { name: "Put the previous record back" })).not.toBeInTheDocument();
+  });
+
+  it("lists senders that are new since the policy became strict", async () => {
+    serve(
+      analysis({
+        current_policy: "quarantine",
+        new_senders: [
+          { key: "svc:sendgrid/other", name: "SendGrid (not set up for example.nl)", verdict: "unexplained", first_day: "2026-12-27", messages: 42 },
+        ],
+      }),
+    );
+    renderWithAppProviders(<ProtectionTab />);
+
+    const senders = (await screen.findByRole("heading", { name: "Senders" })).closest("section")!;
+    const notice = within(senders).getByRole("status");
+    expect(notice).toHaveTextContent("SendGrid (not set up for example.nl): 42 messages failed, first seen 2026-12-27.");
   });
 
   it("recalculates and checks the CNAME again", async () => {

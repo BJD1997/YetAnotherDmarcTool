@@ -353,7 +353,13 @@ async def test_protection_of_a_domain(api, published):
         "domain", "today", "window_days", "current_policy", "policy_since", "counts", "senders", "policies",
         "decision", "mode", "dns_changes_enabled", "has_dns_connection", "published_record", "proposed_record",
         "computed_at", "delegation", "latest_change", "can_apply", "cannot_apply_reason", "can_step_back", "reviews",
+        "new_senders",
     }
+    # The engine's memory is stored, not sent.
+    assert out["new_senders"] == []
+    async with owner_factory() as db:
+        stored = (await db.execute(text("SELECT result FROM protection_analyses"))).scalar_one()
+    assert stored["memory"]["version"] == 1 and stored["memory"]["senders"]
     assert (out["domain"], out["mode"], out["current_policy"], out["window_days"]) == ("shop.example.nl", "shadow", "none", 90)
     assert out["dns_changes_enabled"] is False and out["has_dns_connection"] is False
     assert out["published_record"] == {"raw": "v=DMARC1; p=none; rua=mailto:dmarc@example.nl", "lookup_failed": False}
@@ -524,6 +530,30 @@ async def test_reviewing_a_sender_by_its_key(api, published):
     assert (await client.put(f"{url}/reviews", json={"sender_key": sender["key"], "status": "ignored"})).status_code == 422
     assert (await client.put(f"{url}/reviews", json={"sender_key": "", "status": "approved"})).status_code == 422
     assert (await client.put(f"/api/domains/{uuid.uuid4()}/protection/reviews", json={"sender_key": "x", "status": "approved"})).status_code == 404
+
+
+async def test_approving_the_part_of_a_service_that_isnt_set_up(api, published):
+    from tests.services.protection.dbdata import add_report, add_row, new_ip
+
+    client, owner_factory, org, _ = await _signed_in(api)
+    domain = await _domain(owner_factory, org)
+    sendgrid = {"spf": [{"domain": "sendgrid.net", "scope": "mfrom", "result": "pass"}]}
+    async with owner_factory() as db:
+        ip = new_ip()
+        for days_ago in (1, 2, 3):
+            add_row(db, await add_report(db, domain, days_ago=days_ago), ip, count=30, auth=sendgrid)
+        await db.commit()
+    url = f"/api/domains/{domain.id}/protection"
+    [sender] = (await client.get(url)).json()["senders"]
+    assert sender["key"] == "svc:sendgrid/other" and sender["name"] == f"SendGrid (not set up for {domain.name})"
+    assert any("confirm it is yours" in reason for reason in sender["reasons"]) and sender["fix"].startswith("If you send")
+
+    out = (await client.put(f"{url}/reviews", json={"sender_key": sender["key"], "status": "approved"})).json()
+    [sender] = out["senders"]
+    assert out["reviews"] == {"svc:sendgrid/other": "approved"}
+    assert sender["verdict"] == "misconfigured" and sender["reasons"][0] == "You approved this sender."
+    assert sender["fix"].startswith("In SendGrid, turn on DKIM signing")
+    assert "memory" not in out
 
 
 async def test_members_change_nothing_about_protection(api, hosted):

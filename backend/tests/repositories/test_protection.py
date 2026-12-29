@@ -244,10 +244,11 @@ async def test_analyses_and_reviews_stay_inside_their_organization(rls_sessions)
     await repo.set_review(
         app, organization_id=org_a.id, domain_id=domain_b.id, sender_key="sendgrid.net", status=None, reviewed_by=None
     )
-    await repo.drop_analysis(app, domain_b.id)
+    await repo.expire_analysis(app, domain_b.id)
     await app.commit()
     assert (await owner.execute(text("SELECT count(*) FROM protection_reviews"))).scalar_one() == 2
     assert (await owner.execute(text("SELECT count(*) FROM protection_analyses"))).scalar_one() == 2
+    assert (await owner.execute(text("SELECT count(*) FROM protection_analyses WHERE computed_at < now() - interval '1 day'"))).scalar_one() == 0
 
     await set_org_context(app, org_a.id)
     await repo.set_review(

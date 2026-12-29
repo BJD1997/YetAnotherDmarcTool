@@ -31,6 +31,7 @@ from app.services.notifications.kinds import (
     PROTECTION_PROPOSAL,
 )
 from app.services.protection import hosted_record, loader, watch
+from app.services.protection import memory as mem
 from app.services.protection.engine import analyse, to_dict
 from app.services.protection.types import Decision
 from app.services.rating.domain_rating import min_messages_to_enforce, rating_window_days
@@ -164,11 +165,27 @@ async def _recent_change_hold(db: AsyncSession, domain_id: uuid.UUID, today: dat
     return None
 
 
+def _back_record(step: PolicyChange) -> str:
+    """The record from before a step up. A domain that had no record gets
+    the same record with the old policy."""
+    return step.old_record or with_policy(step.new_record, step.old_policy or "none")
+
+
+async def _own_steps(db: AsyncSession, domain_id: uuid.UUID, record: str | None) -> list[PolicyChange]:
+    """The steps up made through YADT that led to this record, newest
+    first. Empty when the record was set some other way."""
+    chain = await repo.live_steps_in_force(db, domain_id)
+    if not chain or chain[0].status != "verified" or not hosted_record.same_record(record, chain[0].new_record):
+        return []
+    return chain
+
+
 async def analyse_domain(
     db: AsyncSession, domain: Domain, *, published: Published | None = None, today: date | None = None
 ) -> dict:
-    """What is stored and shown. Needs the organization's context. Doesn't
-    commit. `published` is looked up here when it isn't given."""
+    """What is stored and shown; `memory` is stored and not shown. Needs
+    the organization's context. Doesn't commit. `published` is looked up
+    here when it isn't given."""
     if published is None:
         published = await fetch_published(domain.name)
     today = today or datetime.now(timezone.utc).date()
@@ -182,17 +199,23 @@ async def analyse_domain(
 
     window = await rating_window_days(db, domain.organization_id)
     reviews = await loader.load_reviews(db, domain)
+    memory = await repo.stored_memory(db, domain.id)
+    # Without a memory the engine builds one: give it all it would remember.
+    reach = window if mem.usable(memory) else max(window, mem.FORGET_AFTER_DAYS)
     analysis = analyse(
         domain=domain.name,
-        records=await loader.load_records(db, domain, since=today - timedelta(days=window)),
+        records=await loader.load_records(db, domain, since=today - timedelta(days=reach)),
         reviews=reviews,
         today=today,
         current_policy=policy,
         policy_since=since,
         window_days=window,
         min_messages=await min_messages_to_enforce(db, domain),
+        memory=memory,
     )
     result = to_dict(analysis)
+    # A sender somebody has spoken on is no question anymore.
+    result["new_senders"] = [s for s in result["new_senders"] if s["key"] not in reviews]
 
     if analysis.decision.action == "step_up":
         hold = await _recent_change_hold(db, domain.id, today)
@@ -201,7 +224,14 @@ async def analyse_domain(
 
     decision = result["decision"]
     proposed = None
-    if decision["action"] != "hold" and not published.lookup_failed:
+    own = []
+    if decision["action"] == "step_back" and not published.lookup_failed:
+        own = await _own_steps(db, domain.id, published.raw)
+    if own:
+        # Back to the record from before YADT's first step, not further.
+        decision["policy"] = own[-1].old_policy or "none"
+        proposed = _back_record(own[-1])
+    elif decision["action"] != "hold" and not published.lookup_failed:
         if published.raw:
             proposed = with_policy(published.raw, decision["policy"])
         elif domain.parent_domain_id is None:
@@ -226,7 +256,25 @@ async def refresh_analysis(
     computed_at = await repo.store_analysis(
         db, organization_id=domain.organization_id, domain_id=domain.id, result=result
     )
+    if domain.protection_mode != ProtectionMode.off:
+        await _ask_about_new_senders(db, domain, result)
     return result, computed_at
+
+
+def new_sender_subject(domain_id: uuid.UUID, key: str) -> str:
+    return f"{domain_id}:sender:{key}"[:400]
+
+
+async def _ask_about_new_senders(db: AsyncSession, domain: Domain, result: dict) -> None:
+    """One notification per sender; it is resolved once the sender is
+    reviewed or no longer listed (notifications/refresh.py)."""
+    for sender in result["new_senders"]:
+        await _notify(
+            db, domain, PROTECTION_ATTENTION, new_sender_subject(domain.id, sender["key"]),
+            f"{domain.name}: new sender {sender['name']}",
+            f"{sender['name']} started mailing for {domain.name} after the policy became strict and "
+            f"{sender['messages']:,} messages failed. Say whether it is yours.",
+        )
 
 
 async def fresh_stored(db: AsyncSession, domain: Domain) -> tuple[dict, datetime] | None:
@@ -252,7 +300,7 @@ def _delegation_out(domain: Domain) -> dict:
 
 def _matches(latest: PolicyChange, result: dict) -> bool:
     """Whether the proposal is what the analysis says now. A proposed step
-    back comes from the watch, not from the analysis."""
+    back stays until somebody applies it or a newer change replaces it."""
     if latest.kind == "step_back":
         return True
     return (result["decision"]["action"], result["proposed_record"]) == (latest.kind, latest.new_record)
@@ -277,7 +325,7 @@ async def view(
         reason = NOT_DELEGATED
     elif not may_change_dns:
         reason = ADMIN_ONLY
-    out = {key: value for key, value in result.items() if key != "known_senders"}
+    out = {key: value for key, value in result.items() if key not in ("known_senders", "memory")}
     return {
         **out,
         "computed_at": computed_at.isoformat(),
@@ -309,6 +357,8 @@ async def record_proposal(db: AsyncSession, domain: Domain, analysis: dict) -> P
         "shadow", "proposed", decision["action"], old_record, new_record,
     ):
         return None
+    if _same_step_back(latest, decision["action"], new_record):
+        return None
     return await repo.add_policy_change(
         db, organization_id=domain.organization_id, domain_id=domain.id, kind=decision["action"], mode="shadow",
         status="proposed", old_record=old_record, new_record=new_record, old_policy=analysis["current_policy"],
@@ -316,14 +366,40 @@ async def record_proposal(db: AsyncSession, domain: Domain, analysis: dict) -> P
     )
 
 
+def _same_step_back(latest: PolicyChange | None, kind: str, new_record: str) -> bool:
+    """One open step back to a record is enough, whoever proposed it."""
+    return (
+        kind == "step_back"
+        and latest is not None
+        and (latest.kind, latest.status) == ("step_back", "proposed")
+        and hosted_record.same_record(latest.new_record, new_record)
+    )
+
+
+def step_back_subject(change_id: uuid.UUID) -> str:
+    return f"{change_id}:step_back"
+
+
 async def propose(db: AsyncSession, domain: Domain, analysis: dict) -> PolicyChange | None:
-    """record_proposal, and in shadow a notification for the new row."""
+    """record_proposal, and a notification for the new row: in shadow, and
+    in any mode for a step back from a policy that wasn't set through YADT,
+    which is never made automatically."""
     change = await record_proposal(db, domain, analysis)
-    if change is not None and domain.protection_mode == ProtectionMode.shadow:
+    if change is None:
+        return None
+    why = change.reasons[0] if change.reasons else "Look at it on the protection page."
+    if change.kind == "step_back" and not await _own_steps(db, domain.id, change.old_record):
+        await _notify(
+            db, domain, PROTECTION_ATTENTION, step_back_subject(change.id),
+            f"{domain.name}: a known sender fails at p={change.old_policy}",
+            f"{why} The policy was not set through YADT, so nothing was changed. "
+            f"A step back to p={change.new_policy} is proposed on the protection page.",
+        )
+    elif domain.protection_mode == ProtectionMode.shadow:
+        back = "back " if change.kind == "step_back" else ""
         await _notify(
             db, domain, PROTECTION_PROPOSAL, str(change.id),
-            f"{domain.name}: step to p={change.new_policy} proposed",
-            change.reasons[0] if change.reasons else "Look at it on the protection page.",
+            f"{domain.name}: step {back}to p={change.new_policy} proposed", why,
         )
     return change
 
@@ -404,9 +480,13 @@ async def _finish(db: AsyncSession, domain: Domain, change: PolicyChange, outcom
         change.status, change.error, change.verified_at = "verified", None, now
         change.applied_at = change.applied_at or now
         if change.kind == "step_back":
-            step = await repo.latest_applied_live_step_up(db, domain.id)
-            if step is not None and step.created_at <= change.created_at:
+            # Every step up this undoes: down to the one whose old record is back.
+            for step in await repo.live_steps_in_force(db, domain.id):
+                if step.created_at > change.created_at:
+                    continue
                 step.status = "rolled_back"
+                if hosted_record.same_record(_back_record(step), change.new_record):
+                    break
             await _notify(
                 db, domain, POLICY_STEPPED_BACK, str(change.id),
                 f"{domain.name} is back at p={change.new_policy}",
@@ -424,9 +504,9 @@ async def _finish(db: AsyncSession, domain: Domain, change: PolicyChange, outcom
 
 
 async def _fail(db: AsyncSession, change: PolicyChange, error: str) -> PolicyChange:
-    """The proposal no longer holds: the stored analysis it came from goes too."""
+    """The proposal no longer holds: the analysis it came from is worked out again."""
     change.status, change.error = "failed", error
-    await repo.drop_analysis(db, change.domain_id)
+    await repo.expire_analysis(db, change.domain_id)
     await db.flush()
     return change
 
@@ -485,13 +565,16 @@ async def step_back(
     *,
     delegation: hosted_record.Delegation | None = None,
     retries: int = 0,
+    to_origin: bool = False,
 ) -> PolicyChange:
-    """Puts back the record from before the last step up. Raises Refused
-    when nothing may be written. Commits before the write; the caller
-    commits the outcome."""
-    step = await repo.latest_applied_live_step_up(db, domain.id)
-    if step is None:
+    """Puts back the record from before the last step up made through YADT;
+    with `to_origin`, from before the first of the steps that still hold.
+    Raises Refused when nothing may be written. Commits before the write;
+    the caller commits the outcome."""
+    chain = await repo.live_steps_in_force(db, domain.id)
+    if not chain:
         raise Refused("There is no change to step back from")
+    step = chain[-1] if to_origin else chain[0]
     if not await _switch_on(db, domain.organization_id):
         raise Refused(SWITCH_OFF)
     if delegation is None:
@@ -501,13 +584,12 @@ async def step_back(
     if delegation.status != "ok":
         raise Refused(NOT_DELEGATED)
 
-    previous_policy = step.old_policy or "none"
-    # A domain that had no record gets the same record with the old policy.
-    record = step.old_record or with_policy(step.new_record, previous_policy)
+    record = _back_record(step)
     change = await repo.add_policy_change(
         db, organization_id=domain.organization_id, domain_id=domain.id, kind="step_back", mode="live",
         status="applied", applied_at=datetime.now(timezone.utc), old_record=delegation.target_record,
-        new_record=record, old_policy=step.new_policy, new_policy=previous_policy, reasons=reasons, actor=actor,
+        new_record=record, old_policy=chain[0].new_policy, new_policy=step.old_policy or "none", reasons=reasons,
+        actor=actor,
     )
     outcome, detail = await _outside(db, domain.organization_id, _write(domain.name, record, retries))
     await _finish(db, domain, change, outcome, detail)
@@ -532,28 +614,36 @@ async def confirm_pending(db: AsyncSession, domain: Domain, change: PolicyChange
 
 
 async def _watch(db: AsyncSession, domain: Domain, today: date) -> tuple[PolicyChange | None, Decision | None]:
-    """The step up in force and, when a sender known at that step fails
-    now, the step back."""
-    step = await repo.latest_applied_live_step_up(db, domain.id)
-    if step is None or step.status != "verified" or not step.known_senders or step.applied_at is None:
-        return step, None
+    """The first of YADT's steps up that still hold and, when a sender
+    known at the last one fails now, the step back to before the first:
+    quarantine hits that sender too. A sender that came after the step
+    isn't in `known_senders` and never gives a step back here."""
+    chain = await repo.live_steps_in_force(db, domain.id)
+    if not chain:
+        return None, None
+    step, origin = chain[0], chain[-1]
+    if step.status != "verified" or not step.known_senders or step.applied_at is None:
+        return origin, None
     reviews = await loader.load_reviews(db, domain)
     known = {key: name for key, name in step.known_senders.items() if reviews.get(key) != "blocked"}
-    stepped_on = step.applied_at.date()
     window = await rating_window_days(db, domain.organization_id)
-    records = await loader.load_records(db, domain, since=max(stepped_on, today - timedelta(days=window)))
+    since = max(step.applied_at.date(), today - timedelta(days=window))
+    # The weeks before come along: they show what failed before the step.
+    records = await loader.load_records(db, domain, since=since - timedelta(days=watch.BASELINE_DAYS))
+    previous = origin.old_policy or "none"
     decision = watch.should_step_back_for_keys(
-        known=known, records_after=records, domain=domain.name, previous_policy=step.old_policy or "none",
-        stepped_on=stepped_on,
+        known=known, records_after=records, domain=domain.name, previous_policy=previous, stepped_on=since,
+        origin_policy=previous,
     )
-    return step, decision
+    return origin, decision
 
 
-async def _propose_step_back(db: AsyncSession, domain: Domain, step: PolicyChange, decision: Decision) -> None:
-    record = step.old_record or with_policy(step.new_record, decision.policy)
+async def _propose_step_back(db: AsyncSession, domain: Domain, origin: PolicyChange, decision: Decision) -> None:
+    record = _back_record(origin)
     latest = await repo.latest_policy_change(db, domain.id)
-    if latest is not None and (latest.kind, latest.status, latest.new_record) == ("step_back", "proposed", record):
+    if _same_step_back(latest, "step_back", record):
         return
+    step = await repo.latest_applied_live_step_up(db, domain.id) or origin
     change = await repo.add_policy_change(
         db, organization_id=domain.organization_id, domain_id=domain.id, kind="step_back", mode="shadow",
         status="proposed", old_record=step.new_record, new_record=record, old_policy=step.new_policy,
@@ -608,19 +698,32 @@ async def run_domain(db: AsyncSession, organization_id: uuid.UUID, domain_id: uu
     else:
         published = await _outside(db, organization_id, fetch_published(domain.name))
 
-    step, back = await _watch(db, domain, today)
+    # Two things can ask for a step back: the watch on YADT's own step, then
+    # the analysis. Whichever does first ends the run.
+    origin, back = await _watch(db, domain, today)
     if back is not None:
         if live:
             try:
-                await step_back(db, domain, "engine", list(back.reasons), delegation=delegation)
+                await step_back(db, domain, "engine", list(back.reasons), delegation=delegation, to_origin=True)
             except Refused:
-                await _propose_step_back(db, domain, step, back)
+                await _propose_step_back(db, domain, origin, back)
         else:
-            await _propose_step_back(db, domain, step, back)
+            await _propose_step_back(db, domain, origin, back)
             await refresh_analysis(db, domain, published=published, today=today)
         return False
 
     analysis, _ = await refresh_analysis(db, domain, published=published, today=today)
+    if analysis["decision"]["action"] == "step_back":
+        # Written by itself only when it undoes a step made through YADT.
+        if live and await _own_steps(db, domain.id, published.raw):
+            try:
+                await step_back(
+                    db, domain, "engine", list(analysis["decision"]["reasons"]), delegation=delegation, to_origin=True
+                )
+                return False
+            except Refused:
+                pass
+        return await propose(db, domain, analysis) is not None
     change = await propose(db, domain, analysis)
     if not live:
         return change is not None

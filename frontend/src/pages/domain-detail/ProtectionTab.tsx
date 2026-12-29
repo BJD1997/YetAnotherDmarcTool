@@ -135,7 +135,7 @@ export default function ProtectionTab() {
       )}
 
       <HostedRecordCard domainId={domain.id} data={data} canManage={canManage} />
-      <HistoryCard domainId={domain.id} domainName={data.domain} canManage={canManage} />
+      <HistoryCard domainId={domain.id} domainName={data.domain} canStepBack={canManage && !!data.can_step_back} />
     </div>
   );
 }
@@ -390,6 +390,7 @@ function SendersCard({ domainId, data, canManage }: CardProps) {
   const [open, setOpen] = useState<string | null>(null);
   const review = useReviewSender(domainId);
   const reviews = data.reviews ?? {};
+  const newSenders = data.new_senders ?? [];
 
   return (
     <section className="card" aria-labelledby="protect-senders">
@@ -397,6 +398,19 @@ function SendersCard({ domainId, data, canManage }: CardProps) {
         Senders
       </h3>
       <p className="section-hint">Everything that sent mail as {data.domain} in the last {data.window_days} days.</p>
+      {newSenders.length > 0 && (
+        <div className="alert alert--warning" role="status">
+          <strong>New since the policy became strict.</strong> Say whether each is yours:
+          <ul className="protect-reasons">
+            {newSenders.map((sender) => (
+              <li key={sender.key}>
+                {sender.name}: {sender.messages.toLocaleString()} {sender.messages === 1 ? "message" : "messages"} failed, first
+                seen {sender.first_day}.
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ul className="protect-list">
         {data.senders.map((sender) => (
           <SenderRow
@@ -550,7 +564,7 @@ function changeTitle(change: PolicyChange): string {
   return change.kind === "step_back" ? `Step back to ${target}` : `Step up to ${target}`;
 }
 
-function HistoryCard({ domainId, domainName, canManage }: { domainId: string; domainName: string; canManage: boolean }) {
+function HistoryCard({ domainId, domainName, canStepBack }: { domainId: string; domainName: string; canStepBack: boolean }) {
   const { data, isPending, isError, error } = usePolicyChanges(domainId);
   const [confirming, setConfirming] = useState(false);
   const stepBack = useStepBack(domainId);
@@ -609,12 +623,12 @@ function HistoryCard({ domainId, domainName, canManage }: { domainId: string; do
                     </dl>
                   </details>
                 )}
-                {canManage && change.id === undoable && !confirming && (
+                {canStepBack && change.id === undoable && !confirming && (
                   <button type="button" className="btn btn--secondary btn--sm protect-gap" onClick={() => setConfirming(true)}>
                     Put the previous record back
                   </button>
                 )}
-                {canManage && change.id === undoable && confirming && (
+                {canStepBack && change.id === undoable && confirming && (
                   <Confirm
                     confirmLabel={stepBack.isPending ? "Putting it back…" : "Yes, put it back"}
                     pending={stepBack.isPending}
