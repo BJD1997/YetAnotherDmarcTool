@@ -120,7 +120,7 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
   <p>The engine names every sender of a domain, gives each a verdict, tries a strict policy on past reports and proposes the next step. This first version only reads reports. It changes no DNS record anywhere.</p>
   <div class="state">
     <span class="tag"><span class="dot ok"></span><b>Works:</b> sender names, verdicts, what-if, step rules</span>
-    <span class="tag"><span class="dot wait"></span><b>Being built:</b> inside YADT, DNS changes, step back</span>
+    <span class="tag"><span class="dot wait"></span><b>Being built:</b> fixes for the tester's findings, DNS changes, step back</span>
     <span class="tag"><span class="dot bad"></span><b>Score on real reports:</b> not measured yet</span>
     <span class="tag" id="engine-state"><span class="dot wait"></span>Engine is loading in your browser</span>
   </div>
@@ -173,6 +173,17 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
     </table>
   </div>
   <p class="dim about">The example domains are for finding bugs. They are never a score.</p>
+  <h3>Faults the independent tester found, being fixed now</h3>
+  <p class="about">A separate tester replayed 42 made-up attack and mishap scenarios and 100 small made-up domains day by day. A clean domain reached reject in 30 days with nothing hit. In other scenarios the engine let mail of real senders be hit. These are the worst ones.</p>
+  <ul class="plain">
+    <li>A real server with no name and no signature was grouped with forgeries, called forged, and the step went through.</li>
+    <li>A failing real sender that mails once a quarter dropped out of the 90-day window, and the step went through before its next run.</li>
+    <li>When a known sender partly failed long after a step, the step back came late or not at all.</li>
+    <li>A domain that was already at reject before the engine started is not watched.</li>
+    <li>A forger can keep a domain on hold at almost no cost, for example with a few messages through their own account at a mail service the customer also uses.</li>
+    <li>A domain with only forgeries and no real mail never got protected.</li>
+  </ul>
+  <p class="dim about">The trial above still runs the engine with these faults.</p>
   <div class="panel scroll">
     <table id="built">
       <thead><tr><th>Part</th><th>State</th></tr></thead>
@@ -182,9 +193,9 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
         <tr><td>What-if per policy on past reports, step rules, step-back rule</td><td>Works, tested</td></tr>
         <tr><td>161 extra names for Dutch and Belgian services, checked against their public DNS records</td><td>Works</td></tr>
         <tr><td>Inside YADT: switch per organization (off by default, only the operator can turn it on), change history</td><td>Works, tested</td></tr>
-        <tr><td>Analysis inside YADT from its own reports, daily job in shadow mode</td><td>Being built</td></tr>
-        <tr><td>Page in YADT</td><td>Next</td></tr>
-        <tr><td>Changing a DNS record and changing it back</td><td>Next, and only on a spare domain after your yes</td></tr>
+        <tr><td>Analysis inside YADT from its own reports, daily job in shadow mode</td><td>Works, tested</td></tr>
+        <tr><td>Protection page in YADT</td><td>Built, not yet seen in a browser</td></tr>
+        <tr><td>Changing a DNS record and changing it back</td><td>Being built against a fake Cloudflare. Real DNS only on a spare domain after your yes</td></tr>
       </tbody>
     </table>
   </div>
