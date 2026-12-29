@@ -120,7 +120,7 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
   <p>The engine names every sender of a domain, gives each a verdict, tries a strict policy on past reports and proposes the next step. This first version only reads reports. It changes no DNS record anywhere.</p>
   <div class="state">
     <span class="tag"><span class="dot ok"></span><b>Works:</b> sender names, verdicts, what-if, step rules</span>
-    <span class="tag"><span class="dot wait"></span><b>Being built:</b> fixes for the tester's findings, DNS changes, step back</span>
+    <span class="tag"><span class="dot wait"></span><b>Being built:</b> joining engine and app, then a check in a browser</span>
     <span class="tag"><span class="dot bad"></span><b>Score on real reports:</b> not measured yet</span>
     <span class="tag" id="engine-state"><span class="dot wait"></span>Engine is loading in your browser</span>
   </div>
@@ -173,17 +173,24 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
     </table>
   </div>
   <p class="dim about">The example domains are for finding bugs. They are never a score.</p>
-  <h3>Faults the independent tester found, being fixed now</h3>
-  <p class="about">A separate tester replayed 42 made-up attack and mishap scenarios and 100 small made-up domains day by day. A clean domain reached reject in 30 days with nothing hit. In other scenarios the engine let mail of real senders be hit. These are the worst ones.</p>
+  <h3>What the independent tester found, and where it stands</h3>
+  <p class="about">A separate tester replays 42 made-up attack and mishap scenarios and 100 small made-up domains day by day, with a known truth for every sender. This finds bugs. It is not the score.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>In the 42 scenarios</th><th>First run</th><th>After the fixes</th></tr></thead>
+    <tbody>
+      <tr><td>Real messages hit, of senders the engine had seen before the step</td><td class="num">1,862</td><td class="num">716</td></tr>
+      <tr><td>Real messages hit on a domain that was already strict</td><td class="num">3,444</td><td class="num">49</td></tr>
+      <tr><td>Real mail called forged, per 1,000 messages</td><td class="num">0.0, with cases on single days</td><td class="num">0.0</td></tr>
+      <tr><td>Domains that reached quarantine or reject, of 40 starting at none</td><td class="num">26</td><td class="num">28</td></tr>
+      <tr><td>Verdicts right, by message volume</td><td class="num">97.7%</td><td class="num">99.3%</td></tr>
+    </tbody>
+  </table></div>
   <ul class="plain">
-    <li>A real server with no name and no signature was grouped with forgeries, called forged, and the step went through.</li>
-    <li>A failing real sender that mails once a quarter dropped out of the 90-day window, and the step went through before its next run.</li>
-    <li>When a known sender partly failed long after a step, the step back came late or not at all.</li>
-    <li>A domain that was already at reject before the engine started is not watched.</li>
-    <li>A forger can keep a domain on hold at almost no cost, for example with a few messages through their own account at a mail service the customer also uses.</li>
-    <li>A domain with only forgeries and no real mail never got protected.</li>
+    <li><b>The 716 that remain</b> are mail sent on the day a known sender broke and the day after. A report about a day arrives the next day, so the record goes back one day later. Reports can't make this faster.</li>
+    <li><b>A real sender that first mails after the step</b> is still hit until someone says it is theirs (3,984 messages in the scenarios). The engine can't know it is real. YADT will notify on its first day.</li>
+    <li><b>A forger can still keep a domain on hold</b> with a steady trickle that looks like a forgotten server. That follows from your rule never to step up with an unexplained sender. A setting to let small unexplained senders pass exists, off.</li>
+    <li>Fixed: a real server grouped with forgeries, a quarterly sender forgotten after 90 days, late step back, domains already at reject not watched, endless step up and back, domains with only forgeries never protected.</li>
   </ul>
-  <p class="dim about">The trial above still runs the engine with these faults.</p>
   <div class="panel scroll">
     <table id="built">
       <thead><tr><th>Part</th><th>State</th></tr></thead>
@@ -195,7 +202,7 @@ ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:
         <tr><td>Inside YADT: switch per organization (off by default, only the operator can turn it on), change history</td><td>Works, tested</td></tr>
         <tr><td>Analysis inside YADT from its own reports, daily job in shadow mode</td><td>Works, tested</td></tr>
         <tr><td>Protection page in YADT</td><td>Built, not yet seen in a browser</td></tr>
-        <tr><td>Changing a DNS record and changing it back</td><td>Being built against a fake Cloudflare. Real DNS only on a spare domain after your yes</td></tr>
+        <tr><td>Changing a DNS record and changing it back</td><td>Works against a fake Cloudflare, tested. Real DNS only on a spare domain after your yes</td></tr>
       </tbody>
     </table>
   </div>
