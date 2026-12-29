@@ -74,6 +74,7 @@ export interface Domain {
   mail_profile: DomainMailProfile;
   min_messages_to_enforce: MinMessagesToEnforce | null;
   hosted_report_address: string | null;
+  protection_mode?: "off" | "shadow" | "live";
 }
 
 export interface VerifyDomainResponse {

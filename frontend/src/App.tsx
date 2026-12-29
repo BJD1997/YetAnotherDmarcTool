@@ -14,6 +14,7 @@ import DomainTlsReports from "./pages/domain-detail/DomainTlsReports";
 import DomainDetailLayout from "./pages/domain-detail/DomainDetailLayout";
 import OverviewTab from "./pages/domain-detail/OverviewTab";
 import FixesTab from "./pages/domain-detail/FixesTab";
+import ProtectionTab from "./pages/domain-detail/ProtectionTab";
 import DnsChecksTab from "./pages/domain-detail/DnsChecksTab";
 import SendersTab from "./pages/domain-detail/SendersTab";
 import InboundTab from "./pages/domain-detail/InboundTab";
@@ -147,6 +148,7 @@ export default function App() {
       >
         <Route index element={<OverviewTab />} />
         <Route path="fixes" element={<FixesTab />} />
+        <Route path="protection" element={<ProtectionTab />} />
         <Route path="dns" element={<DnsChecksTab />} />
         <Route path="senders" element={<SendersTab />} />
         <Route path="inbound" element={<InboundTab />} />

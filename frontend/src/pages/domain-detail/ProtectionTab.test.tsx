@@ -1,0 +1,277 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { api, ApiError } from "../../api/client";
+import type { PolicyChange, ProtectionAnalysis } from "../../api/protection";
+import { fillDays } from "../../components/domain/PolicyImpactChart";
+import { renderWithAppProviders } from "../../test/render";
+import ProtectionTab from "./ProtectionTab";
+
+vi.mock("../../api/client", async (importOriginal) => ({
+  ApiError: (await importOriginal<typeof import("../../api/client")>()).ApiError,
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn() },
+}));
+
+const auth = vi.hoisted(() => ({ role: "org_admin" }));
+vi.mock("../../auth/AuthContext", () => ({ useAuth: () => ({ user: { role: auth.role } }) }));
+
+const outlet = vi.hoisted(() => ({ domain: { id: "d1", name: "example.com", verification_status: "verified" } }));
+vi.mock("react-router-dom", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-router-dom")>()),
+  useOutletContext: () => outlet.domain,
+}));
+
+const RECORD = "v=DMARC1; p=quarantine; rua=mailto:reports@example.com";
+
+function change(overrides: Partial<PolicyChange> = {}): PolicyChange {
+  return {
+    id: "c1",
+    created_at: "2026-12-28T08:00:00Z",
+    kind: "step_up",
+    mode: "shadow",
+    status: "proposed",
+    old_policy: "none",
+    new_policy: "quarantine",
+    old_record: "v=DMARC1; p=none; rua=mailto:reports@example.com",
+    new_record: RECORD,
+    reasons: ["No real sender would be hit"],
+    actor: "engine",
+    error: null,
+    applied_at: null,
+    verified_at: null,
+    ...overrides,
+  };
+}
+
+function analysis(overrides: Partial<ProtectionAnalysis> = {}): ProtectionAnalysis {
+  return {
+    domain: "example.com",
+    today: "2026-12-29",
+    window_days: 90,
+    current_policy: "none",
+    policy_since: "2026-10-01",
+    counts: {},
+    senders: [
+      {
+        key: "google.com", name: "Google Workspace", kind: "Email Provider", source: "spf", verdict: "yours", confidence: 0.9,
+        reasons: ["Nearly all of it passes DMARC"], fix: null, volume: 1200, passing: 1188, days_seen: 60,
+        first_day: "2026-10-01", last_day: "2026-12-28", quiet_days: 1, ips: 14,
+      },
+      {
+        key: "mailer.example.net", name: "mailer.example.net", kind: null, source: "ptr", verdict: "unexplained", confidence: 0.3,
+        reasons: ["Seen on one day only"], fix: null, volume: 40, passing: 0, days_seen: 1,
+        first_day: "2026-12-20", last_day: "2026-12-20", quiet_days: 9, ips: 1,
+      },
+      {
+        key: "pool:unnamed", name: "Unnamed senders", kind: null, source: "ip", verdict: "forged", confidence: 0.8,
+        reasons: ["Nothing passes for anybody"], fix: null, volume: 300, passing: 0, days_seen: 12,
+        first_day: "2026-11-01", last_day: "2026-12-27", quiet_days: 2, ips: 90,
+      },
+    ],
+    policies: {
+      quarantine: { real_hit: 0, forwarded_hit: 7, forged_blocked: 300, unexplained_hit: 40, by_day: [{ day: "2026-12-20", real: 0, forwarded: 0, forged: 10, unexplained: 40 }] },
+      reject: { real_hit: 0, forwarded_hit: 9, forged_blocked: 300, unexplained_hit: 40, by_day: [] },
+    },
+    decision: { action: "step_up", policy: "quarantine", reasons: ["No real sender would be hit", "p=none held for 14 days"] },
+    mode: "shadow",
+    dns_changes_enabled: false,
+    has_dns_connection: false,
+    published_record: { raw: "v=DMARC1; p=none; rua=mailto:reports@example.com", lookup_failed: false },
+    proposed_record: RECORD,
+    computed_at: "2026-12-29T06:00:00Z",
+    delegation: { status: "not_delegated", target: "abc._dmarc.provider.example", instruction: "Create a CNAME at _dmarc.example.com to abc._dmarc.provider.example.", checked_at: null },
+    latest_change: change(),
+    can_apply: false,
+    cannot_apply_reason: null,
+    reviews: {},
+    ...overrides,
+  };
+}
+
+const getMock = vi.mocked(api.get);
+
+function serve(data: ProtectionAnalysis, changes: PolicyChange[] = []) {
+  getMock.mockImplementation(async (path: string) =>
+    path.endsWith("/changes") ? { changes, has_more: false } : data,
+  );
+}
+
+beforeEach(() => {
+  vi.mocked(api.get).mockReset();
+  vi.mocked(api.post).mockReset();
+  vi.mocked(api.put).mockReset();
+  vi.mocked(api.patch).mockReset();
+  auth.role = "org_admin";
+});
+
+describe("ProtectionTab", () => {
+  it("shows the decision, its record and the senders", async () => {
+    serve(analysis());
+    renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByRole("heading", { name: "Ready for the next step: p=quarantine" })).toBeInTheDocument();
+    expect(screen.getByText("p=none held for 14 days")).toBeInTheDocument();
+    expect(screen.getByLabelText("Proposed record")).toHaveTextContent(RECORD);
+    expect(screen.getByText("Shadow mode: nothing is changed. Copy the record to publish it yourself.")).toBeInTheDocument();
+    expect(screen.getByText(/Only your provider's administrator can switch this on/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publish this record now" })).not.toBeInTheDocument();
+
+    const google = screen.getByRole("button", { name: /Google Workspace/ });
+    expect(google).toHaveTextContent("Yours");
+    expect(google).toHaveTextContent("99% pass");
+    expect(screen.getByRole("button", { name: /mailer\.example\.net/ })).toHaveTextContent("Unexplained");
+    expect(screen.getByText("Create a CNAME at _dmarc.example.com to abc._dmarc.provider.example.")).toBeInTheDocument();
+    expect(await screen.findByText("No changes yet.")).toBeInTheDocument();
+  });
+
+  it("says so when there are no reports", async () => {
+    serve(analysis({ senders: [], decision: { action: "hold", policy: "none", reasons: [] }, proposed_record: null }));
+    renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByText(/No reports yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Senders" })).not.toBeInTheDocument();
+  });
+
+  it("shows the error when the analysis can't be loaded", async () => {
+    getMock.mockRejectedValue(new ApiError(500, "boom"));
+    renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+  });
+
+  it("works with an answer that lacks the newer fields", async () => {
+    const old = analysis();
+    for (const key of ["computed_at", "delegation", "latest_change", "can_apply", "cannot_apply_reason", "reviews"] as const) delete old[key];
+    serve(old);
+    renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByRole("heading", { name: "Senders" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Hosted record" })).not.toBeInTheDocument();
+  });
+
+  it("saves a review and shows the fresh analysis", async () => {
+    const before = analysis();
+    serve(before);
+    const after = analysis({
+      senders: before.senders.map((s) => (s.key === "mailer.example.net" ? { ...s, verdict: "misconfigured", fix: "Add its DKIM key." } : s)),
+      reviews: { "mailer.example.net": "approved" },
+    });
+    vi.mocked(api.put).mockResolvedValue(after);
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.click(await screen.findByRole("button", { name: /mailer\.example\.net/ }));
+    expect(screen.getByText("Seen on one day only")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "It is mine" }));
+
+    expect(api.put).toHaveBeenCalledWith("/domains/d1/protection/reviews", { sender_key: "mailer.example.net", status: "approved" });
+    expect(await screen.findByText("Add its DKIM key.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /mailer\.example\.net/ })).toHaveTextContent("Set up wrong");
+    expect(screen.queryByRole("button", { name: "It is mine" })).not.toBeInTheDocument();
+
+    vi.mocked(api.put).mockResolvedValue(before);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(api.put).toHaveBeenLastCalledWith("/domains/d1/protection/reviews", { sender_key: "mailer.example.net", status: null });
+  });
+
+  it("offers only 'Not mine' for the pooled sender", async () => {
+    serve(analysis());
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.click(await screen.findByRole("button", { name: /Unnamed senders/ }));
+    expect(screen.getByRole("button", { name: "Not mine" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "It is mine" })).not.toBeInTheDocument();
+  });
+
+  it("shows a viewer no action buttons", async () => {
+    auth.role = "member";
+    serve(analysis({ mode: "live", dns_changes_enabled: true, can_apply: true }), [change({ mode: "live", status: "applied" })]);
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.click(await screen.findByRole("button", { name: /mailer\.example\.net/ }));
+    expect(screen.getByText("Seen on one day only")).toBeInTheDocument();
+    expect(await screen.findByText("Step up to p=quarantine")).toBeInTheDocument();
+    for (const name of ["It is mine", "Not mine", "Publish this record now", "Recalculate", "Check again", "Put the previous record back"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("combobox", { name: "Mode" })).not.toBeInTheDocument();
+  });
+
+  it("publishes the record only after a confirm", async () => {
+    serve(analysis({ mode: "live", dns_changes_enabled: true, can_apply: true }));
+    vi.mocked(api.post).mockResolvedValue(change({ mode: "live", status: "applied" }));
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.click(await screen.findByRole("button", { name: "Publish this record now" }));
+    expect(api.post).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(api.post).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Publish this record now" }));
+    await user.click(screen.getByRole("button", { name: "Yes, publish it" }));
+    expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/changes/c1/apply");
+    expect(await screen.findByText("The record is published.")).toBeInTheDocument();
+  });
+
+  it("says why the record can't be published", async () => {
+    serve(analysis({ mode: "live", dns_changes_enabled: true, can_apply: false, cannot_apply_reason: "The CNAME is not in place yet." }));
+    renderWithAppProviders(<ProtectionTab />);
+
+    expect(await screen.findByText("The CNAME is not in place yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publish this record now" })).not.toBeInTheDocument();
+  });
+
+  it("shows the server's words when live mode is refused", async () => {
+    serve(analysis());
+    vi.mocked(api.patch).mockRejectedValue(new ApiError(409, "DNS changes are not switched on for this organization"));
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.selectOptions(await screen.findByRole("combobox", { name: /Mode/ }), "live");
+    expect(api.patch).toHaveBeenCalledWith("/domains/d1", { protection_mode: "live" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("DNS changes are not switched on for this organization");
+    expect(screen.getByRole("combobox", { name: /Mode/ })).toHaveValue("shadow");
+  });
+
+  it("puts the previous record back from the history after a confirm", async () => {
+    serve(analysis({ mode: "live", dns_changes_enabled: true, current_policy: "quarantine" }), [
+      change({ id: "c2", mode: "live", status: "verified", applied_at: "2026-12-28T09:00:00Z" }),
+      change({ id: "c1" }),
+    ]);
+    vi.mocked(api.post).mockResolvedValue({});
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    const history = (await screen.findByRole("heading", { name: "History" })).closest("section")!;
+    await user.click(await within(history).findByRole("button", { name: "Put the previous record back" }));
+    expect(api.post).not.toHaveBeenCalled();
+    await user.click(within(history).getByRole("button", { name: "Yes, put it back" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/step-back"));
+  });
+
+  it("recalculates and checks the CNAME again", async () => {
+    serve(analysis());
+    vi.mocked(api.post).mockResolvedValue(analysis({ decision: { action: "hold", policy: "none", reasons: ["A new sender showed up"] } }));
+    const user = userEvent.setup();
+    renderWithAppProviders(<ProtectionTab />);
+
+    await user.click(await screen.findByRole("button", { name: "Check again" }));
+    expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/delegation/check");
+    await user.click(screen.getByRole("button", { name: "Recalculate" }));
+    expect(api.post).toHaveBeenCalledWith("/domains/d1/protection/refresh");
+    expect(await screen.findByRole("heading", { name: "Stay at p=none for now" })).toBeInTheDocument();
+  });
+});
+
+describe("fillDays", () => {
+  it("gives every day of the window a row", () => {
+    const days = fillDays([{ day: "2026-12-28", real: 1, forwarded: 0, forged: 2, unexplained: 0 }], "2026-12-29", 3);
+    expect(days.map((d) => d.day)).toEqual(["2026-12-27", "2026-12-28", "2026-12-29"]);
+    expect(days[1].forged).toBe(2);
+    expect(days[0].forged).toBe(0);
+  });
+});
