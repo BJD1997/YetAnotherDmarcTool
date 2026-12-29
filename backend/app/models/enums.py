@@ -23,6 +23,14 @@ class DomainMailProfile(str, enum.Enum):
     parked = "parked"
 
 
+class ProtectionMode(str, enum.Enum):
+    """off: advice only. shadow: records what it would change. live: changes DNS."""
+
+    off = "off"
+    shadow = "shadow"
+    live = "live"
+
+
 class ConsentStatus(str, enum.Enum):
     pending = "pending"
     granted = "granted"

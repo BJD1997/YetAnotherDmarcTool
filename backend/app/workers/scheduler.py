@@ -37,6 +37,7 @@ from app.services.jobs import queue
 from app.services.jobs.leader import LeaderLock
 from app.services.jobs.queue import prune_finished_jobs
 from app.services.notifications.refresh import NOTIFICATIONS_REFRESH_INTERVAL_SECONDS, run_notifications_refresh
+from app.services.protection.service import PROTECTION_SHADOW_INTERVAL_SECONDS, run_protection_shadow
 from app.services.rating.trend_refresh import TREND_REFRESH_INTERVAL_SECONDS, run_trend_refresh
 from app.services.retention.forensic_purge import run_retention_purge
 from app.services.update_check import run_update_check
@@ -71,6 +72,7 @@ _SINGLETON_INTERVALS = {
     "trend_refresh": TREND_REFRESH_INTERVAL_SECONDS,
     "notifications_refresh": NOTIFICATIONS_REFRESH_INTERVAL_SECONDS,
     "secrets_reencrypt": SECRETS_REENCRYPT_INTERVAL_SECONDS,
+    "protection_shadow": PROTECTION_SHADOW_INTERVAL_SECONDS,
 }
 # secrets_reencrypt doesn't run right after a start: during a rollout, a
 # container that only has the old key may still be running.
@@ -103,6 +105,7 @@ def _register_handlers() -> None:
     queue.register_handler("trend_refresh", _ignoring_payload(run_trend_refresh))
     queue.register_handler("secrets_reencrypt", _ignoring_payload(reencrypt_secrets))
     queue.register_handler("notifications_refresh", _ignoring_payload(run_notifications_refresh))
+    queue.register_handler("protection_shadow", _ignoring_payload(run_protection_shadow))
 
 
 # --- leader: enqueue recurring work on a cadence ---

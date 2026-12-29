@@ -18,6 +18,7 @@ from app.models.sender_review import SenderReview
 from app.models.user import User
 from app.repositories.notifications import count_open, get_notification, open_notifications, recently_resolved, resolve
 from app.services import msp
+from app.services.notifications.kinds import PROTECTION_KINDS
 from app.services.notifications.refresh import DOMAIN_DETECTED, MAX_OPEN_NOTIFICATIONS, MSP_REQUEST, resolve_handled
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
@@ -39,7 +40,10 @@ def _hidden_from(user: User | msp.Visitor) -> str | None:
 
 def _out(n: Notification, approved: set[tuple[uuid.UUID, str]]) -> dict:
     payload = n.payload or {}
-    if n.kind == MSP_REQUEST:
+    if n.kind in PROTECTION_KINDS:
+        title, detail = payload.get("title") or "Protection", payload.get("detail") or ""
+        link = f"/domains/{n.domain_id}/protection"
+    elif n.kind == MSP_REQUEST:
         title = f"{payload.get('email')} asks to open your organization"
         detail = f"{payload.get('msp_name')} · approve or refuse"
         link = "/settings/provider-access"

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, field_validator
 
-from app.models.enums import DomainMailProfile
+from app.models.enums import DomainMailProfile, ProtectionMode
 
 _DOMAIN_NAME_RE = re.compile(
     r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))+$"
@@ -32,6 +32,7 @@ class DomainUpdateRequest(BaseModel):
     mail_profile: DomainMailProfile | None = None
     # null clears the override (back to the organization's setting).
     min_messages_to_enforce: Literal[10, 25, 50, 100] | None = None
+    protection_mode: ProtectionMode | None = None
 
 
 class DetectedDomainAddRequest(BaseModel):

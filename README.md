@@ -8,7 +8,8 @@
 **Yet Another DMARC Tool** (YADT) is a **self-hosted, multi-tenant DMARC & TLS-RPT
 reporting dashboard.** DNS
 best-practice checks, a domain rating, and a guided path to
-`p=reject` — read-only and advisory toward every domain it watches.
+`p=reject` — read-only and advisory toward every domain it watches, unless you
+switch [Protection](#-protection) on for an organization.
 
 ## Live demo
 
@@ -24,6 +25,7 @@ password: lantern-maple-falcon-willow-989
 - ✅ SPF · DKIM · DMARC · DMARCbis · MX · MTA-STS · DANE · STARTTLS · TLS-RPT, checked continuously
 - 📊 A rating per domain: Setup (DNS records), Delivery (how mail fares at receivers) and an overall grade
 - 🧭 Guided policy builder — only recommends tightening `p=` once it's safe
+- 🛡️ Protection (off by default): names every sender, tries a stricter policy on past reports, and can publish the DMARC record and take it back
 - 🕵️ Surfaces unregistered subdomains & DKIM selectors seen in real traffic, with a notifications bell
 - 📈 A trend per domain that flags a falling pass rate before the grade drops
 - 🤖 Ask AI (opt-in): a ready-made question about an issue for Claude, ChatGPT or any assistant, shown before anything is sent
@@ -63,6 +65,36 @@ Receivers send DMARC reports to the address in your domain's `rua=` tag. Point i
 The setup wizard shows the `rua=` value to publish.
 
 → **[Getting Started](https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Getting-Started)** (Portainer, Azure, full config reference) · **[Onboarding](https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Onboarding-Your-First-Organization)**
+
+## 🛡️ Protection
+
+By default YADT changes nothing in DNS. The Protection tab of a domain goes further:
+
+- **Senders.** Every sender gets a name and a verdict: yours, set up wrong, forwarded, forged or unexplained.
+- **What-if.** Each stricter policy is tried on the reports of the past weeks, so you see what it would have stopped.
+- **Next step.** `none` → `quarantine` → `reject`, one step at a time, with the record to publish. No step up while a sender is unexplained or a real sender would be hit.
+
+Each domain has a mode:
+
+| Mode | What happens |
+|---|---|
+| Off | The analysis is shown. Nothing is recorded or changed. |
+| Shadow | Each step is recorded as a proposal, with a notification. Nothing is changed. |
+| Live | YADT publishes each step up, and puts the old record back if a known sender starts to fail. |
+
+**Live is off by default.** Only the platform admin can switch DNS changes on, per organization, in the admin console. Without that switch YADT writes nothing.
+
+**Hosted record.** YADT does not need access to the domain's DNS. The domain owner creates one CNAME, once:
+
+```
+_dmarc.customer.example  CNAME  customer.example._dmarc.<HOSTED_DMARC_DOMAIN>
+```
+
+YADT then keeps the DMARC record at that target, in a Cloudflare zone of the server's operator. It needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE_ID`, and `HOSTED_DMARC_DOMAIN` when the targets should not live under the hosted mailbox's domain (see `.env.example`). Each write is read back from the zone's name servers before it counts. A record with `pct=` is not copied: remove `pct=` first.
+
+**What it promises.** No known real sender blocked. A sender that has not mailed yet cannot be seen in any report, so YADT cannot promise that no mail is ever lost. A strict policy that was not set through YADT is never changed automatically: a step back is proposed and a person applies it.
+
+**Reject.** [RFC 9989 §7.4](https://www.rfc-editor.org/rfc/rfc9989#section-7.4) says a domain whose users might post to mailing lists should not publish `p=reject`. YADT holds `reject` back for a domain whose forwarded mail shows mailing-list use, and stays at `quarantine`.
 
 ## ☁️ Deploy on Azure
 

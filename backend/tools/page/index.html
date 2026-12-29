@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>YADT protection trial</title>
+<meta name="claude:search" content="A trial page for the protection engine of YADT, a DMARC tool. Pick a made-up example domain or drop your own aggregate report files to see every sender named, a verdict for each, what a stricter policy would have hit, and the next step the engine proposes. Also shows build status and open questions. A plain working tool in ink blue and paper white with coloured verdict labels.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout idea: one working column, summary first (the proposed step), then the what-if, then senders; status and open questions below. */
+:root{
+  --bg:#f6f7f4;--panel:#ffffff;--ink:#14212b;--dim:#56636e;--line:#d9ded8;--accent:#0b5c6b;--accent-ink:#ffffff;
+  --yours:#1c7a4a;--wrong:#a85f00;--fwd:#2456a8;--forged:#b3261e;--unex:#5b5470;
+  --yours-bg:#e2f2e8;--wrong-bg:#fbeed6;--fwd-bg:#e3ebf9;--forged-bg:#fbe4e1;--unex-bg:#ebe8f1;
+  --display:"IBM Plex Sans",system-ui,sans-serif;--body:"IBM Plex Sans",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0f171d;--panel:#17222a;--ink:#e8eef0;--dim:#9aa8b1;--line:#2b3a44;--accent:#58c0cf;--accent-ink:#06222a;
+  --yours:#63d29a;--wrong:#f0b45a;--fwd:#8db4f5;--forged:#ff8a80;--unex:#b9add6;
+  --yours-bg:#143524;--wrong-bg:#3a2a0c;--fwd-bg:#16294a;--forged-bg:#43191a;--unex-bg:#2a2538;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0f171d;--panel:#17222a;--ink:#e8eef0;--dim:#9aa8b1;--line:#2b3a44;--accent:#58c0cf;--accent-ink:#06222a;
+  --yours:#63d29a;--wrong:#f0b45a;--fwd:#8db4f5;--forged:#ff8a80;--unex:#b9add6;
+  --yours-bg:#143524;--wrong-bg:#3a2a0c;--fwd-bg:#16294a;--forged-bg:#43191a;--unex-bg:#2a2538;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--body);-webkit-text-size-adjust:100%}
+h1,h2,h3,p,ul,ol{margin:0}
+h1,h2,h3{font-family:var(--display);text-wrap:balance;letter-spacing:-.01em}
+h1{font-size:28px;line-height:1.15;font-weight:700}
+h2{font-size:21px;font-weight:600}
+h3{font-size:16px;font-weight:600}
+a{color:var(--accent)}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.wrap{max-width:980px;margin:0 auto;padding:28px 20px 64px;display:flex;flex-direction:column;gap:28px}
+.dim{color:var(--dim)}
+.mono{font-family:var(--mono);font-size:.93em}
+.num{font-variant-numeric:tabular-nums}
+header p{max-width:68ch;margin-top:8px}
+.state{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);background:var(--panel);font-size:14px}
+.tag b{font-weight:600}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.dot.ok{background:var(--yours)}.dot.bad{background:var(--forged)}.dot.wait{background:var(--wrong)}
+section{display:flex;flex-direction:column;gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+.pick{display:flex;flex-wrap:wrap;gap:8px}
+.pick button{padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);text-align:left}
+.pick button[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);font-weight:600}
+.pick button:hover{border-color:var(--accent)}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:8px;background:var(--panel)}
+.drop.over{border-color:var(--accent)}
+.drop input{max-width:100%}
+.about{max-width:68ch}
+.decision{border-left:6px solid var(--accent);display:flex;flex-direction:column;gap:8px}
+.decision.hold{border-left-color:var(--wrong)}
+.decision.step_up{border-left-color:var(--yours)}
+.decision.step_back{border-left-color:var(--forged)}
+.decision h3{font-size:20px}
+.decision ul{padding-left:20px;display:flex;flex-direction:column;gap:4px;max-width:78ch}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.tile{border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--panel)}
+.tile .big{font:600 26px/1.1 var(--display);font-variant-numeric:tabular-nums}
+.tile .lab{font-size:14px;color:var(--dim);margin-top:4px}
+.tile.real .big{color:var(--yours)}.tile.real.hit .big{color:var(--forged)}
+.tile.fwd .big{color:var(--fwd)}.tile.forged .big{color:var(--forged)}.tile.unex .big{color:var(--unex)}
+.chart{overflow-x:auto}
+.chart svg{display:block;width:100%;min-width:560px;height:auto}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:14px;color:var(--dim)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.senders{display:flex;flex-direction:column}
+.sender{border-top:1px solid var(--line)}
+.sender:first-child{border-top:0}
+.sender summary{display:grid;grid-template-columns:minmax(0,1fr) 128px 92px 92px;gap:12px;align-items:center;padding:10px 4px;cursor:pointer;list-style:none}
+.sender summary::-webkit-details-marker{display:none}
+.sender summary:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.sname{font-weight:600;overflow-wrap:anywhere}
+.skind{font-size:14px;color:var(--dim)}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:14px;font-weight:600;white-space:nowrap}
+.pill.yours{background:var(--yours-bg);color:var(--yours)}
+.pill.misconfigured{background:var(--wrong-bg);color:var(--wrong)}
+.pill.forwarded{background:var(--fwd-bg);color:var(--fwd)}
+.pill.forged{background:var(--forged-bg);color:var(--forged)}
+.pill.unexplained{background:var(--unex-bg);color:var(--unex)}
+.r{text-align:right}
+.more{padding:2px 4px 14px;display:flex;flex-direction:column;gap:8px;max-width:80ch}
+.more ul{padding-left:20px}
+.fix{background:var(--wrong-bg);border-radius:8px;padding:8px 12px}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.acts button{padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel)}
+.acts button:hover:not(:disabled){border-color:var(--accent)}
+.acts button:disabled{opacity:.5;cursor:default}
+.head{display:grid;grid-template-columns:minmax(0,1fr) 128px 92px 92px;gap:12px;padding:0 4px 6px;font-size:14px;color:var(--dim)}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;vertical-align:top;padding:8px 12px 8px 0;border-top:1px solid var(--line)}
+th{font-weight:600;font-size:14px;color:var(--dim);border-top:0}
+.scroll{overflow-x:auto}
+ol.needs{padding-left:22px;display:flex;flex-direction:column;gap:10px;max-width:74ch}
+ul.plain{padding-left:20px;display:flex;flex-direction:column;gap:6px;max-width:74ch}
+.err{color:var(--forged)}
+@media(max-width:640px){
+  .tiles{grid-template-columns:repeat(2,1fr)}
+  .sender summary,.head{grid-template-columns:minmax(0,1fr) auto}
+  .sender summary .r,.head .r{display:none}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>YADT protection trial</h1>
+  <p>The engine names every sender of a domain, gives each a verdict, tries a strict policy on past reports and proposes the next step. This first version only reads reports. It changes no DNS record anywhere.</p>
+  <div class="state">
+    <span class="tag"><span class="dot ok"></span><b>Works:</b> sender names, verdicts, what-if, step rules</span>
+    <span class="tag"><span class="dot wait"></span><b>Being built:</b> joining engine and app, then a check in a browser</span>
+    <span class="tag"><span class="dot bad"></span><b>Score on real reports:</b> not measured yet</span>
+    <span class="tag" id="engine-state"><span class="dot wait"></span>Engine is loading in your browser</span>
+  </div>
+</header>
+
+<section aria-labelledby="try-h">
+  <h2 id="try-h">Try it</h2>
+  <div class="pick" id="examples" role="group" aria-label="Example domains"></div>
+  <p class="dim about" id="about">Names and figures of the example domains are made up.</p>
+  <div class="drop" id="drop">
+    <h3>Or use your own reports</h3>
+    <p class="dim">Drop aggregate report files here (.xml, .xml.gz or .zip), as many as you like. They are read inside this browser tab and are not uploaded. Server names can't be looked up here, so some senders that YADT itself would name show as a network.</p>
+    <input type="file" id="files" multiple accept=".xml,.gz,.zip,application/xml,application/gzip,application/zip" aria-label="Report files">
+    <p id="file-said" role="status"></p>
+    <div class="pick" id="own" role="group" aria-label="Domains in your reports"></div>
+  </div>
+</section>
+
+<section aria-labelledby="res-h" id="result" hidden>
+  <h2 id="res-h"><span class="mono" id="res-domain"></span></h2>
+  <div class="panel decision" id="decision"></div>
+
+  <h3>What a strict policy would have hit <span class="dim" id="window"></span></h3>
+  <div class="tiles" id="tiles"></div>
+  <div class="panel">
+    <div class="chart" id="chart"></div>
+    <div class="legend" id="legend"></div>
+  </div>
+  <p class="dim about">Quarantine sends these messages to spam. Reject refuses them. In this version both hit the same messages.</p>
+
+  <h3>Senders</h3>
+  <div class="panel">
+    <div class="head"><span>Sender</span><span>Verdict</span><span class="r">Messages</span><span class="r">Pass</span></div>
+    <div class="senders" id="senders"></div>
+  </div>
+  <p class="dim about">Open a sender to see why it got its verdict. Say whether it is yours and the engine decides again with your answer.</p>
+</section>
+
+<section aria-labelledby="score-h">
+  <h2 id="score-h">Where it stands</h2>
+  <div class="panel scroll">
+    <table>
+      <thead><tr><th>Measure</th><th>Target</th><th>Now</th></tr></thead>
+      <tbody>
+        <tr><td>Report volume with the right sender and verdict</td><td>as high as it gets</td><td>Not measured. Needs real reports and message trace.</td></tr>
+        <tr><td>Messages of known real senders the chosen policy would have hit</td><td class="num">0</td><td>Not measured.</td></tr>
+        <tr><td>Domains that reach quarantine or reject, and days taken</td><td>most</td><td>Not measured.</td></tr>
+        <tr><td>Final check: replay of unseen past reports</td><td>no known real sender blocked</td><td>Not run. The scoring agent has no data yet.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="dim about">The example domains are for finding bugs. They are never a score.</p>
+  <h3>What the independent tester found, and where it stands</h3>
+  <p class="about">A separate tester replays 42 made-up attack and mishap scenarios and 100 small made-up domains day by day, with a known truth for every sender. This finds bugs. It is not the score.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>In the 42 scenarios</th><th>First run</th><th>After the fixes</th></tr></thead>
+    <tbody>
+      <tr><td>Real messages hit, of senders the engine had seen before the step</td><td class="num">1,862</td><td class="num">716</td></tr>
+      <tr><td>Real messages hit on a domain that was already strict</td><td class="num">3,444</td><td class="num">49</td></tr>
+      <tr><td>Real mail called forged, per 1,000 messages</td><td class="num">0.0, with cases on single days</td><td class="num">0.0</td></tr>
+      <tr><td>Domains that reached quarantine or reject, of 40 starting at none</td><td class="num">26</td><td class="num">28</td></tr>
+      <tr><td>Verdicts right, by message volume</td><td class="num">97.7%</td><td class="num">99.3%</td></tr>
+    </tbody>
+  </table></div>
+  <ul class="plain">
+    <li><b>The 716 that remain</b> are mail sent on the day a known sender broke and the day after. A report about a day arrives the next day, so the record goes back one day later. Reports can't make this faster.</li>
+    <li><b>A real sender that first mails after the step</b> is still hit until someone says it is theirs (3,984 messages in the scenarios). The engine can't know it is real. YADT will notify on its first day.</li>
+    <li><b>A forger can still keep a domain on hold</b> with a steady trickle that looks like a forgotten server. That follows from your rule never to step up with an unexplained sender. A setting to let small unexplained senders pass exists, off.</li>
+    <li>Fixed: a real server grouped with forgeries, a quarterly sender forgotten after 90 days, late step back, domains already at reject not watched, endless step up and back, domains with only forgeries never protected.</li>
+  </ul>
+  <div class="panel scroll">
+    <table id="built">
+      <thead><tr><th>Part</th><th>State</th></tr></thead>
+      <tbody>
+        <tr><td>Sender names from the 38,628-row map already in the install, plus SPF and DKIM domains</td><td>Works, tested</td></tr>
+        <tr><td>Verdicts: yours, set up wrong, forwarded, forged, unexplained</td><td>Works, tested. Forgeries scattered over many networks are judged as one group</td></tr>
+        <tr><td>What-if per policy on past reports, step rules, step-back rule</td><td>Works, tested</td></tr>
+        <tr><td>161 extra names for Dutch and Belgian services, checked against their public DNS records</td><td>Works</td></tr>
+        <tr><td>Inside YADT: switch per organization (off by default, only the operator can turn it on), change history</td><td>Works, tested</td></tr>
+        <tr><td>Analysis inside YADT from its own reports, daily job in shadow mode</td><td>Works, tested</td></tr>
+        <tr><td>Protection page in YADT</td><td>Built, not yet seen in a browser</td></tr>
+        <tr><td>Changing a DNS record and changing it back</td><td>Works against a fake Cloudflare, tested. Real DNS only on a spare domain after your yes</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section aria-labelledby="need-h">
+  <h2 id="need-h">What I need from you</h2>
+  <ol class="needs">
+    <li><b>Real reports for the replay.</b> Either a YADT database export that you make, or your yes that I copy the production database to a scratch database on the same server. I have not read the production database.</li>
+    <li><b>Message trace for your own domains</b>, read only. It is the truth the score is checked against. A sign-in with only that right; no passwords in chat.</li>
+    <li><b>A spare domain for live tests</b>, and where its DNS is hosted. No record on any domain changes before you say yes for that domain.</li>
+    <li><b>May I push the branch to GitHub?</b> The work is on a local branch <span class="mono">feat/protection</span>, made from v0.4.0-beta. It is not assigned to a release.</li>
+    <li><b>Before any customer uses it:</b> a written answer on who owns side-project code at your employer.</li>
+    <li><b>Before selling:</b> a patent check. Valimail lists US patents on sender identification and hosted authentication.</li>
+  </ol>
+</section>
+
+<section aria-labelledby="dec-h">
+  <h2 id="dec-h">Choices I made that you can change</h2>
+  <ul class="plain">
+    <li>A domain stays at quarantine when staff mail goes through a mailing list, when forwarded mail would be hit, or when a real sender passes on SPF alone. RFC 9989 section 7.4 says such domains should not publish reject, and that a domain at reject must sign with DKIM.</li>
+    <li>The first way to change a record is a hosted record: the customer points <span class="mono">_dmarc</span> at a name in your own zone once, and YADT changes the record there. No customer DNS passwords are stored and it works at every DNS host. Writing straight into a customer's DNS comes later, only where access can be limited to one zone.</li>
+    <li>An unexplained sender that has not come back for 30 days no longer holds a domain. If it returns after the step, its mail is blocked. The decision names such senders.</li>
+    <li>Each policy is held for 14 days before the next step. The RFC suggests a month for domains with mailing-list users.</li>
+    <li>A sender going through a real mail service without your signature is called set up wrong, not forged. Reports can't show whose account it is, so the page asks you to confirm.</li>
+    <li>The claim is "no known real sender blocked". A sender that has not mailed yet can't be seen in reports.</li>
+  </ul>
+</section>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const fmt=n=>Number(n).toLocaleString('en-US');
+const VERDICT={yours:'Yours',misconfigured:'Set up wrong',forwarded:'Forwarded',forged:'Forged',unexplained:'Unexplained'};
+const SOURCE={ptr:'named by its server name',spf:'named by the domain SPF passed for',dkim:'named by its DKIM signature',pattern:'named by its server name',ip:'no name found'};
+const state={key:null,title:null,reviews:{},cache:{},py:null,about:{}};
+
+function decisionHtml(d,current){
+  const cur=current||'none';
+  const title=d.action=='step_up'?`Ready for the next step: p=${d.policy}`:d.action=='step_back'?`Step back to p=${d.policy}`:`Stay at p=${d.policy} for now`;
+  return `<h3>${esc(title)}</h3><p class="dim">Policy in the latest reports: p=${esc(cur)}</p><ul>${d.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>`;
+}
+function tile(cls,n,label){return `<div class="tile ${cls}"><div class="big">${fmt(n)}</div><div class="lab">${label}</div></div>`}
+
+function chartSvg(days){
+  const css=getComputedStyle(document.documentElement),col=k=>css.getPropertyValue(k).trim();
+  const parts=[['real','--yours'],['forwarded','--fwd'],['unexplained','--unex'],['forged','--forged']];
+  if(!days.length)return '<p class="dim">No message would have been hit.</p>';
+  const first=new Date(days[0].day+'T00:00:00Z'),last=new Date(days[days.length-1].day+'T00:00:00Z');
+  const n=Math.round((last-first)/864e5)+1,by={};days.forEach(d=>by[d.day]=d);
+  const max=Math.max(...days.map(d=>d.real+d.forwarded+d.forged+d.unexplained),1);
+  const step=Math.pow(10,Math.floor(Math.log10(max))),top=Math.ceil(max/step)*step;
+  const W=900,H=220,L=48,R=10,T=10,B=28,pw=W-L-R,ph=H-T-B,bw=Math.max(2,Math.min(18,pw/n-2));
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Messages a strict policy would have hit, per day"><g font-family="IBM Plex Sans,sans-serif" font-size="12" fill="${col('--dim')}">`;
+  for(const f of [0,.5,1]){const y=T+ph-ph*f;s+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="${col('--line')}"/><text x="${L-8}" y="${y+4}" text-anchor="end">${fmt(top*f)}</text>`}
+  for(let i=0;i<n;i++){
+    const day=new Date(+first+i*864e5).toISOString().slice(0,10),d=by[day],x=L+(i+.5)*pw/n;
+    if(i==0||i==n-1||(n>20&&i==Math.floor(n/2)))s+=`<text x="${x}" y="${H-8}" text-anchor="${i==0?'start':i==n-1?'end':'middle'}">${day}</text>`;
+    if(!d)continue;let y=T+ph;
+    for(const [k,c] of parts){const h=d[k]/top*ph;if(h>0){y-=h;s+=`<rect x="${x-bw/2}" y="${y}" width="${bw}" height="${h}" fill="${col(c)}"><title>${day}: ${fmt(d[k])} ${k}</title></rect>`}}
+  }
+  return s+'</g></svg>';
+}
+
+function render(title,r){
+  $('result').hidden=false;
+  $('res-domain').textContent=title;
+  const d=$('decision');d.className='panel decision '+r.decision.action;d.innerHTML=decisionHtml(r.decision,r.current_policy);
+  $('window').textContent=`(last ${r.window_days} days up to ${r.today})`;
+  const p=r.policies.quarantine;
+  $('tiles').innerHTML=tile('real'+(p.real_hit?' hit':''),p.real_hit,'messages of real senders hit. Target: 0')+tile('fwd',p.forwarded_hit,'forwarded messages hit')+tile('forged',p.forged_blocked,'forgeries blocked')+tile('unex',p.unexplained_hit,'unexplained messages hit');
+  $('chart').innerHTML=chartSvg(p.by_day);
+  $('legend').innerHTML=[['--yours','Real senders'],['--fwd','Forwarded'],['--unex','Unexplained'],['--forged','Forged']].map(([c,l])=>`<span><i style="background:var(${c})"></i>${l}</span>`).join('');
+  const ready=!!state.py;
+  $('senders').innerHTML=r.senders.map(s=>{
+    const mine=state.reviews[s.key];
+    const pass=s.volume?Math.round(s.passing/s.volume*100)+'%':'';
+    return `<details class="sender"><summary><span><span class="sname">${esc(s.name)}</span><br><span class="skind">${esc(s.kind||'Unknown kind')}, ${SOURCE[s.source]||''}</span></span><span><span class="pill ${s.verdict}">${VERDICT[s.verdict]}</span></span><span class="r num">${fmt(s.volume)}</span><span class="r num">${pass}</span></summary>
+<div class="more"><ul>${s.reasons.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${s.fix?`<p class="fix"><b>Fix:</b> ${esc(s.fix)}</p>`:''}
+<p class="dim">Seen on ${s.days_seen} day${s.days_seen==1?'':'s'}, ${esc(s.first_day)} to ${esc(s.last_day)}, from ${s.ips} address${s.ips==1?'':'es'}.${mine?` You said: ${mine=='approved'?'it is mine':'not mine'}.`:''}</p>
+<div class="acts"><button type="button" data-key="${esc(s.key)}" data-set="approved" ${ready?'':'disabled'}>It is mine</button><button type="button" data-key="${esc(s.key)}" data-set="blocked" ${ready?'':'disabled'}>Not mine</button>${mine?`<button type="button" data-key="${esc(s.key)}" data-set="">Undo</button>`:''}</div></div></details>`}).join('');
+}
+
+function analyse(){
+  const rk=JSON.stringify(state.reviews),ck=state.key+rk;
+  if(!state.cache[ck]){
+    if(!state.py)return;
+    state.cache[ck]=JSON.parse(state.py.run(state.key,rk));
+  }
+  render(state.title,state.cache[ck]);
+}
+function choose(key,title,about){
+  state.key=key;state.title=title;state.reviews={};
+  document.querySelectorAll('.pick button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.key==key));
+  if(about!==undefined)$('about').textContent=about;
+  analyse();
+}
+$('senders').onclick=e=>{const b=e.target.closest('button[data-key]');if(!b)return;
+  if(b.dataset.set)state.reviews[b.dataset.key]=b.dataset.set;else delete state.reviews[b.dataset.key];
+  const open=[...document.querySelectorAll('.sender')].map(d=>d.open);
+  analyse();
+  document.querySelectorAll('.sender').forEach((d,i)=>d.open=!!open[i]);};
+document.addEventListener('click',e=>{const b=e.target.closest('.pick button');if(b)choose(b.dataset.key,b.dataset.title,b.dataset.about)});
+
+function setEngine(cls,text){$('engine-state').innerHTML=`<span class="dot ${cls}"></span>${esc(text)}`}
+
+async function readFiles(list){
+  if(!list.length)return;
+  if(!state.py){$('file-said').textContent='The engine has not loaded yet. Try again in a moment.';return}
+  $('file-said').textContent='Reading '+list.length+' file'+(list.length==1?'':'s')+'.';
+  const py=state.pyodide;
+  try{py.FS.mkdirTree('/in')}catch{}
+  let i=0;for(const f of list){py.FS.writeFile('/in/'+String(i++).padStart(5,'0')+'-'+f.name.replace(/[^\w.-]/g,'_'),new Uint8Array(await f.arrayBuffer()))}
+  const out=JSON.parse(state.py.load_files('/in'));
+  Object.keys(state.cache).forEach(k=>{if(k.startsWith('file:'))delete state.cache[k]});
+  $('file-said').innerHTML=`Read ${out.files} file${out.files==1?'':'s'}, found ${out.domains.length} domain${out.domains.length==1?'':'s'}.`+(out.bad.length?` <span class="err">${out.bad.length} could not be read (first: ${esc(out.bad[0].file)}, ${esc(out.bad[0].why)}).</span>`:'');
+  $('own').innerHTML=out.domains.map(d=>`<button type="button" aria-pressed="false" data-key="${esc(d.key)}" data-title="${esc(d.domain)}" data-about="Your reports, ${esc(d.first_day)} to ${esc(d.last_day)}."><span class="mono">${esc(d.domain)}</span><br><span class="dim">${fmt(d.messages)} messages</span></button>`).join('');
+  if(out.domains[0])choose(out.domains[0].key,out.domains[0].domain,`Your reports, ${out.domains[0].first_day} to ${out.domains[0].last_day}.`);
+}
+$('files').onchange=e=>readFiles([...e.target.files]);
+{const z=$('drop');
+ z.ondragover=e=>{e.preventDefault();z.classList.add('over')};
+ z.ondragleave=()=>z.classList.remove('over');
+ z.ondrop=e=>{e.preventDefault();z.classList.remove('over');readFiles([...e.dataTransfer.files])}}
+
+async function start(){
+  let ex;
+  try{ex=await (await fetch('examples.json')).json()}catch{setEngine('bad','The examples could not be loaded');return}
+  state.about=ex.about;
+  $('examples').innerHTML=Object.keys(ex.results).map(n=>`<button type="button" aria-pressed="false" data-key="${esc(n)}" data-title="${esc(n)}" data-about="${esc('Example: '+ex.about[n]+' Names and figures are made up.')}"><span class="mono">${esc(n)}</span></button>`).join('');
+  for(const [n,r] of Object.entries(ex.results))state.cache[n+'{}']=r;
+  const first=Object.keys(ex.results)[0];
+  choose(first,first,'Example: '+ex.about[first]+' Names and figures are made up.');
+  try{
+    const py=await loadPyodide({indexURL:'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/'});
+    const files=await (await fetch('engine.json')).json();
+    for(const [path,text] of Object.entries(files)){py.FS.mkdirTree('/eng/'+path.split('/').slice(0,-1).join('/'));py.FS.writeFile('/eng/'+path,text)}
+    py.FS.mkdirTree('/eng/maps');py.FS.mkdirTree('/eng/app/services/protection/data');
+    for(const f of ['base_reverse_dns_map.csv','psl_overrides.txt'])py.FS.writeFile('/eng/maps/'+f,await (await fetch(f)).text());
+    py.FS.writeFile('/eng/app/services/protection/data/extra_senders.csv',await (await fetch('extra_senders.csv')).text());
+    py.runPython("import sys; sys.path.insert(0,'/eng')\nfrom tools.page import driver\ndriver.use_map('/eng/maps')");
+    const driver=py.pyimport('tools.page.driver');
+    driver.load_examples(ex.today);
+    state.pyodide=py;state.py=driver;
+    setEngine('ok','Engine runs in your browser');
+    analyse();
+  }catch(err){setEngine('bad','The engine could not load here. The examples still show. Error: '+String(err).slice(0,140))}
+}
+start();
+</script>
+</body>
+</html>

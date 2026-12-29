@@ -128,6 +128,10 @@ class Settings(BaseSettings):
     # hosted address. See app/services/cloudflare/dns_provisioner.py.
     cloudflare_api_token: str | None = None
     cloudflare_zone_id: str | None = None
+    # Hosted DMARC records (protection): a customer's _dmarc name is a CNAME
+    # to <customer-domain>._dmarc.<this domain>, in the same Cloudflare zone.
+    # Unset: hosted_reports_domain. See app/services/protection/hosted_record.py.
+    hosted_dmarc_domain: str | None = None
 
     # Forensic (ruf=) reports hold a copy of the message they're about, and
     # the app shows nothing from inside them. Skipped unless this is on.

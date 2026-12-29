@@ -6,6 +6,7 @@ import { useDomain } from "../../hooks/useDomains";
 const TABS: { to: string; label: string; end?: boolean }[] = [
   { to: "", label: "Overview", end: true },
   { to: "fixes", label: "Fixes" },
+  { to: "protection", label: "Protection" },
   { to: "dns", label: "DNS checks" },
   { to: "senders", label: "Senders" },
   { to: "inbound", label: "Inbound" },

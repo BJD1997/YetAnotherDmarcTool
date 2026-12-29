@@ -152,11 +152,17 @@ def config_problems() -> list[str]:
                 "Cloudflare is half set up: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID go together. "
                 f"Set both, or neither, {_ENV_HINT}."
             )
-        if not settings.hosted_reports_mailbox_address:
+        if not settings.hosted_reports_mailbox_address and not settings.hosted_dmarc_domain:
             found.append(
                 "Cloudflare settings are only used with the hosted reporting mailbox "
-                "(HOSTED_REPORTS_MAILBOX_ADDRESS), which isn't set, so they do nothing."
+                "(HOSTED_REPORTS_MAILBOX_ADDRESS) or hosted records (HOSTED_DMARC_DOMAIN). "
+                "Neither is set, so they do nothing."
             )
+    elif settings.hosted_dmarc_domain:
+        found.append(
+            "HOSTED_DMARC_DOMAIN is set without Cloudflare, so hosted records can't be written. "
+            f"Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID {_ENV_HINT}."
+        )
     if settings.deployment_platform == "azure-container-apps" and settings.effective_starttls_mode == "probe":
         found.append(
             "The STARTTLS check is set to probe port 25, which Azure blocks, so it fails for every domain. "

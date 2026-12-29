@@ -11,7 +11,7 @@ from app.config import settings
 from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, require_org_admin
 from app.models.domain import Domain
-from app.models.enums import CheckType, DomainMailProfile, DomainVerificationStatus
+from app.models.enums import CheckType, DomainMailProfile, DomainVerificationStatus, ProtectionMode
 from app.models.user import User
 from app.repositories.dmarc_reports import (
     count_reports_for_domain,
@@ -48,6 +48,7 @@ from app.services.rating.domain_rating import (
 from app.services.rating.score import tally_worst_status
 from app.services.msp import verification_off_until
 from app.services.outbound import gather_bounded, outside_transaction
+from app.services.protection import service as protection_service
 from app.services.report_destination import report_destination
 
 router = APIRouter(prefix="/domains", tags=["domains"])
@@ -76,6 +77,7 @@ def _domain_out(domain: Domain) -> dict:
         "verification_token": domain.verification_token,
         "verification_record_name": verification_record_name(domain.name),
         "mail_profile": domain.mail_profile.value,
+        "protection_mode": domain.protection_mode.value,
         "hosted_report_address": domain.hosted_report_address,
         "min_messages_to_enforce": domain.min_messages_to_enforce,
     }
@@ -267,6 +269,7 @@ async def ranked_domains(db: AsyncSession = Depends(get_db), user: User = Depend
                 "rua_status": rua_status,
                 "last_dns_check_at": last_dns_check_at.isoformat() if last_dns_check_at else None,
                 "mail_profile": domain.mail_profile.value,
+                "protection_mode": domain.protection_mode.value,
             }
         )
 
@@ -329,6 +332,14 @@ async def update_domain(
         domain.mail_profile = body.mail_profile
     if "min_messages_to_enforce" in body.model_fields_set:
         domain.min_messages_to_enforce = body.min_messages_to_enforce
+    if body.protection_mode is not None and body.protection_mode != domain.protection_mode:
+        if body.protection_mode == ProtectionMode.live:
+            org = await get_organization(db, user.organization_id)
+            if not org.dns_changes_enabled:
+                raise HTTPException(status.HTTP_409_CONFLICT, protection_service.SWITCH_OFF)
+            if domain.hosted_dmarc_status != "ok":
+                raise HTTPException(status.HTTP_409_CONFLICT, protection_service.NOT_DELEGATED)
+        domain.protection_mode = body.protection_mode
     await db.flush()
     await db.refresh(domain)
     await db.commit()

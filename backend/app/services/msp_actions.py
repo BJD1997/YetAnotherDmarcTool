@@ -34,6 +34,13 @@ _CHANGES = {
     ("POST", "/api/mailbox-connection/imap/test"): "Tested a report mailbox",
     ("POST", "/api/notifications/{notification_id}/dismiss"): "Dismissed a notification",
     ("POST", "/api/onboarding/complete"): "Finished the setup",
+    ("PUT", "/api/dns-connections"): "Connected a DNS provider",
+    ("DELETE", "/api/dns-connections/{connection_id}"): "Removed a DNS provider",
+    ("POST", f"{_D}/protection/refresh"): "Ran the protection analysis",
+    ("PUT", f"{_D}/protection/reviews"): "Reviewed a sender",
+    ("POST", f"{_D}/protection/delegation/check"): "Checked the hosted record",
+    ("POST", f"{_D}/protection/changes/{{change_id}}/apply"): "Applied a policy change",
+    ("POST", f"{_D}/protection/step-back"): "Stepped a policy back",
 }
 
 _VIEWS = {
@@ -65,6 +72,9 @@ _VIEWS = {
     "/api/sign-in-events": "Sign-in activity",
     "/api/organizations/current/trusted-reporters": "Trusted reporters",
     "/api/mailbox-connection/job-runs": "Report mailbox",
+    "/api/dns-connections": "Protection",
+    f"{_D}/protection": "Protection",
+    f"{_D}/protection/changes": "Protection",
     "/api/msp/access": "Provider access",
     "/api/msp/access/log": "Provider access",
     "/api/msp/access/log/export": "Provider access, as CSV",

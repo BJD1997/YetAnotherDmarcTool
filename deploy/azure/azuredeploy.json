@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "471416951023255415"
+      "templateHash": "11185640550386151755"
     }
   },
   "parameters": {
@@ -206,6 +206,10 @@
       "type": "string",
       "defaultValue": ""
     },
+    "hostedDmarcDomain": {
+      "type": "string",
+      "defaultValue": ""
+    },
     "enableTestUpdate": {
       "type": "bool",
       "defaultValue": false,
@@ -371,7 +375,7 @@
     "deployGoogleMailSecret": "[not(empty(parameters('googleMailServiceAccountJson')))]",
     "deployHostedReports": "[and(not(empty(parameters('hostedReportsMailboxAddress'))), if(equals(parameters('hostedReportsSource'), 'imap'), and(and(not(empty(parameters('hostedReportsImapHost'))), not(empty(parameters('hostedReportsImapUsername')))), not(empty(parameters('hostedReportsImapPassword')))), if(equals(parameters('hostedReportsSource'), 'google'), variables('deployGoogleMailSecret'), not(empty(parameters('hostedReportsTenantId'))))))]",
     "deployHostedImapSecret": "[and(variables('deployHostedReports'), equals(parameters('hostedReportsSource'), 'imap'))]",
-    "deployCloudflareSecret": "[and(and(variables('deployHostedReports'), not(empty(parameters('cloudflareApiToken')))), not(empty(parameters('cloudflareZoneId'))))]",
+    "deployCloudflareSecret": "[and(and(or(variables('deployHostedReports'), not(empty(parameters('hostedDmarcDomain')))), not(empty(parameters('cloudflareApiToken')))), not(empty(parameters('cloudflareZoneId'))))]",
     "contributorRoleId": "b24988ac-6180-42a0-ab88-20f7382dd24c"
   },
   "resources": [
@@ -1622,6 +1626,9 @@
           "deployCloudflareSecret": {
             "value": "[variables('deployCloudflareSecret')]"
           },
+          "hostedDmarcDomain": {
+            "value": "[parameters('hostedDmarcDomain')]"
+          },
           "enableTestUpdate": {
             "value": "[parameters('enableTestUpdate')]"
           },
@@ -1640,7 +1647,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "13567525287113099578"
+              "templateHash": "9224336345799058316"
             }
           },
           "parameters": {
@@ -1805,6 +1812,10 @@
               "type": "bool",
               "defaultValue": false
             },
+            "hostedDmarcDomain": {
+              "type": "string",
+              "defaultValue": ""
+            },
             "enableTestUpdate": {
               "type": "bool",
               "defaultValue": false,
@@ -1855,6 +1866,8 @@
                 "value": "true"
               }
             ],
+            "cloudflareSecrets": "[if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'cloudflare-api-token', 'keyVaultUrl', format('{0}secrets/cloudflare-api-token', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray())]",
+            "cloudflareEnv": "[concat(if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()), if(empty(parameters('hostedDmarcDomain')), createArray(), createArray(createObject('name', 'HOSTED_DMARC_DOMAIN', 'value', parameters('hostedDmarcDomain')))))]",
             "hostedReportsEnv": "[concat(if(empty(parameters('hostedReportsMailboxAddress')), createArray(), createArray(createObject('name', 'HOSTED_REPORTS_TENANT_ID', 'value', parameters('hostedReportsTenantId')), createObject('name', 'HOSTED_REPORTS_MAILBOX_ADDRESS', 'value', parameters('hostedReportsMailboxAddress')), createObject('name', 'HOSTED_REPORTS_SOURCE', 'value', parameters('hostedReportsSource')))), if(parameters('deployHostedImapSecret'), createArray(createObject('name', 'HOSTED_REPORTS_IMAP_HOST', 'value', parameters('hostedReportsImapHost')), createObject('name', 'HOSTED_REPORTS_IMAP_PORT', 'value', parameters('hostedReportsImapPort')), createObject('name', 'HOSTED_REPORTS_IMAP_SECURITY', 'value', parameters('hostedReportsImapSecurity')), createObject('name', 'HOSTED_REPORTS_IMAP_USERNAME', 'value', parameters('hostedReportsImapUsername')), createObject('name', 'HOSTED_REPORTS_IMAP_PASSWORD', 'secretRef', 'hosted-imap-password'), createObject('name', 'HOSTED_REPORTS_IMAP_FOLDER', 'value', parameters('hostedReportsImapFolder')), createObject('name', 'HOSTED_REPORTS_IMAP_PROCESSED_FOLDER', 'value', parameters('hostedReportsImapProcessedFolder')), createObject('name', 'HOSTED_REPORTS_IMAP_AUTHSERV_ID', 'value', parameters('hostedReportsImapAuthservId'))), createArray()), if(parameters('deployGoogleMailSecret'), createArray(createObject('name', 'GOOGLE_MAIL_SERVICE_ACCOUNT_JSON', 'secretRef', 'google-mail-service-account')), createArray()))]",
             "mailSourceSecrets": "[concat(if(parameters('deployHostedImapSecret'), createArray(createObject('name', 'hosted-imap-password', 'keyVaultUrl', format('{0}secrets/hosted-imap-password', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleMailSecret'), createArray(createObject('name', 'google-mail-service-account', 'keyVaultUrl', format('{0}secrets/google-mail-service-account', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
             "apiFqdn": "[format('{0}-api.{1}', parameters('namePrefix'), parameters('envDefaultDomain'))]",
@@ -1867,10 +1880,10 @@
                 "memory": "0.5Gi"
               }
             },
-            "apiSecrets": "[concat(variables('fernetSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'updater-token', 'value', parameters('updaterToken'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'cloudflare-api-token', 'keyVaultUrl', format('{0}secrets/cloudflare-api-token', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
-            "apiEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATER_SHARED_SECRET', 'secretRef', 'updater-token'), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSso'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId'))), createArray()), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()))]",
-            "workerSecrets": "[concat(variables('fernetSecrets'), variables('mailSourceSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'keda-pg-connection', 'keyVaultUrl', format('{0}secrets/keda-pg-connection', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'entra-mail-client-secret', 'keyVaultUrl', format('{0}secrets/entra-mail-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
-            "workerEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres')), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_SECRET', 'secretRef', 'entra-mail-client-secret')), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'))]"
+            "apiSecrets": "[concat(variables('fernetSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'updater-token', 'value', parameters('updaterToken'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), variables('cloudflareSecrets'))]",
+            "apiEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATER_SHARED_SECRET', 'secretRef', 'updater-token'), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSso'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId'))), createArray()), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), variables('cloudflareEnv'))]",
+            "workerSecrets": "[concat(variables('fernetSecrets'), variables('mailSourceSecrets'), variables('cloudflareSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'keda-pg-connection', 'keyVaultUrl', format('{0}secrets/keda-pg-connection', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'entra-mail-client-secret', 'keyVaultUrl', format('{0}secrets/entra-mail-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
+            "workerEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres')), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_SECRET', 'secretRef', 'entra-mail-client-secret')), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), variables('cloudflareEnv'))]"
           },
           "resources": [
             {

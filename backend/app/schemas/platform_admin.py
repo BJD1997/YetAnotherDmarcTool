@@ -84,6 +84,7 @@ class OrganizationUpdateRequest(_SignInFields):
     max_domains: int | None = Field(default=None, ge=1, le=10_000)
     max_pending_domains: int | None = Field(default=None, ge=1, le=1_000)
     sweep_budget_minutes: int | None = Field(default=None, ge=1, le=720)
+    dns_changes_enabled: bool | None = None
 
 
 class MailboxConsentRequest(BaseModel):
