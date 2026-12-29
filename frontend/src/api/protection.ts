@@ -29,6 +29,19 @@ export interface ProtectionSender {
   last_day: string | null;
   quiet_days: number | null;
   ips: number;
+  // Share of its own mail (0 to 1) that failed before the policy became strict, or fails now.
+  baseline_rate?: number | null;
+}
+
+/** A real sender the current strict policy hits. */
+export interface HitSender {
+  key: string;
+  name: string;
+  // failing: it passed before. own_name: a server named in the domain. approved: somebody approved it.
+  why: "failing" | "own_name" | "approved";
+  // Messages hit in the last 30 days.
+  messages: number;
+  since: string;
 }
 
 /** First seen under the current strict policy, failing, not forged, not reviewed. */
@@ -62,6 +75,9 @@ export interface ProtectionDecision {
   action: "hold" | "step_up" | "step_back";
   policy: DmarcPolicy | null;
   reasons: string[];
+  // Messages a month of real, unfixed senders the next policy would hit, and their names.
+  expected_loss?: number | null;
+  loss_senders?: string[];
 }
 
 export type DelegationStatus =
@@ -134,6 +150,7 @@ export interface ProtectionAnalysis {
   // A step up made through YADT is in force and this person may undo it.
   can_step_back?: boolean;
   new_senders?: NewSender[];
+  attention?: HitSender[];
   reviews?: Record<string, ReviewStatus>;
 }
 

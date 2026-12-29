@@ -203,13 +203,19 @@ async def stored_memory(db: AsyncSession, domain_id: UUID) -> dict | None:
     return (await db.execute(query)).scalar_one_or_none()
 
 
-async def new_senders_by_domain(db: AsyncSession, domain_ids: Sequence[UUID]) -> dict[UUID, set[str]]:
-    """Keys of the new senders the stored analysis of each domain lists."""
+async def listed_by_domain(db: AsyncSession, domain_ids: Sequence[UUID], field: str) -> dict[UUID, set[str]]:
+    """Keys of the senders the stored analysis of each domain lists under
+    `field`: new_senders or attention."""
     if not domain_ids:
         return {}
     rows = await db.execute(
-        select(ProtectionAnalysis.domain_id, ProtectionAnalysis.result["new_senders"]).where(
+        select(ProtectionAnalysis.domain_id, ProtectionAnalysis.result[field]).where(
             ProtectionAnalysis.domain_id.in_(domain_ids)
         )
     )
     return {domain_id: {s["key"] for s in listed or []} for domain_id, listed in rows.all()}
+
+
+async def new_senders_by_domain(db: AsyncSession, domain_ids: Sequence[UUID]) -> dict[UUID, set[str]]:
+    """Keys of the new senders the stored analysis of each domain lists."""
+    return await listed_by_domain(db, domain_ids, "new_senders")

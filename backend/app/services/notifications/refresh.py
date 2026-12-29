@@ -25,6 +25,7 @@ from app.repositories.selectors import known_selector_names_for_org
 from app.services.jobs.advisory_lock import try_advisory_lock
 from app.services.notifications.kinds import PROTECTION_KINDS, PROTECTION_PROPOSAL
 from app.services.notifications.sources import detected_domain_items, new_selectors
+from app.services.protection.service import attention_key, attention_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -87,11 +88,17 @@ async def refresh_org_notifications(db: AsyncSession, organization_id: uuid.UUID
     return created, resolved
 
 
+def _about_a_hit_sender(notification) -> bool:
+    return notification.domain_id is not None and notification.subject_key.startswith(
+        attention_prefix(notification.domain_id)
+    )
+
+
 async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notifications) -> set[uuid.UUID]:
     """The protection notifications that still say something: about a
     domain's newest policy change (a proposal only while it is one), a
-    hosted record that still isn't pointed at, or a new sender nobody has
-    reviewed yet."""
+    hosted record that still isn't pointed at, a new sender nobody has
+    reviewed yet, or a real sender the current policy still hits."""
     mine = [n for n in notifications if n.kind in PROTECTION_KINDS]
     if not mine:
         return set()
@@ -113,11 +120,16 @@ async def _protection_open(db: AsyncSession, organization_id: uuid.UUID, notific
             )
         ).scalars()
     )
+    hit_in = [n.domain_id for n in mine if _about_a_hit_sender(n)]
+    hit = await protection_repo.listed_by_domain(db, hit_in, "attention")
     asked = [n.domain_id for n in mine if ":sender:" in n.subject_key]
     new_senders = await protection_repo.new_senders_by_domain(db, asked)
     still_open = set()
     for n in mine:
-        if ":delegation:" in n.subject_key:
+        if _about_a_hit_sender(n):
+            # Until the current policy no longer hits the sender.
+            keep = attention_key(n.subject_key) in hit.get(n.domain_id, ())
+        elif ":delegation:" in n.subject_key:
             keep = n.domain_id not in delegated
         elif ":sender:" in n.subject_key:
             # Reviewed senders are not listed.

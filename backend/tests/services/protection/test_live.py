@@ -15,6 +15,7 @@ from app.models.protection import PolicyChange, ProtectionAnalysis
 from app.repositories import protection as repo
 from app.services.notifications.refresh import resolve_handled
 from app.services.protection import service
+from app.services.protection.engine import analyse as engine_analyse
 from app.services.protection.types import Decision
 from tests.services.protection.dbdata import add_domain, add_report, add_row, new_ip
 from tests.services.protection.fakedns import dns  # noqa: F401
@@ -361,7 +362,11 @@ async def test_in_shadow_a_step_back_is_proposed_not_made(rls_sessions, dns, dec
     up, back = await _changes(owner)
     assert up.status == "verified" and len(dns.writes) == 1
     assert (back.kind, back.mode, back.status, back.new_record) == ("step_back", "shadow", "proposed", NONE)
-    assert (await _notes(owner))[-1] == ("protection_proposal", f"{NAME}: step back to p=none proposed")
+    # The proposal, and the sender the policy hits.
+    assert (await _notes(owner))[-2:] == [
+        ("protection_proposal", f"{NAME}: step back to p=none proposed"),
+        ("protection_attention", f"{NAME}: {next(iter(up.known_senders.values()))} fails at p=quarantine"),
+    ]
 
     # Applying that proposal puts the old record back.
     await set_org_context(app, domain.organization_id)
@@ -620,7 +625,7 @@ async def test_the_engine_gets_its_memory_back(rls_sessions, dns, monkeypatch):
     monkeypatch.setattr(service, "analyse", _analyse)
     await service.propose_for_all(app)
     first = (await owner.execute(select(ProtectionAnalysis).execution_options(populate_existing=True))).scalar_one().result["memory"]
-    assert given[0][0] is None and first["version"] == 1 and len(first["senders"]) == 1
+    assert given[0][0] is None and first["version"] == 2 and len(first["senders"]) == 1
 
     await service.propose_for_all(app)
     assert given[1][0] == first
@@ -635,6 +640,323 @@ async def test_the_engine_gets_its_memory_back(rls_sessions, dns, monkeypatch):
     assert await service.fresh_stored(app, await app.get(Domain, domain.id)) is None
     assert (await repo.stored_memory(app, domain.id))["senders"] == first["senders"]
     await app.rollback()
+
+
+async def test_a_memory_of_version_1_is_read_and_stored_as_version_2(rls_sessions, dns, monkeypatch):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow)
+    await service.propose_for_all(app)
+    stored = (await owner.execute(select(ProtectionAnalysis).execution_options(populate_existing=True))).scalar_one()
+    kept = ("name", "first", "last", "days", "gap", "verdict", "since", "yours")
+    old = {
+        **stored.result["memory"], "version": 1,
+        "senders": {key: {k: m[k] for k in kept if k in m} for key, m in stored.result["memory"]["senders"].items()},
+    }
+    stored.result = {**stored.result, "memory": old}
+    await owner.commit()
+
+    given = []
+    real = service.analyse
+
+    def _analyse(**kw):
+        given.append((kw["memory"], min(r.day for r in kw["records"])))
+        return real(**kw)
+
+    monkeypatch.setattr(service, "analyse", _analyse)
+    await service.propose_for_all(app)
+    # Read as it is, and only the window: nothing is built again.
+    [(memory, oldest)] = given
+    assert memory == old and oldest >= (await _today(owner)) - timedelta(days=90)
+    new = (await owner.execute(select(ProtectionAnalysis).execution_options(populate_existing=True))).scalar_one().result["memory"]
+    assert new["version"] == 2
+    [(key, sender)] = new["senders"].items()
+    assert sender["first"] == old["senders"][key]["first"] and sender["rate"] == 0.0
+
+
+# --- one step back, and every tag kept ---
+
+SP_NONE = "v=DMARC1; p=none; sp=none; adkim=s; rua=mailto:dmarc@example.nl; fo=1"
+SP_QUARANTINE = "v=DMARC1; p=quarantine; sp=none; adkim=s; rua=mailto:dmarc@example.nl; fo=1"
+SP_REJECT = "v=DMARC1; p=reject; sp=none; adkim=s; rua=mailto:dmarc@example.nl; fo=1"
+OLDER = "UPDATE policy_changes SET created_at = created_at - interval '15 days', applied_at = applied_at - interval '15 days', verified_at = verified_at - interval '15 days'"
+
+
+async def _today(owner):
+    return (await owner.execute(text("SELECT (now() AT TIME ZONE 'UTC')::date"))).scalar_one()
+
+
+async def _at_reject(owner, app, dns, decides, **setup):
+    """A domain YADT took from none to quarantine and on to reject."""
+    _, domain, ip = await _setup(owner, dns, **setup)
+    dns.shown[NAME] = SP_NONE
+    await service.propose_for_all(app)
+    await owner.execute(text(OLDER))
+    await owner.commit()
+    decides(Decision("step_up", "reject", ("Further.",)))
+    await service.propose_for_all(app)
+    assert dns.writes == [(NAME, SP_QUARANTINE), (NAME, SP_REJECT)]
+    decides(Decision("hold", "reject", ("Wait.",)))
+    return domain, ip
+
+
+async def _fails_a_little(owner, domain, ip):
+    """3% of today's mail of the known sender fails."""
+    report = await add_report(owner, domain, days_ago=0, policy="reject", sp="none")
+    add_row(owner, report, ip, count=485, dkim=True, spf=True)
+    add_row(owner, report, ip, count=15, disposition=Disposition.reject)
+    await owner.commit()
+
+
+async def test_a_sender_that_fails_a_little_takes_the_policy_one_step_back(rls_sessions, dns, decides, monkeypatch):
+    owner, app = rls_sessions
+    domain, ip = await _at_reject(owner, app, dns, decides)
+    await _fails_a_little(owner, domain, ip)
+
+    await service.propose_for_all(app)
+    # To quarantine, not to where YADT started; sp= and the other tags stay.
+    assert dns.writes[-1] == (NAME, SP_QUARANTINE) and len(dns.writes) == 3
+    first, second, back = await _changes(owner)
+    assert (first.status, second.status) == ("verified", "rolled_back")
+    assert (back.kind, back.mode, back.status, back.actor) == ("step_back", "live", "verified", "engine")
+    assert (back.old_record, back.new_record, back.old_policy, back.new_policy) == (SP_REJECT, SP_QUARANTINE, "reject", "quarantine")
+    assert "15 of 500 messages fail" in back.reasons[0]
+    assert (await _notes(owner))[-1] == ("policy_stepped_back", f"{NAME} is back at p=quarantine")
+    assert (await owner.execute(select(ProtectionAnalysis))).scalar_one().result["attention"] == []
+
+    # What failed under reject is no reason to go on to none: not for the
+    # watch, and not for the engine, which is told when quarantine started.
+    given = []
+    monkeypatch.setattr(service, "analyse", lambda **kw: given.append(kw) or engine_analyse(**kw))
+    await service.propose_for_all(app)
+    assert len(dns.writes) == 3 and len(await _changes(owner)) == 3
+    today = await _today(owner)
+    assert (given[-1]["current_policy"], given[-1]["policy_since"]) == ("quarantine", today + timedelta(days=1))
+    stored = (await owner.execute(select(ProtectionAnalysis).execution_options(populate_existing=True))).scalar_one().result
+    assert stored["decision"]["action"] == "hold" and stored["policy_since"] == today.isoformat()
+    assert stored["attention"] == []
+    # The step to quarantine is still YADT's own and still watched.
+    await set_org_context(app, domain.organization_id)
+    fresh = await app.get(Domain, domain.id)
+    target, decision = await service._watch(app, fresh, await _today(owner))
+    assert target.id == first.id and decision is None
+    # From the day after the step back a broken sender takes it to the start.
+    add_row(owner, await add_report(owner, domain, days_ago=-1, policy="quarantine", sp="none"), ip, count=60,
+            disposition=Disposition.quarantine)
+    await owner.commit()
+    await set_org_context(app, domain.organization_id)
+    target, decision = await service._watch(app, fresh, await _today(owner) + timedelta(days=1))
+    assert target.id == first.id and (decision.action, decision.policy) == ("step_back", "none")
+    await app.rollback()
+
+
+async def test_in_shadow_the_one_step_back_is_proposed(rls_sessions, dns, decides):
+    owner, app = rls_sessions
+    domain, ip = await _at_reject(owner, app, dns, decides)
+    await owner.execute(text("UPDATE domains SET protection_mode = 'shadow'"))
+    await owner.commit()
+    await _fails_a_little(owner, domain, ip)
+
+    await service.propose_for_all(app)
+    await service.propose_for_all(app)
+    *_, back = changes = await _changes(owner)
+    assert len(changes) == 3 and len(dns.writes) == 2
+    assert (back.kind, back.mode, back.status) == ("step_back", "shadow", "proposed")
+    assert (back.old_record, back.new_record, back.old_policy, back.new_policy) == (SP_REJECT, SP_QUARANTINE, "reject", "quarantine")
+    assert ("protection_proposal", f"{NAME}: step back to p=quarantine proposed") in await _notes(owner)
+
+
+@pytest.mark.parametrize("policy, record", [("quarantine", SP_QUARANTINE), ("none", SP_NONE)])
+async def test_the_analysis_names_how_far_back(rls_sessions, dns, decides, policy, record):
+    owner, app = rls_sessions
+    await _at_reject(owner, app, dns, decides)
+    decides(Decision("step_back", policy, ("Mailchimp had 12 of 400 messages fail the check.",)))
+
+    assert await service.propose_for_all(app) == 0
+    first, second, back = await _changes(owner)
+    assert dns.writes[-1] == (NAME, record) and dns.shown[NAME] == record
+    assert (back.kind, back.status, back.actor, back.new_policy, back.new_record) == ("step_back", "verified", "engine", policy, record)
+    assert (first.status, second.status) == ("verified" if policy == "quarantine" else "rolled_back", "rolled_back")
+    assert (await _notes(owner))[-1] == ("policy_stepped_back", f"{NAME} is back at p={policy}")
+
+
+async def test_a_step_back_never_goes_below_where_yadt_started(rls_sessions, dns, decides):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns)
+    dns.shown[NAME] = SP_QUARANTINE  # set by somebody else, before YADT
+    decides(Decision("step_up", "reject", ("Further.",)))
+    await service.propose_for_all(app)
+    assert dns.shown[NAME] == SP_REJECT
+
+    decides(Decision("step_back", "none", ("The mail server had 40 of 40 messages fail the check.",)))
+    await service.propose_for_all(app)
+    up, back = await _changes(owner)
+    assert dns.shown[NAME] == SP_QUARANTINE and (back.status, back.new_policy, back.new_record) == ("verified", "quarantine", SP_QUARANTINE)
+    stored = (await owner.execute(select(ProtectionAnalysis).execution_options(populate_existing=True))).scalar_one().result
+    assert stored["current_policy"] == "quarantine"
+
+
+async def test_a_policy_set_elsewhere_gets_the_one_step_back_as_a_proposal(rls_sessions, dns, decides):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns)
+    dns.shown[NAME] = SP_REJECT
+    decides(Decision("step_back", "quarantine", ("Mailchimp had 12 of 400 messages fail the check.",)))
+
+    assert await service.propose_for_all(app) == 1
+    [change] = await _changes(owner)
+    assert (change.kind, change.mode, change.status) == ("step_back", "shadow", "proposed")
+    assert (change.old_record, change.new_record, change.new_policy) == (SP_REJECT, SP_QUARANTINE, "quarantine")
+    assert dns.writes == []
+    assert await _notes(owner) == [("protection_attention", f"{NAME}: a known sender fails at p=reject")]
+
+
+# --- a sender that comes back after the step ---
+
+
+async def _old_sender(owner, domain):
+    """Mailed and passed months ago: not in the window when YADT steps up."""
+    ip = new_ip()
+    for days_ago in range(130, 150):
+        add_row(owner, await add_report(owner, domain, days_ago=days_ago), ip, count=30, dkim=True, spf=True)
+    await owner.commit()
+    return ip
+
+
+@pytest.mark.parametrize("mode", [ProtectionMode.live, ProtectionMode.shadow])
+async def test_a_sender_that_comes_back_and_fails_takes_yadts_step_back(rls_sessions, dns, mode):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns)
+    returning = await _old_sender(owner, domain)
+    key = "ip:" + ".".join(returning.split(".")[:3]) + ".0/24"
+    await service.propose_for_all(app)
+    [up] = await _changes(owner)
+    assert dns.shown[NAME] == QUARANTINE and key not in up.known_senders
+    if mode == ProtectionMode.shadow:
+        await owner.execute(text("UPDATE domains SET protection_mode = 'shadow'"))
+        await owner.commit()
+
+    await _fails_today(owner, domain, returning)
+    await set_org_context(app, domain.organization_id)
+    assert (await service._watch(app, await app.get(Domain, domain.id), await _today(owner)))[1] is None
+    await app.rollback()
+
+    # The engine itself decides here: the watch on the step doesn't know this sender.
+    await service.propose_for_all(app)
+    up, back = await _changes(owner)
+    assert (back.kind, back.actor, back.new_policy, back.new_record) == ("step_back", "engine", "none", NONE)
+    assert "40 of 40 messages fail" in back.reasons[0]
+    if mode == ProtectionMode.live:
+        assert dns.writes[-1] == (NAME, NONE) and (up.status, back.mode, back.status) == ("rolled_back", "live", "verified")
+        assert (await _notes(owner))[-1] == ("policy_stepped_back", f"{NAME} is back at p=none")
+    else:
+        assert len(dns.writes) == 1 and (up.status, back.mode, back.status) == ("verified", "shadow", "proposed")
+        assert ("protection_proposal", f"{NAME}: step back to p=none proposed") in await _notes(owner)
+
+
+async def test_a_sender_that_comes_back_under_a_policy_set_elsewhere_is_only_proposed(rls_sessions, dns):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns)
+    returning = await _old_sender(owner, domain)
+    dns.shown[NAME] = QUARANTINE  # not through YADT
+    await service.propose_for_all(app)
+    assert await _changes(owner) == [] and dns.writes == []
+
+    await _fails_today(owner, domain, returning)
+    assert await service.propose_for_all(app) == 1
+    assert await service.propose_for_all(app) == 0
+    [back] = await _changes(owner)
+    assert (back.kind, back.mode, back.status, back.new_record) == ("step_back", "shadow", "proposed", NONE)
+    assert dns.writes == [] and dns.shown[NAME] == QUARANTINE
+    assert ("protection_attention", f"{NAME}: a known sender fails at p=quarantine") in await _notes(owner)
+
+
+# --- real senders the current policy hits ---
+
+
+async def _open_notes(owner, domain):
+    await resolve_handled(owner, domain.organization_id)
+    await owner.commit()
+    query = select(Notification).where(Notification.resolved_at.is_(None)).order_by(Notification.created_at)
+    return [(n.payload["title"], n.payload["detail"]) for n in (await owner.execute(query.execution_options(populate_existing=True))).scalars()]
+
+
+async def test_a_sender_hit_by_the_policy_is_told_once_while_it_lasts(rls_sessions, dns, monkeypatch):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.shadow)
+    dns.shown[NAME] = QUARANTINE
+    listed = []
+    real = service.analyse
+    monkeypatch.setattr(service, "analyse", lambda **kw: dataclasses.replace(real(**kw), attention=list(listed)))
+
+    def hit(key, name, why, messages=12):
+        return {"key": key, "name": name, "why": why, "messages": messages, "since": "2026-12-01"}
+
+    await service.propose_for_all(app)
+    assert await _open_notes(owner, domain) == []
+
+    listed[:] = [hit("svc:mailchimp", "Mailchimp", "failing"), hit("mail.shop.example.nl", "mail.shop.example.nl", "own_name", 1),
+                 hit("ip:192.0.2.0/24", "192.0.2.0/24", "approved", 1500)]
+    await service.propose_for_all(app)
+    notes = await _open_notes(owner, domain)
+    assert notes == [
+        (f"{NAME}: Mailchimp fails at p=quarantine",
+         "p=quarantine hit 12 messages of Mailchimp in the last 30 days. It passed before. Fix its setup or step back."),
+        (f"{NAME}: your own server mail.shop.example.nl is hit by p=quarantine",
+         f"p=quarantine hit 1 message of mail.shop.example.nl in the last 30 days. It is a server named in {NAME}. Fix its setup."),
+        (f"{NAME}: 192.0.2.0/24 is hit by p=quarantine",
+         "p=quarantine hit 1,500 messages of 192.0.2.0/24 in the last 30 days. You approved it. Fix its setup."),
+    ]
+    stored = (await owner.execute(select(ProtectionAnalysis).execution_options(populate_existing=True))).scalar_one().result
+    assert [a["key"] for a in stored["attention"]] == ["svc:mailchimp", "mail.shop.example.nl", "ip:192.0.2.0/24"]
+
+    # The next days: nothing new, also not after somebody dismissed one.
+    dismissed = (await owner.execute(select(Notification).order_by(Notification.created_at))).scalars().first()
+    dismissed.resolved_at, dismissed.resolved_reason = dismissed.created_at, "dismissed"
+    await owner.commit()
+    listed[0] = hit("svc:mailchimp", "Mailchimp", "failing", 40)
+    await service.propose_for_all(app)
+    await set_org_context(app, domain.organization_id)
+    await service.refresh_analysis(app, await app.get(Domain, domain.id), today=await _today(owner) + timedelta(days=1))
+    await app.commit()
+    assert await _open_notes(owner, domain) == notes[1:]
+    assert (await owner.execute(select(text("count(*)")).select_from(Notification))).scalar_one() == 3
+
+    # Gone: resolved. Back on a later day: told again.
+    listed[:] = [listed[1]]
+    await service.propose_for_all(app)
+    assert await _open_notes(owner, domain) == notes[1:2]
+    listed.append(hit("ip:192.0.2.0/24", "192.0.2.0/24", "approved", 3))
+    await set_org_context(app, domain.organization_id)
+    await service.refresh_analysis(app, await app.get(Domain, domain.id), today=await _today(owner) + timedelta(days=2))
+    await app.commit()
+    assert [title for title, _ in await _open_notes(owner, domain)] == [notes[1][0], notes[2][0]]
+
+
+async def test_a_hit_sender_is_not_told_about_in_off_mode_or_twice_as_a_new_sender(rls_sessions, dns, monkeypatch):
+    owner, app = rls_sessions
+    _, domain, _ = await _setup(owner, dns, mode=ProtectionMode.off)
+    dns.shown[NAME] = QUARANTINE
+    hit = {"key": "svc:mailchimp", "name": "Mailchimp", "why": "approved", "messages": 12, "since": "2026-12-01"}
+    new = {"key": "svc:mailchimp", "name": "Mailchimp", "verdict": "misconfigured", "first_day": "2026-12-01", "messages": 12}
+    real = service.analyse
+    monkeypatch.setattr(service, "analyse", lambda **kw: dataclasses.replace(real(**kw), attention=[hit]))
+    await set_org_context(app, domain.organization_id)
+    result, _ = await service.refresh_analysis(app, await app.get(Domain, domain.id))
+    await app.commit()
+    assert result["attention"] == [hit] and await _notes(owner) == []
+
+    # Switched to shadow while it lasts: told now.
+    await owner.execute(text("UPDATE domains SET protection_mode = 'shadow'"))
+    await owner.commit()
+    await service.propose_for_all(app)
+    assert await _notes(owner) == [("protection_attention", f"{NAME}: Mailchimp is hit by p=quarantine")]
+
+    # A new sender is asked about, not also told about.
+    await owner.execute(text("DELETE FROM notifications"))
+    await owner.execute(text("DELETE FROM protection_analyses"))
+    await owner.commit()
+    monkeypatch.setattr(service, "analyse", lambda **kw: dataclasses.replace(real(**kw), attention=[hit], new_senders=[new]))
+    await service.propose_for_all(app)
+    assert await _notes(owner) == [("protection_attention", f"{NAME}: new sender Mailchimp")]
 
 
 # --- a new sender under a strict policy ---

@@ -280,6 +280,76 @@ describe("ProtectionTab", () => {
     expect(notice).toHaveTextContent("SendGrid (not set up for example.nl): 42 messages failed, first seen 2026-12-27.");
   });
 
+  it("lists real senders the current policy hits, above the senders", async () => {
+    serve(
+      analysis({
+        current_policy: "quarantine",
+        decision: { action: "hold", policy: "quarantine", reasons: ["Wait."], expected_loss: 12, loss_senders: ["Mailchimp"] },
+        proposed_record: null,
+        attention: [
+          { key: "svc:mailchimp", name: "Mailchimp", why: "failing", messages: 1240, since: "2026-12-20" },
+          { key: "mail.example.com", name: "mail.example.com", why: "own_name", messages: 1, since: "2026-12-01" },
+          { key: "ip:192.0.2.0/24", name: "192.0.2.0/24", why: "approved", messages: 30, since: "2026-11-15" },
+        ],
+      }),
+    );
+    renderWithAppProviders(<ProtectionTab />);
+
+    const notice = (await screen.findByText("Hit by the current policy.")).closest("div")!;
+    expect(notice).toHaveTextContent("Real mail that p=quarantine stops, counted over the last 30 days");
+    const [first, second, third] = within(notice).getAllByRole("listitem");
+    expect(first).toHaveTextContent("Mailchimp: 1,240 messages, since 2026-12-20. It passed before.");
+    expect(second).toHaveTextContent("mail.example.com: 1 message, since 2026-12-01. A server named in example.com.");
+    expect(third).toHaveTextContent("192.0.2.0/24: 30 messages, since 2026-11-15. You approved it.");
+    const senders = screen.getByRole("button", { name: /Google Workspace/ });
+    expect(notice.compareDocumentPosition(senders) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says what the next step up would cost", async () => {
+    const decision = { action: "hold" as const, policy: "none" as const, reasons: ["Fix Mailchimp first."] };
+    serve(analysis({ decision: { ...decision, expected_loss: 70.8, loss_senders: ["Mailchimp", "Zendesk"] }, proposed_record: null }));
+    const first = renderWithAppProviders(<ProtectionTab />);
+    expect(await screen.findByText("About 71 messages a month from Mailchimp and Zendesk would be hit at p=quarantine.")).toBeInTheDocument();
+    first.unmount();
+
+    serve(
+      analysis({
+        current_policy: "quarantine",
+        decision: { ...decision, policy: "quarantine", expected_loss: 0.4, loss_senders: ["A", "B", "C", "D"] },
+      }),
+    );
+    const second = renderWithAppProviders(<ProtectionTab />);
+    expect(await screen.findByText("About 1 message a month from A, B and 2 others would be hit at p=reject.")).toBeInTheDocument();
+    second.unmount();
+
+    // Nothing to say at 0, for a step back, or at reject.
+    for (const quiet of [
+      analysis({ decision: { ...decision, expected_loss: 0, loss_senders: [] } }),
+      analysis({ decision: { ...decision, expected_loss: null } }),
+      analysis({ current_policy: "quarantine", decision: { action: "step_back", policy: "none", reasons: ["x"], expected_loss: 50, loss_senders: ["A"] } }),
+      analysis({ current_policy: "reject", decision: { ...decision, policy: "reject", expected_loss: 50, loss_senders: ["A"] } }),
+    ]) {
+      serve(quiet);
+      const view = renderWithAppProviders(<ProtectionTab />);
+      await screen.findByRole("heading", { name: "Senders" });
+      expect(screen.queryByText(/a month/)).not.toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it("shows the share of a sender's mail that usually fails", async () => {
+    const [google, mailer, pool] = analysis().senders;
+    serve(analysis({ senders: [{ ...google, baseline_rate: 0.0291 }, { ...mailer, baseline_rate: 0 }, { ...pool, baseline_rate: 0.004 }] }));
+    renderWithAppProviders(<ProtectionTab />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /Google Workspace/ }));
+    expect(screen.getByText(/Usually fails about 3% of its mail\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /mailer\.example\.net/ }));
+    expect(screen.queryByText(/Usually fails/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Unnamed senders/ }));
+    expect(screen.getByText(/Usually fails less than 1% of its mail\./)).toBeInTheDocument();
+  });
+
   it("says so when the policy comes from the reports", async () => {
     serve(analysis({ current_policy: "quarantine", policy_source: "reports", published_record: { raw: null, lookup_failed: false } }));
     const first = renderWithAppProviders(<ProtectionTab />);

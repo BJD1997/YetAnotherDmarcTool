@@ -128,18 +128,20 @@ def _attention(judged, failing: list[watch.Failing], memory: Mapping, reviews, t
     return sorted(out.values(), key=lambda a: (-a["messages"], a["key"]))
 
 
-def _expected_loss(judged, policy: str, known: Mapping, today: date, window_days: int) -> float | None:
+def _expected_loss(judged, policy: str, known: Mapping, today: date, window_days: int) -> tuple[float | None, tuple[str, ...]]:
     """Messages of real senders a month that the next policy would hit, from
-    the what-if over the window. Senders that were fixed are left out."""
+    the what-if over the window, and the names of those senders, largest
+    first. Senders that were fixed are left out."""
     target = NEXT_POLICY.get(policy, policy)
     if target not in POLICIES:
-        return None
+        return None, ()
     days = [r.day for stream, _ in judged for r in stream.records]
     if not days:
-        return None
+        return None, ()
     span = min(window_days, (today - min(days)).days + 1)
-    lost = sum(state["messages"] for state in open_real(judged, target, known).values() if not state["fixed"])
-    return round(30 * lost / max(span, 1), 1)
+    lost = {key: state["messages"] for key, state in open_real(judged, target, known).items() if not state["fixed"]}
+    names = {stream.sender.key: stream.sender.name for stream, _ in judged}
+    return round(30 * sum(lost.values()) / max(span, 1), 1), tuple(names[key] for key in sorted(lost, key=lambda k: (-lost[k], k)))
 
 
 def analyse(
@@ -206,7 +208,8 @@ def analyse(
             **{name: value for name, value in options.items() if value is not None},
         )
 
-    decision = replace(decision, expected_loss=_expected_loss(judged, policy, known, today, window_days))
+    loss, loss_senders = _expected_loss(judged, policy, known, today, window_days)
+    decision = replace(decision, expected_loss=loss, loss_senders=loss_senders)
     new_memory = mem.update(
         memory,
         judged,
@@ -290,6 +293,7 @@ def to_dict(analysis: Analysis) -> dict:
             "policy": analysis.decision.policy,
             "reasons": list(analysis.decision.reasons),
             "expected_loss": analysis.decision.expected_loss,
+            "loss_senders": list(analysis.decision.loss_senders),
         },
         "new_senders": analysis.new_senders,
         "attention": analysis.attention,

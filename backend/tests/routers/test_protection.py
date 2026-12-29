@@ -354,13 +354,15 @@ async def test_protection_of_a_domain(api, published):
         "domain", "today", "window_days", "current_policy", "policy_since", "counts", "senders", "policies",
         "decision", "mode", "dns_changes_enabled", "has_dns_connection", "published_record", "proposed_record",
         "computed_at", "delegation", "hosted_configured", "policy_source", "latest_change", "can_apply", "cannot_apply_reason", "can_step_back", "reviews",
-        "new_senders",
+        "new_senders", "attention",
     }
     # The engine's memory is stored, not sent.
-    assert out["new_senders"] == []
+    assert out["new_senders"] == [] and out["attention"] == []
+    assert set(out["decision"]) == {"action", "policy", "reasons", "expected_loss", "loss_senders"}
+    assert all("baseline_rate" in sender for sender in out["senders"])
     async with owner_factory() as db:
         stored = (await db.execute(text("SELECT result FROM protection_analyses"))).scalar_one()
-    assert stored["memory"]["version"] == 1 and stored["memory"]["senders"]
+    assert stored["memory"]["version"] == 2 and stored["memory"]["senders"]
     assert (out["domain"], out["mode"], out["current_policy"], out["window_days"]) == ("shop.example.nl", "shadow", "none", 90)
     assert out["dns_changes_enabled"] is False and out["has_dns_connection"] is False
     assert out["published_record"] == {"raw": "v=DMARC1; p=none; rua=mailto:dmarc@example.nl", "lookup_failed": False}
@@ -657,6 +659,7 @@ async def test_a_first_record_always_has_a_report_address(api, hosted):
     assert out["decision"] == {
         "action": "hold", "policy": "none",
         "reasons": ["Set a report address first. A record without one would end the reports."],
+        "expected_loss": out["decision"]["expected_loss"], "loss_senders": [],
     }
     assert out["proposed_record"] is None and out["latest_change"] is None and await _rows(owner_factory) == []
 

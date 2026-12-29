@@ -129,3 +129,4 @@ class Decision:
     reasons: tuple[str, ...]
     # Messages of real senders a month the next policy is expected to hit.
     expected_loss: float | None = None
+    loss_senders: tuple[str, ...] = ()  # their names, largest first

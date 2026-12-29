@@ -92,6 +92,7 @@ def test_to_dict_shape():
     }
     assert out["decision"] == {
         "action": "hold", "policy": "none", "reasons": ["Fix Mailchimp first."], "expected_loss": None,
+        "loss_senders": [],
     }
     assert out["attention"] == []
 
@@ -457,10 +458,12 @@ def test_expected_loss_and_the_share_that_failed_before_are_shown():
     a = _run(records)
     out = to_dict(a)
     assert a.decision.action == "hold" and out["decision"]["expected_loss"] == 70.8  # 144 in 61 days
+    assert out["decision"]["loss_senders"] == ["Microsoft 365"]
     (m365,) = out["senders"]
     assert m365["baseline_rate"] == 0.0291
     clean = to_dict(_run([r for r in records if r.dmarc_pass]))
     assert clean["decision"]["expected_loss"] == 0.0 and clean["senders"][0]["baseline_rate"] == 0.0
+    assert clean["decision"]["loss_senders"] == []
 
 
 def test_a_low_rate_steps_back_one_step_at_a_time():

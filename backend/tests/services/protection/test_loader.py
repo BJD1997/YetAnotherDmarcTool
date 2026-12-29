@@ -118,6 +118,54 @@ async def test_mail_of_subdomains_without_a_row_comes_along(seeded):
     ]
 
 
+async def test_the_record_tags_of_the_report_come_along(seeded):
+    owner, app, domain = seeded
+    ip = new_ip()
+    add_row(owner, await add_report(owner, domain, days_ago=3), ip, count=2)
+    strict = await add_report(owner, domain, days_ago=2, policy="Reject", sp="None", adkim="S", aspf="s")
+    add_row(owner, strict, ip, count=3)
+    add_row(owner, strict, ip, count=4, header_from="News.Example.NL.")
+    await owner.commit()
+
+    records = {r.count: r for r in await loader.load_records(app, domain, since=SINCE)}
+    assert [(r.policy_p, r.policy_sp, r.policy_adkim, r.policy_aspf, r.subdomain) for _, r in sorted(records.items())] == [
+        ("none", None, None, None, False),
+        ("reject", "none", "s", "s", False),
+        ("reject", "none", "s", "s", True),
+    ]
+    # sp= covers the subdomain's mail, p= the domain's own.
+    assert [records[n].published for n in (2, 3, 4)] == ["none", "reject", "none"]
+
+
+async def test_rows_under_another_sp_or_alignment_stay_apart(seeded):
+    owner, app, domain = seeded
+    ip = new_ip()
+    for tags in ({}, {"sp": "none"}, {"sp": "reject"}, {"adkim": "s"}, {"aspf": "s"}, {"sp": "none"}):
+        add_row(owner, await add_report(owner, domain, days_ago=2, policy="reject", **tags), ip, count=5)
+    await owner.commit()
+
+    records = await loader.load_records(app, domain, since=SINCE)
+    assert sorted((r.policy_sp or "", r.policy_adkim or "", r.policy_aspf or "", r.count) for r in records) == [
+        ("", "", "", 5), ("", "", "s", 5), ("", "s", "", 5), ("none", "", "", 10), ("reject", "", "", 5),
+    ]
+
+
+async def test_a_subdomain_with_its_own_record_is_no_subdomain_row(seeded):
+    owner, app, domain = seeded
+    # The report is about news.example.nl itself: its p= applies, not the parent's sp=.
+    news = await add_report(owner, domain, about="news.example.nl", policy="reject", sp="none")
+    add_row(owner, news, new_ip(), count=4)
+    add_row(owner, news, new_ip(), count=6, header_from="deep.news.example.nl")
+    # Not a subdomain: only the name ends the same.
+    add_row(owner, await add_report(owner, domain, sp="none", policy="reject"), new_ip(), count=8, header_from="notexample.nl")
+    await owner.commit()
+
+    records = await loader.load_records(app, domain, since=SINCE)
+    assert sorted((r.count, r.subdomain, r.published) for r in records) == [
+        (4, False, "reject"), (6, True, "none"), (8, False, "reject"),
+    ]
+
+
 async def test_a_reverse_name_counts_only_when_it_points_back(seeded):
     owner, app, domain = seeded
     confirmed, unconfirmed, unknown = new_ip(), new_ip(), new_ip()

@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, Copy, RefreshCw } from "lucide-react"
 
 import type {
   DelegationStatus,
+  HitSender,
   PolicyChange,
   ProtectionAnalysis,
   ProtectionMode,
@@ -273,6 +274,23 @@ function decisionTitle(data: ProtectionAnalysis): { title: string; role: Role } 
   return { title: `Stay at p=${data.current_policy ?? "none"} for now`, role: "neutral" };
 }
 
+const NEXT_POLICY: Record<string, string> = { none: "quarantine", quarantine: "reject" };
+
+function nameList(names: string[]): string {
+  if (names.length <= 3) return names.join(names.length === 2 ? " and " : ", ").replace(/, ([^,]*)$/, " and $1");
+  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} others`;
+}
+
+/** What the next step up would cost; null when nothing or when there is no next step. */
+function lossText(data: ProtectionAnalysis): string | null {
+  const loss = data.decision.expected_loss ?? 0;
+  const next = NEXT_POLICY[data.current_policy ?? "none"];
+  if (loss <= 0 || !next || data.decision.action === "step_back") return null;
+  const n = loss < 1 ? 1 : Math.round(loss);
+  const from = data.decision.loss_senders?.length ? ` from ${nameList(data.decision.loss_senders)}` : "";
+  return `About ${n.toLocaleString()} ${n === 1 ? "message" : "messages"} a month${from} would be hit at p=${next}.`;
+}
+
 function DecisionCard({ domainId, data, canManage }: CardProps) {
   const [confirming, setConfirming] = useState(false);
   const apply = useApplyChange(domainId);
@@ -281,6 +299,7 @@ function DecisionCard({ domainId, data, canManage }: CardProps) {
   const record = data.proposed_record;
   const canApply = canManage && !!data.can_apply && !!change && !!record;
   const failed = apply.data?.status === "failed";
+  const loss = lossText(data);
 
   return (
     <section className="card" aria-labelledby="protect-decision">
@@ -297,6 +316,7 @@ function DecisionCard({ domainId, data, canManage }: CardProps) {
           ))}
         </ul>
       )}
+      {loss && <p className="secondary-text">{loss}</p>}
 
       {record && (
         <>
@@ -398,11 +418,24 @@ function ImpactCard({ data }: { data: ProtectionAnalysis }) {
   );
 }
 
+function hitWhy(sender: HitSender, domain: string): string {
+  if (sender.why === "failing") return "It passed before.";
+  if (sender.why === "own_name") return `A server named in ${domain}.`;
+  return "You approved it.";
+}
+
+function usualFailures(rate: number | null | undefined): string | null {
+  if (!rate || rate <= 0) return null;
+  const pct = Math.round(rate * 100);
+  return pct < 1 ? "Usually fails less than 1% of its mail." : `Usually fails about ${pct}% of its mail.`;
+}
+
 function SendersCard({ domainId, data, canManage }: CardProps) {
   const [open, setOpen] = useState<string | null>(null);
   const review = useReviewSender(domainId);
   const reviews = data.reviews ?? {};
   const newSenders = data.new_senders ?? [];
+  const hit = data.attention ?? [];
 
   return (
     <section className="card" aria-labelledby="protect-senders">
@@ -418,6 +451,19 @@ function SendersCard({ domainId, data, canManage }: CardProps) {
               <li key={sender.key}>
                 {sender.name}: {sender.messages.toLocaleString()} {sender.messages === 1 ? "message" : "messages"} failed, first
                 seen {sender.first_day}.
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {hit.length > 0 && (
+        <div className="alert alert--critical" role="status">
+          <strong>Hit by the current policy.</strong> Real mail that p={data.current_policy} stops, counted over the last 30 days:
+          <ul className="protect-reasons">
+            {hit.map((sender) => (
+              <li key={sender.key}>
+                {sender.name}: {sender.messages.toLocaleString()} {sender.messages === 1 ? "message" : "messages"}, since{" "}
+                {sender.since}. {hitWhy(sender, data.domain)}
               </li>
             ))}
           </ul>
@@ -464,6 +510,7 @@ function SenderRow({
   const verdict = VERDICTS[sender.verdict] ?? { label: sender.verdict, role: "neutral" as Role, hint: "" };
   const passPct = sender.volume > 0 ? Math.round((sender.passing / sender.volume) * 100) : null;
   const pooled = sender.key === POOL_KEY;
+  const usual = usualFailures(sender.baseline_rate);
   const panelId = `protect-sender-${sender.key.replace(/[^a-z0-9]+/gi, "-")}`;
 
   return (
@@ -499,6 +546,7 @@ function SenderRow({
           <p className="muted protect-row-meta">
             Seen on {sender.days_seen} {sender.days_seen === 1 ? "day" : "days"}
             {sender.first_day ? `, first ${sender.first_day}` : ""} · {sender.ips} {sender.ips === 1 ? "address" : "addresses"}
+            {usual ? ` · ${usual}` : ""}
           </p>
           {canManage && (
             <div className="field-row">

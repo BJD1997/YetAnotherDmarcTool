@@ -24,13 +24,15 @@ async def add_domain(db, org, name="example.nl", **fields) -> Domain:
     return domain
 
 
-async def add_report(db, domain, *, days_ago=1, reporter="google.com", policy="none", verified=None, about=None):
+async def add_report(db, domain, *, days_ago=1, reporter="google.com", policy="none", verified=None, about=None,
+                     sp=None, adkim=None, aspf=None):
     now = datetime.now(timezone.utc)
     begin = (now - timedelta(days=days_ago)).replace(hour=0, minute=0, second=0, microsecond=0)
     report = DmarcAggregateReport(
         organization_id=domain.organization_id, domain_id=domain.id, report_id=str(uuid.uuid4()), org_name=reporter,
         date_range_begin=begin, date_range_end=begin + timedelta(days=1), policy_published_domain=about or domain.name,
-        policy_p=policy, sender_verified=verified, received_at=now, created_at=now,
+        policy_p=policy, policy_sp=sp, policy_adkim=adkim, policy_aspf=aspf, sender_verified=verified, received_at=now,
+        created_at=now,
     )
     db.add(report)
     await db.flush()
