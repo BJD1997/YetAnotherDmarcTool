@@ -175,6 +175,10 @@ A failed update is reported in the updater job's run history (Azure Portal →
 `<namePrefix>-updater` → Execution history → logs). Migrations run first, so
 the app itself is only changed after they succeed.
 
+From v0.4.0-beta10, the updater installs each image by its digest, the exact
+build whose signature it checked. The portal then shows `@sha256:…` instead of
+the version; the admin console shows which version runs.
+
 **By redeploying:** re-run the deployment (button or CLI) with a new
 `imageTag` and the same parameters as before. This also applies template
 changes, not just the new images.
