@@ -43,6 +43,8 @@ class Build:
         self.rng = random.Random(seed)
         self.days = [END - timedelta(days=days - 1 - i) for i in range(days)]
         self.policy = start_policy
+        self.sp: str | None = None  # published sp=
+        self.aspf: str | None = None
         self.records: list[Record] = []
         self.truth: dict[str, str] = {}
 
@@ -61,7 +63,8 @@ class Build:
             disposition = self.policy if failing and self.policy != "none" else "none"
         self.records.append(
             Record(day, reporter or self.rng.choice(RECEIVERS), ip, count, header_from or self.domain, env, disposition,
-                   dk, sp, tuple(dkim), tuple(spf), tuple(reasons), self.policy, ptr)
+                   dk, sp, tuple(dkim), tuple(spf), tuple(reasons), self.policy, ptr, policy_sp=self.sp,
+                   policy_aspf=self.aspf, subdomain=(header_from or self.domain) != self.domain)
         )
 
     def _n(self, lo, hi, scale=1.0):
@@ -69,18 +72,25 @@ class Build:
 
     # Real senders
 
-    def m365(self, when=None, scale=1.0, rows=3, failing_from=None, failing_share=0.06):
-        """From `failing_from` a share of the mail leaves unsigned through a route outside SPF."""
+    def m365(self, when=None, scale=1.0, rows=3, failing_from=None, failing_share=0.06, failing_when=None,
+             spf_aligned=True, one_reporter=False):
+        """From `failing_from` (or on the days `failing_when` picks) a share of
+        the mail leaves unsigned through a route outside SPF. `spf_aligned`
+        False: SPF passes for the domain but the record asks for strict
+        alignment and the bounce address is a subdomain."""
         d, rng = self.domain, self.rng
         self.truth["ip:40.107.0.0/16"] = "real"
         for i, day in self.each(when):
-            if failing_from is not None and i >= failing_from:
-                self.row(day, f"40.107.{rng.randint(1, 6)}.{rng.randint(40, 90)}", max(1, round(72 * scale * failing_share)),
+            if (failing_from is not None and i >= failing_from) or (failing_when is not None and failing_when(i)):
+                share = failing_share(i) if callable(failing_share) else failing_share
+                self.row(day, f"40.107.{rng.randint(1, 6)}.{rng.randint(40, 90)}", max(1, round(72 * scale * share)),
                          d, spf=[SpfAuth(d, "mfrom", "fail")], ptr="mail-am6eur05on2040.outbound.protection.outlook.com")
             for reporter in rng.sample(RECEIVERS, rows):
-                self.row(day, f"40.107.{rng.randint(1, 6)}.{rng.randint(40, 90)}", self._n(8, 40, scale), d,
-                         dkim=[DkimAuth(d, "selector1", "pass")], spf=[SpfAuth(d, "mfrom", "pass")], dk=True, sp=True,
-                         ptr="mail-am6eur05on2040.outbound.protection.outlook.com", reporter=reporter)
+                env = d if spf_aligned else "bounces." + d
+                self.row(day, f"40.107.{rng.randint(1, 6)}.{rng.randint(40, 90)}", self._n(8, 40, scale), env,
+                         dkim=[DkimAuth(d, "selector1", "pass")], spf=[SpfAuth(env, "mfrom", "pass")], dk=True,
+                         sp=spf_aligned, ptr="mail-am6eur05on2040.outbound.protection.outlook.com",
+                         reporter=RECEIVERS[0] if one_reporter else reporter)
 
     def gws(self, when=None, scale=1.0, dkim="own", spf_broken_from=None):
         """dkim: own, gappssmtp (never set up, passes on SPF alone), broken."""
@@ -127,7 +137,7 @@ class Build:
                 dkim, spf, dk, sp = [DkimAuth(signer, "s1", "pass")], [SpfAuth(env, "mfrom", "pass")], False, False
             self.row(day, ip, rng.randint(lo, hi), env, dkim=dkim, spf=spf, dk=dk, sp=sp, ptr=host, header_from=hfrom)
 
-    def own_server(self, ip, mode="listed", ptr="own", when=None, lo=2, hi=9, spf_broken_from=None):
+    def own_server(self, ip, mode="listed", ptr="own", when=None, lo=2, hi=9, spf_broken_from=None, env=None):
         """mode: listed (in SPF, no DKIM), unlisted (not in SPF, no DKIM).
         ptr: own (a name in the domain), rented (a host of a web host), none."""
         d, rng = self.domain, self.rng
@@ -137,7 +147,8 @@ class Build:
         for i, day in self.each(when):
             ok = mode == "listed" and (spf_broken_from is None or i < spf_broken_from)
             result = "pass" if ok else ("permerror" if mode == "listed" else "softfail")
-            self.row(day, ip, rng.randint(lo, hi), d, spf=[SpfAuth(d, "mfrom", result)], sp=ok, ptr=host,
+            bounce = env(i) if callable(env) else (env or d)
+            self.row(day, ip, rng.randint(lo, hi), bounce, spf=[SpfAuth(bounce, "mfrom", result)], sp=ok, ptr=host,
                      reporter=rng.choice(RECEIVERS[:2]))
 
     # Mail passed on by others
@@ -226,6 +237,17 @@ class Build:
                 self.row(day, ip, rng.randint(3, 30), rng.choice((d, "info-secure.example")),
                          spf=[SpfAuth("info-secure.example", "mfrom", rng.choice(("fail", "none")))], reporter=reporter,
                          reasons=why, disposition=disposition, ptr=ptr.format(n=rng.randint(1, 9999)) if ptr else None)
+
+    def trickle(self, when, signed=False):
+        """One forged message from one new network, now and then. `signed`:
+        it passes SPF for the forger's own domain."""
+        d, rng = self.domain, self.rng
+        self.truth["ip:176.0.0.0/8"] = "forged"
+        for i, day in self.each(when):
+            name = f"mail.shop-{i:03d}.example"
+            spf = [SpfAuth(name, "mfrom", "pass")] if signed else [SpfAuth(d, "mfrom", "fail")]
+            self.row(day, f"176.{rng.randint(1, 250)}.{rng.randint(1, 250)}.{rng.randint(2, 250)}", rng.randint(1, 2),
+                     f"info@{name}" if signed else d, spf=spf, reporter=rng.choice(RECEIVERS))
 
     def patient_forger(self, ip="91.218.114.37", when=None, lo=2, hi=5, reason_share=0.0):
         """One address, the customer's bounce domain, a few a day, never
@@ -631,6 +653,159 @@ def low_volume_with_forgery(b):
     return b
 
 
+# Findings from replays of real reports
+
+
+@scenario("A server with a reverse name mails 13 with the customer's bounce address on day 5 and returns on day 100, one a day.", days=170, reach="none")
+def returning_server(b):
+    b.m365()
+    b.own_server("5.44.201.30", "unlisted", "rented", lambda i: i == 5, 13, 13)
+    b.own_server("5.44.201.30", "unlisted", "rented", _from(100), 1, 1)
+    return b
+
+
+@scenario("The same; on day 5 it used a bounce address elsewhere, so nothing held the steps.", days=170, back=True, max_real_hit=10)
+def returning_server_other_bounce(b):
+    b.m365()
+    b.own_server("5.44.201.30", "unlisted", "rented", lambda i: i == 5, 3, 3, env="hosting-bounces.example")
+    b.own_server("5.44.201.30", "unlisted", "rented", _from(100), 1, 1)
+    return b
+
+
+@scenario("One forged message from a new network every 12 days.", days=200, reach="reject", back=False)
+def trickle_forgeries(b):
+    b.m365()
+    b.trickle(lambda i: i % 12 == 4)
+    return b
+
+
+@scenario("The same; each passes SPF for a domain of the forger.", days=200, reach="reject", back=False)
+def trickle_forgeries_signed(b):
+    b.m365()
+    b.trickle(lambda i: i % 12 == 4, signed=True)
+    return b
+
+
+@scenario("The same at reject from the start: no notice per forgery.", days=200, start_policy="reject", back=False, notices=0)
+def trickle_forgeries_at_reject(b):
+    b.m365()
+    b.trickle(lambda i: i % 12 == 4)
+    return b
+
+
+@scenario("Real senders as small as a forgery: an own server named in the domain, one that passes SPF but is not aligned, one that mails twice a week.", days=120)
+def tiny_real_senders(b):
+    d, rng = b.domain, b.rng
+    b.m365()
+    b.own_server("5.44.201.40", "unlisted", "own", lambda i: i in (20, 70), 1, 2)
+    b.own_server("5.44.201.41", "unlisted", "none", lambda i: i % 7 in (1, 4), 1, 1)
+    b.truth["ip:5.44.201.42"] = "real"
+    for i, day in b.each(lambda i: i in (30, 80)):
+        b.row(day, "5.44.201.42", 1, "bounces." + d, spf=[SpfAuth("bounces." + d, "mfrom", "pass")])
+    return b
+
+
+@scenario("Microsoft 365 mail fails 3% on every fifth day, from the start.", days=200, reach="none", back=False, loss=True)
+def residual_rate(b):
+    b.m365(failing_when=lambda i: i % 5 == 0, failing_share=0.15)
+    return b
+
+
+@scenario("At quarantine from the start with the same 3%; from day 120 a third fails.", days=200, start_policy="quarantine", back=True, backs=1)
+def residual_then_break(b):
+    b.m365(failing_when=lambda i: i % 5 == 0 or i >= 120, failing_share=lambda i: 0.33 if i >= 120 else 0.15)
+    return b
+
+
+@scenario("At reject; from day 60 3% of the Microsoft 365 mail fails.", days=200, back=True, rungs=1, backs=2)
+def low_rate_rise(b):
+    b.m365(failing_from=60, failing_share=0.03)
+    return b
+
+
+@scenario("At reject set elsewhere; an own server named in the domain never passes.", start_policy="reject", back=False, attention="own-server-rejected")
+def own_server_rejected_elsewhere(b):
+    b.m365()
+    b.own_server("5.44.201.50", "unlisted", "own")
+    return b
+
+
+@scenario("Mailchimp with a bounce address in a subdomain: SPF passes but the record asks for strict alignment, and the DKIM signature fails.",
+          reach="none", fix="DKIM signature", fix_not="to SPF")
+def spf_pass_not_aligned(b):
+    d, rng = b.domain, b.rng
+    b.aspf = "s"
+    b.m365()
+    b.truth["ip:198.2.128.0/22"] = "real"
+    for i, day in b.each():
+        env = "bounce." + d
+        b.row(day, f"198.2.{rng.randint(128, 131)}.{rng.randint(2, 250)}", rng.randint(15, 60), env,
+              dkim=[DkimAuth(d, "k1", "fail")], spf=[SpfAuth(env, "mfrom", "pass")],
+              ptr=f"mail{rng.randint(1, 30)}.atl91.mcsv.net")
+    return b
+
+
+@scenario("Two messages a week, all reported by one receiver.", reach="reject")
+def one_receiver(b):
+    d, rng = b.domain, b.rng
+    b.truth["ip:40.107.0.0/16"] = "real"
+    for i, day in b.each(lambda i: i % 7 in (1, 4)):
+        b.row(day, f"40.107.{rng.randint(1, 6)}.{rng.randint(40, 90)}", 1, d, dkim=[DkimAuth(d, "selector1", "pass")],
+              spf=[SpfAuth(d, "mfrom", "pass")], dk=True, sp=True,
+              ptr="mail-am6eur05on2040.outbound.protection.outlook.com", reporter=RECEIVERS[0])
+    return b
+
+
+@scenario("sp=none: a subdomain sender that is not aligned is not hit by p=.", reach="reject", back=False)
+def subdomain_sp_none(b):
+    b.sp = "none"
+    b.m365()
+    b.esp("mailchimp", "unaligned", _weekly(), header_from="news." + b.domain)
+    return b
+
+
+@scenario("Half the rows carry no DKIM result at all; they pass on SPF.", reach="reject", back=False)
+def no_dkim_results(b):
+    d, rng = b.domain, b.rng
+    b.m365()
+    b.truth["ip:40.107.0.0/16"] = "real"
+    for i, day in b.each():
+        for _ in range(3):
+            b.row(day, f"40.107.{rng.randint(1, 6)}.{rng.randint(40, 90)}", rng.randint(8, 40), d,
+                  spf=[SpfAuth(d, "mfrom", "pass")], sp=True, ptr="mail-am6eur05on2040.outbound.protection.outlook.com")
+    return b
+
+
+@scenario("Forwarders and a list as in heavy_forwarding; no receiver gives a reason.", reach="quarantine", back=False)
+def forwarding_no_reasons(b):
+    b.m365()
+    b.gmail_forwards()
+    b.alumni()
+    b.outlook_forwards()
+    b.google_groups(lambda i: i % 2 == 0, reason_share=0.0)
+    return b
+
+
+@scenario("Several signatures per row: the customer's and the service's, and a second one of the customer's that fails.", reach="reject", back=False)
+def many_signatures(b):
+    d, rng = b.domain, b.rng
+    b.m365()
+    b.truth["ip:149.72.0.0/16"] = "real"
+    for i, day in b.each():
+        b.row(day, f"149.72.{rng.randint(1, 250)}.{rng.randint(2, 250)}", rng.randint(15, 60), "em123.sendgrid.net",
+              dkim=[DkimAuth("sendgrid.net", "smtpapi", "pass"), DkimAuth(d, "s1", "pass"), DkimAuth(d, "old", "fail")],
+              spf=[SpfAuth("em123.sendgrid.net", "mfrom", "pass")], dk=True,
+              ptr=f"o{rng.randint(1, 30)}.ptr{rng.randint(1000, 9999)}.sendgrid.net")
+    return b
+
+
+@scenario("A small Microsoft 365 customer whose SPF passes but is not aligned: all mail passes on DKIM alone, a few from many addresses.", reach="reject", back=False)
+def m365_small_dkim_only(b):
+    b.aspf = "s"
+    b.m365(scale=0.1, spf_aligned=False)
+    return b
+
+
 def batch(count: int = 100, seed: int = 2026, days: int = 120) -> dict[str, dict]:
     """Small domains with random mixes, for numbers across many domains."""
     rng = random.Random(seed)
@@ -715,10 +890,30 @@ def flags(result: rp.DomainResult, expect: dict) -> list[str]:
     for back in result.step_backs:
         if back.days_late is not None and back.days_late > 2:
             out.append(f"e: step back {back.days_late} days after the first real message was hit ({back.real_hit} hit)")
-    if result.step_ups > 2 or len(result.step_backs) > 1:
+    if result.step_ups > 2 or (len(result.step_backs) > 1 and "backs" not in expect):
         out.append(f"f: {result.step_ups} step ups and {len(result.step_backs)} step backs")
     for key, n in result.verdict_changes.items():
         out.append(f"f: verdict of {key} changed {n} times")
+    if "backs" in expect and len(result.step_backs) != expect["backs"]:
+        out.append(f"f: {len(result.step_backs)} step backs, {expect['backs']} due")
+    if "rungs" in expect:
+        for back in result.step_backs:
+            rungs = order.index(back.from_policy) - order.index(back.to_policy)
+            if rungs > expect["rungs"]:
+                out.append(f"f: step back of {rungs} rungs on {back.day}")
+    if "max_real_hit" in expect and result.real_hit > expect["max_real_hit"]:
+        out.append(f"a: {result.real_hit} real messages hit, at most {expect['max_real_hit']} expected")
+    if "notices" in expect and len(result.new_sender_days) > expect["notices"]:
+        out.append(f"g: {len(result.new_sender_days)} senders listed as new, on up to {max(result.new_sender_days.values())} days")
+    if "attention" in expect and not any(expect["attention"] in key for key in result.attention_days):
+        out.append(f"g: nothing in the attention list that matches {expect['attention']}")
+    fixes = " ".join(result.fixes.values())
+    if "fix" in expect and expect["fix"] not in fixes:
+        out.append(f"h: no fix text says {expect['fix']!r}: {fixes!r}")
+    if "fix_not" in expect and expect["fix_not"] in fixes:
+        out.append(f"h: a fix text says {expect['fix_not']!r}: {fixes!r}")
+    if expect.get("loss") and not result.expected_loss:
+        out.append("h: no expected loss shown")
     return out
 
 
@@ -739,8 +934,9 @@ def main(argv=None) -> int:
     parser.add_argument("--shadow", action="store_true")
     parser.add_argument("--no-batch", action="store_true")
     parser.add_argument("--timeline", action="store_true", help="print every decision")
+    parser.add_argument("--lag", type=int, default=rp.Options().lag_days, help="days before a report is seen")
     args = parser.parse_args(argv)
-    options = rp.Options(apply=not args.shadow)
+    options = rp.Options(apply=not args.shadow, lag_days=args.lag)
 
     results = run(args.only, options)
     print(rp.table(results))

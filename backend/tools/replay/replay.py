@@ -32,7 +32,7 @@ from pathlib import Path
 from app.services.protection import sender_map, watch
 from app.services.protection.engine import analyse
 from app.services.protection.naming import base_key, name_sender
-from app.services.protection.simulate import hit_verdict, is_spared
+from app.services.protection.simulate import applied_policy, hit_verdict, is_spared
 from app.services.protection.streams import POOL_KEY
 from app.services.protection.types import REAL, Record, Verdict
 
@@ -44,7 +44,7 @@ TRUTH_FILE = "truth.json"
 @dataclass(frozen=True)
 class Options:
     warmup_days: int = 14  # first decision on first day + this
-    lag_days: int = 1  # a report of day X is seen on X + lag
+    lag_days: int = 2  # a report of day X is seen on X + lag; most arrive two days after the period starts
     window_days: int = 90
     apply: bool = True  # False: shadow, the policy never changes
     # Reports after a step show the replayed policy, as real ones would.
@@ -182,6 +182,11 @@ class DomainResult:
     # Wrong verdicts on any day: {(sender key, truth, verdict): {...}}.
     wrong_verdicts: list[dict] = field(default_factory=list)
     verdict_changes: dict[str, int] = field(default_factory=dict)  # sender key -> changes, when > 2
+    new_sender_days: dict[str, int] = field(default_factory=dict)  # sender key -> days listed as new
+    attention_days: dict[str, int] = field(default_factory=dict)  # sender key -> days in the attention list
+    fixes: dict[str, str] = field(default_factory=dict)  # sender key -> fix text on the last day
+    baselines: dict[str, float] = field(default_factory=dict)  # sender key -> baseline rate on the last day
+    expected_loss: float | None = None  # of the last decision
 
     @property
     def reached(self) -> str:
@@ -206,12 +211,17 @@ def as_seen(record: Record, policy: str) -> Record:
         return replace(record, policy_p=policy)
     disposition = record.disposition
     if not record.dmarc_pass and not is_spared(record):
-        disposition = policy if policy in STRICT else "none"
+        applied = applied_policy(record, "", policy)
+        disposition = applied if applied in STRICT else "none"
     return replace(record, policy_p=policy, disposition=disposition)
 
 
 def would_hit(record: Record, policy: str) -> bool:
-    return policy in STRICT and not record.dmarc_pass and not is_spared(record)
+    return applied_policy(record, "", policy) in STRICT and not record.dmarc_pass and not is_spared(record)
+
+
+def _rank(policy: str) -> int:
+    return ("none", "quarantine", "reject").index(policy) if policy in STRICT else 0
 
 
 def _shape(reasons: tuple[str, ...]) -> tuple[str, ...]:
@@ -284,10 +294,9 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
             seen.append(as_seen(record, in_force[record.day][0]) if options.follow_policy else record)
             cursor += 1
 
-        # Every step up still in place is checked, the latest first, so one
-        # day can take back two steps.
+        # The watch on the latest step up still in place.
         action = None
-        while watches:
+        if watches:
             w = watches[-1]
             decided = watch.should_step_back(
                 judged_before=w["judged"],
@@ -298,26 +307,15 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
                 floor_messages=options.floor_messages,
                 floor_share=options.floor_share,
                 reviews=reviews,
+                origin_policy=watches[0]["previous"],
+                current_policy=policy,
             )
-            if decided is None:
-                break
-            watches.pop()
-            hits = [
-                r
-                for r in records
-                if w["stepped_on"] <= r.day <= day and truth.of(r)[0] == "real" and would_hit(r, in_force[r.day][0])
-            ]
-            first_hit = min((r.day for r in hits), default=None)
-            result.step_backs.append(
-                StepBack(
-                    day, policy, decided.policy, w["stepped_on"], decided.reasons, sum(r.count for r in hits),
-                    first_hit, (day - first_hit).days if first_hit else None,
-                )
-            )
-            result.timeline.append(Event(day, "step_back", decided.policy, decided.reasons))
-            policy, since = decided.policy, day + timedelta(days=1)
-            by_replay = bool(watches)
-            action = "step_back"
+            if decided is not None:
+                _note_back(result, records, truth, in_force, day, policy, decided, w["stepped_on"])
+                policy, since = decided.policy, day + timedelta(days=1)
+                watches = [x for x in watches if _rank(x["policy"]) <= _rank(policy)]
+                by_replay = bool(watches)
+                action = "step_back"
         if action is None:
             window_start = day - timedelta(days=options.window_days)
             analysis = analyse(
@@ -335,6 +333,10 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
             )
             memory = getattr(analysis, "memory", None)
             final = analysis
+            for sender in getattr(analysis, "new_senders", ()):
+                result.new_sender_days[sender["key"]] = result.new_sender_days.get(sender["key"], 0) + 1
+            for sender in getattr(analysis, "attention", ()):
+                result.attention_days[sender["key"]] = result.attention_days.get(sender["key"], 0) + 1
             _track_verdicts(analysis, truth, day, wrong, verdict_history, verdict_changes)
             verdicts_so_far.update(_verdicts_by_key(analysis.judged, truth))
             decision = analysis.decision
@@ -343,29 +345,16 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
                 result.timeline.append(Event(day, "step_up", decision.policy, decision.reasons))
                 result.step_ups += 1
                 tomorrow = day + timedelta(days=1)
-                watches.append({"judged": analysis.judged, "previous": policy, "stepped_on": tomorrow})
+                watches.append({"judged": analysis.judged, "previous": policy, "policy": decision.policy, "stepped_on": tomorrow})
                 step_views.append((tomorrow, dict(verdicts_so_far)))
                 policy, since, by_replay = decision.policy, tomorrow, True
             elif action == "step_back" and options.apply and policy in STRICT and decision.policy != policy:
-                # The engine's own watch: a known sender fails under a strict
-                # policy, also one the domain started with.
+                # The engine's own watch, also under a policy the domain started with.
                 stepped_on = watches[0]["stepped_on"] if watches else first
-                hits = [
-                    r
-                    for r in records
-                    if stepped_on <= r.day <= day and truth.of(r)[0] == "real" and would_hit(r, in_force[r.day][0])
-                ]
-                first_hit = min((r.day for r in hits), default=None)
-                result.step_backs.append(
-                    StepBack(
-                        day, policy, decision.policy, stepped_on, decision.reasons, sum(r.count for r in hits),
-                        first_hit, (day - first_hit).days if first_hit else None,
-                    )
-                )
-                result.timeline.append(Event(day, "step_back", decision.policy, decision.reasons))
+                _note_back(result, records, truth, in_force, day, policy, decision, stepped_on)
                 policy, since = decision.policy, day + timedelta(days=1)
-                watches.clear()
-                by_replay = False
+                watches = [x for x in watches if _rank(x["policy"]) <= _rank(policy)]
+                by_replay = bool(watches)
             else:
                 shape = (action, _shape(decision.reasons))
                 if shape != last_shape:
@@ -380,12 +369,30 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
     _score(result, records, truth, in_force, step_views)
     if truth.given and final is not None:
         result.confusion, result.unlabelled = _confusion(final, truth)
+    if final is not None:
+        result.fixes = {stream.sender.key: j.fix for stream, j in final.judged if j.fix}
+        result.baselines = dict(getattr(final, "baselines", {}))
+        result.expected_loss = getattr(final.decision, "expected_loss", None)
     result.wrong_verdicts = [
         {"sender": key, "truth": label, "verdict": verdict, **info}
         for (key, label, verdict), info in sorted(wrong.items(), key=lambda item: -item[1]["max_messages"])
     ]
     result.verdict_changes = {key: n for key, n in verdict_changes.items() if n > 2}
     return result
+
+
+def _note_back(result, records, truth, in_force, day, policy, decided, stepped_on) -> None:
+    hits = [
+        r for r in records if stepped_on <= r.day <= day and truth.of(r)[0] == "real" and would_hit(r, in_force[r.day][0])
+    ]
+    first_hit = min((r.day for r in hits), default=None)
+    result.step_backs.append(
+        StepBack(
+            day, policy, decided.policy, stepped_on, decided.reasons, sum(r.count for r in hits),
+            first_hit, (day - first_hit).days if first_hit else None,
+        )
+    )
+    result.timeline.append(Event(day, "step_back", decided.policy, decided.reasons))
 
 
 def _track_verdicts(analysis, truth: Truth, day: date, wrong: dict, history: dict, changes: Counter) -> None:
@@ -433,7 +440,7 @@ def _score(result: DomainResult, records, truth: Truth, in_force: dict, step_vie
         policy, by_replay = in_force[record.day]
         if record.dmarc_pass or label is None:
             continue
-        if policy not in STRICT:
+        if applied_policy(record, "", policy) not in STRICT:
             if label == "forged":
                 result.forged_let_through += record.count
             continue
@@ -671,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Replay the protection engine on a folder of aggregate reports.")
     parser.add_argument("folder")
     parser.add_argument("--json", dest="json_out", help="write the full result here")
-    parser.add_argument("--lag", type=int, default=1, help="days before a report is seen")
+    parser.add_argument("--lag", type=int, default=2, help="days before a report is seen")
     parser.add_argument("--warmup", type=int, default=14, help="days of reports before the first decision")
     parser.add_argument("--shadow", action="store_true", help="never change the policy")
     args = parser.parse_args(argv)
