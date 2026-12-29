@@ -235,3 +235,13 @@ def test_public_base_url_and_rate_limit_backend_are_checked():
     for bad in ({"public_base_url": "dmarc.example.com"}, {"rate_limit_backend": "postgress"}):
         with pytest.raises(ValueError):
             Settings(**bad)
+
+
+async def test_a_failing_resolver_is_named_with_host_and_port(monkeypatch):
+    async def fail(_name):
+        raise setup_checks.DnsLookupError("timed out")
+
+    monkeypatch.setattr(setup_checks, "resolve_mx", fail)
+    monkeypatch.setattr(settings, "dns_resolver_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "dns_resolver_port", 5335)
+    assert "DNS_RESOLVER_HOST=127.0.0.1, DNS_RESOLVER_PORT=5335 fail (timed out)" in await setup_checks.dns_problem()

@@ -1,7 +1,7 @@
 // deploy/azure/modules/apps.bicep
 // The api and worker container apps. Each runs the DNSSEC-validating Unbound
 // resolver as a sidecar (ACA has no UDP ingress, so DNS_RESOLVER_HOST=127.0.0.1
-// over the shared localhost). Secrets come from Key Vault via the user-assigned
+// over the shared localhost, on DNS_RESOLVER_PORT=5335). Secrets come from Key Vault via the user-assigned
 // identity. main.bicep makes this module depend on the migrate deploymentScript,
 // so the schema + dmarc_app role exist before these start.
 
@@ -203,14 +203,43 @@ var mailSourceSecrets = concat(deployHostedImapSecret ? [
 var apiFqdn = '${namePrefix}-api.${envDefaultDomain}'
 var publicBaseUrl = empty(publicBaseUrlOverride) ? 'https://${apiFqdn}' : publicBaseUrlOverride
 
-// resolver sidecar shared by both apps.
+// resolver sidecar shared by both apps. Port 5335: a container that isn't
+// root can't count on port 53 here. The image has a config and a binary for it.
+var resolverPort = 5335
 var resolverContainer = {
   name: 'resolver'
   image: resolverImage
+  command: [
+    'unbound-plain'
+  ]
+  args: [
+    '-d'
+    '-c'
+    '/etc/unbound/unbound-${resolverPort}.conf'
+  ]
   resources: {
     cpu: json('0.25')
     memory: '0.5Gi'
   }
+  probes: [
+    {
+      type: 'Liveness'
+      tcpSocket: {
+        port: resolverPort
+      }
+      initialDelaySeconds: 10
+      periodSeconds: 30
+    }
+    {
+      type: 'Startup'
+      tcpSocket: {
+        port: resolverPort
+      }
+      initialDelaySeconds: 1
+      periodSeconds: 2
+      failureThreshold: 30
+    }
+  ]
 }
 
 // --- api ---
@@ -261,6 +290,10 @@ var apiEnv = concat(
     {
       name: 'DNS_RESOLVER_HOST'
       value: '127.0.0.1'
+    }
+    {
+      name: 'DNS_RESOLVER_PORT'
+      value: string(resolverPort)
     }
     {
       name: 'RATE_LIMIT_BACKEND'
@@ -452,6 +485,10 @@ var workerEnv = concat(
     {
       name: 'DNS_RESOLVER_HOST'
       value: '127.0.0.1'
+    }
+    {
+      name: 'DNS_RESOLVER_PORT'
+      value: string(resolverPort)
     }
     {
       name: 'RATE_LIMIT_BACKEND'

@@ -46,7 +46,7 @@ button uses.
   app — internal, autoscales on the background-job queue depth (KEDA Postgres
   scaler, min 1 so a leader always exists). Both replica ceilings come from the
   sizing tier. Each runs a **DNSSEC Unbound resolver sidecar** (ACA has no UDP
-  ingress, so DNS is over `127.0.0.1`).
+  ingress, so DNS is over `127.0.0.1`, on port 5335).
 - **migrate job** — creates or updates the non-owner `dmarc_app` role (its
   password included), runs Alembic, bootstraps the platform admin. A
   `deploymentScript` runs it during deployment, before the apps start; the
@@ -171,6 +171,15 @@ the template once: that switches the job to the schedule and takes
 the identity off the api. Then delete that identity and the custom role
 "YetAnotherDmarcTool update trigger (<resource group>)": Azure keeps them
 after a redeploy.
+
+Deployed with a template from before v0.4.0-beta12? From v0.3.1 the resolver
+sidecar no longer runs as root, and on port 53 it then stops as soon as it
+starts, so the api and worker don't run. Redeploy the template once, with
+`imageTag` v0.4.0-beta12 or later, instead of **Update now**: the sidecar then
+listens on port 5335 and both apps get `DNS_RESOLVER_PORT=5335`. **Update
+now** only changes the images and keeps each container's command and
+settings, so it leaves the sidecar on port 53. After the redeploy it works as
+before. This template needs `imageTag` v0.4.0-beta12 or later.
 
 A failed update is reported in the updater job's run history (Azure Portal →
 `<namePrefix>-updater` → Execution history → logs). Migrations run first, so
