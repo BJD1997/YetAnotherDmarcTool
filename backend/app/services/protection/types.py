@@ -53,10 +53,23 @@ class Record:
     reasons: tuple[str, ...] = ()
     policy_p: str | None = None  # published policy at report time
     ptr: str | None = None  # forward-confirmed reverse name of source_ip, if known
+    policy_sp: str | None = None  # published sp=, if any
+    policy_adkim: str | None = None  # published alignment: r or s
+    policy_aspf: str | None = None
+    # header_from is a subdomain of the domain the policy was published for:
+    # sp= applies, when set.
+    subdomain: bool = False
 
     @property
     def dmarc_pass(self) -> bool:
         return self.dkim_aligned or self.spf_aligned
+
+    @property
+    def published(self) -> str | None:
+        """The published policy that covers this row."""
+        if self.subdomain and self.policy_sp:
+            return self.policy_sp
+        return self.policy_p
 
 
 @dataclass(frozen=True)
@@ -114,3 +127,5 @@ class Decision:
     action: str  # hold, step_up, step_back
     policy: str  # the policy the domain should have after this decision
     reasons: tuple[str, ...]
+    # Messages of real senders a month the next policy is expected to hit.
+    expected_loss: float | None = None

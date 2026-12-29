@@ -17,8 +17,11 @@ def is_spared(record: Record) -> bool:
 
 
 def applied_policy(record: Record, domain: str, policy: str) -> str:
-    """The policy a receiver would apply to this record. Today p= covers
-    everything; sp= and np= for subdomain mail belong here."""
+    """The policy a receiver would apply to this record when the domain's
+    p= is `policy`. Mail for a subdomain without a record of its own gets
+    sp= when the record has one; a change of p= leaves sp= as it is."""
+    if record.subdomain and record.policy_sp:
+        return record.policy_sp.lower()
     return policy
 
 

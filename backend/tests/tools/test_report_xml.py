@@ -50,3 +50,13 @@ def test_namespaced_report():
 def test_refuses(data):
     with pytest.raises(BadReport):
         parse_file(data)
+
+
+def test_reads_sp_alignment_and_subdomain_rows():
+    (r,) = parse_file(XML)
+    assert (r.policy_sp, r.policy_aspf, r.policy_adkim, r.subdomain) == (None, None, None, False)
+    doc = XML.replace(b"<p>none</p>", b"<p>reject</p><sp>None</sp><adkim>r</adkim><aspf>S</aspf>")
+    doc = doc.replace(b"<header_from>example.nl", b"<header_from>News.Example.nl")
+    (r,) = parse_file(doc)
+    assert (r.policy_sp, r.policy_aspf, r.policy_adkim, r.subdomain) == ("none", "s", "r", True)
+    assert r.published == "none"
