@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from app.services.protection import sender_map
-from app.services.protection.naming import name_sender
+from app.services.protection.naming import base_key, name_sender, service_name
 from app.services.protection.types import DkimAuth, Record, SenderName, SpfAuth
 
 OWN = "klant.nl"
@@ -22,16 +22,17 @@ def no_extra_file(tmp_path, monkeypatch):
     sender_map.set_map_dir(None)
 
 
-def rec(ip="192.0.2.1", ptr=None, spf=(), dkim=(), spf_result="pass", dkim_result="pass"):
+def rec(ip="192.0.2.1", ptr=None, spf=(), dkim=(), spf_result="pass", dkim_result="pass", aligned=True, envelope=None):
+    """`aligned`: the row passes DMARC through a signature of the customer."""
     return Record(
         day=date(2026, 12, 1),
         reporter="google.com",
         source_ip=ip,
         count=1,
         header_from=OWN,
-        envelope_from=None,
+        envelope_from=envelope,
         disposition="none",
-        dkim_aligned=False,
+        dkim_aligned=aligned,
         spf_aligned=False,
         dkim=tuple(DkimAuth(d, "s1", dkim_result) for d in dkim),
         spf=tuple(SpfAuth(d, "mfrom", spf_result) for d in spf),
@@ -184,6 +185,40 @@ def test_extra_file_names_a_sender(tmp_path, monkeypatch):
     sender_map.reload()
     assert named(spf=["bounce.flowmailer.net"]) == SenderName("svc:flowmailer", "Flowmailer", "SaaS", "spf")
     assert named(dkim=["outlook.com"]).key == "svc:microsoft 365"
+
+
+# --- the part of a service that shows nothing of the customer
+
+
+def test_service_mail_without_anything_of_the_customer_is_a_sender_of_its_own():
+    other = named(ptr="o1.ptr2567.sendgrid.net", spf=["sendgrid.net"], dkim=["sendgrid.net"], aligned=False)
+    assert other == SenderName("svc:sendgrid/other", "SendGrid (not set up for klant.nl)", "Marketing", "pattern")
+    assert base_key(other.key) == "svc:sendgrid" and service_name(other) == "SendGrid"
+    assert named(spf=["bounce.mcsv.net"], aligned=False).key == "svc:intuit mailchimp/other"
+
+
+def test_the_customers_own_account_keeps_the_service_key():
+    ptr = "o1.ptr2567.sendgrid.net"
+    assert named(ptr=ptr, aligned=True).key == "svc:sendgrid"
+    # A broken signature of the customer: their account, set up wrong.
+    assert named(ptr=ptr, dkim=["klant.nl"], dkim_result="fail", aligned=False).key == "svc:sendgrid"
+    assert named(ptr=ptr, dkim=["mail.klant.nl"], dkim_result="fail", aligned=False).key == "svc:sendgrid"
+    # A bounce address in the customer's domain.
+    assert named(ptr=ptr, aligned=False, envelope="bounce@em.klant.nl").key == "svc:sendgrid"
+    assert named(ptr=ptr, spf=["em.klant.nl"], spf_result="softfail", aligned=False).key == "svc:sendgrid"
+
+
+def test_look_alike_domain_is_not_the_customer():
+    ptr = "o1.ptr2567.sendgrid.net"
+    assert named(ptr=ptr, aligned=False, envelope="bounce@nietklant.nl").key == "svc:sendgrid/other"
+    assert named(ptr=ptr, dkim=["klant.nl.evil.example"], dkim_result="fail", aligned=False).key == "svc:sendgrid/other"
+
+
+def test_mailbox_providers_and_unknown_hosts_are_not_split():
+    assert named(ptr="mail-am6eur05on2101.outbound.protection.outlook.com", aligned=False).key == "svc:microsoft 365"
+    assert named(ptr="smtp12.ziggo.nl", aligned=False).key == "svc:ziggo"
+    assert named(ptr="mx.onbekend-bedrijf.nl", aligned=False).key == "onbekend-bedrijf.nl"
+    assert base_key("onbekend-bedrijf.nl") == "onbekend-bedrijf.nl"
 
 
 def test_works_without_parsedmarc_and_sqlalchemy():

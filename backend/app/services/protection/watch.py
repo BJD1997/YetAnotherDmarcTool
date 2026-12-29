@@ -1,8 +1,8 @@
 """Under a strict policy: does a known sender fail now?
 
-A known sender fails when, since the step or in the last WATCH_DAYS days,
-at least `floor_messages` more of its messages fail than its share before
-would give, and that is at least `floor_share` of its mail. Mail the sender
+A known sender fails when, since the step or over its latest days, at least
+`floor_messages` more of its messages fail than its share before would give,
+and that is at least `floor_share` of its mail. Mail the sender
 only passed on (see verdict.counts_as_passed_on) is left out, as the ladder
 leaves it out."""
 
@@ -15,7 +15,6 @@ from app.services.protection.streams import POOL_KEY
 from app.services.protection.types import REAL, Decision, Judgement, Record, Stream, Verdict
 from app.services.protection.verdict import counts_as_passed_on
 
-WATCH_DAYS = 7
 BASELINE_DAYS = 30  # what failed before is measured over this many days
 
 
@@ -26,7 +25,7 @@ class Failing:
     blocked: int
     total: int
     since: date  # first day of the days counted
-    recent: bool  # counted over the last WATCH_DAYS days, not since the step
+    recent: bool  # counted over the latest days only
     before: float  # share that failed before
 
 
@@ -53,13 +52,18 @@ def known_senders(
     return known
 
 
-def _counts(known: Mapping[str, str], records: Iterable[Record], domain: str) -> dict[str, dict[date, list[int]]]:
+def _counts(
+    known: Mapping[str, str], records: Iterable[Record], domain: str, streams: Iterable[Stream] | None = None
+) -> dict[str, dict[date, list[int]]]:
     """Per known sender and day: [messages, blocked]. Passed-on mail is left out."""
     from app.services.protection.naming import name_sender
 
+    if streams is None:
+        rows = ((name_sender(record, domain), record) for record in records)
+    else:
+        rows = ((stream.sender, record) for stream in streams for record in stream.records)
     out: dict[str, dict[date, list[int]]] = {}
-    for record in records:
-        sender = name_sender(record, domain)
+    for sender, record in rows:
         if sender.key not in known or counts_as_passed_on(sender.kind, record, domain):
             continue
         day = out.setdefault(sender.key, {}).setdefault(record.day, [0, 0])
@@ -90,34 +94,44 @@ def failing_known(
     records: Iterable[Record],
     domain: str,
     since: date,
-    today: date | None = None,
     baseline: Mapping[str, float] | None = None,
     floor_messages: int = 5,
     floor_share: float = 0.02,
-    recent_days: int = WATCH_DAYS,
+    streams: Iterable[Stream] | None = None,
+    latest: bool = False,
 ) -> list[Failing]:
-    """Known senders that fail from `since` on, largest first. Rows before
-    `since` give the share that failed before, unless `baseline` has it.
-    `today` defaults to the last day in the records."""
-    counts = _counts(known, records, domain)
-    if today is None:
-        today = max((day for days in counts.values() for day in days), default=since)
-    recent_from = max(since, today - timedelta(days=recent_days - 1))
-
+    """Known senders that fail from `since` on, largest first. Counted over
+    all days from `since`, and when that is under the floors over every run
+    of latest days, the shortest first: a break after weeks of clean mail
+    shows on its second day. Rows of the BASELINE_DAYS days before `since`
+    give the share that failed before, unless `baseline` has it. `streams`:
+    the same rows already grouped by sender, used instead of `records`.
+    `latest`: `since` is no step, only how far to look back; report the run
+    of latest days with the largest failing share."""
     found = []
-    for key, days in counts.items():
-        old = [n for day, n in days.items() if since - timedelta(days=BASELINE_DAYS) <= day < since]
+    for key, days in _counts(known, records, domain, streams).items():
         before = (baseline or {}).get(key)
         if before is None:
+            old = [n for day, n in days.items() if since - timedelta(days=BASELINE_DAYS) <= day < since]
             total_before = sum(n[0] for n in old)
             before = sum(n[1] for n in old) / total_before if total_before else 0.0
-        for start, recent in ((recent_from, True), (since, False)):
+
+        def over(start: date) -> Failing | None:
             rows = [n for day, n in days.items() if day >= start]
             total, blocked = sum(n[0] for n in rows), sum(n[1] for n in rows)
             more = blocked - before * total
             if total and more >= floor_messages and more / total >= floor_share:
-                found.append(Failing(key, known[key], blocked, total, start, recent and start != since, before))
-                break
+                return Failing(key, known[key], blocked, total, start, start != since, before)
+            return None
+
+        after = sorted((day for day in days if day >= since), reverse=True)
+        runs = list(filter(None, map(over, after)))
+        if latest:
+            hit = max(runs, key=lambda f: (round((f.blocked - before * f.total) / f.total, 3), f.total), default=None)
+        else:
+            hit = over(since) or (runs[0] if runs else None)
+        if hit:
+            found.append(hit)
     return sorted(found, key=lambda f: -f.blocked)
 
 
@@ -136,7 +150,6 @@ def should_step_back(
     floor_messages: int = 5,
     floor_share: float = 0.02,
     reviews: Mapping[str, str] | None = None,
-    today: date | None = None,
     origin_policy: str | None = None,
 ) -> Decision | None:
     return should_step_back_for_keys(
@@ -147,7 +160,6 @@ def should_step_back(
         stepped_on=stepped_on,
         floor_messages=floor_messages,
         floor_share=floor_share,
-        today=today,
         baseline=baseline_of(judged_before, stepped_on),
         origin_policy=origin_policy,
     )
@@ -162,7 +174,6 @@ def should_step_back_for_keys(
     stepped_on: date,
     floor_messages: int = 5,
     floor_share: float = 0.02,
-    today: date | None = None,
     baseline: Mapping[str, float] | None = None,
     origin_policy: str | None = None,
 ) -> Decision | None:
@@ -172,7 +183,7 @@ def should_step_back_for_keys(
     `origin_policy`: the policy before the first step up; when given the
     step back goes there at once, since quarantine hits the sender too."""
     failing = failing_known(
-        known=known, records=records_after, domain=domain, since=stepped_on, today=today, baseline=baseline,
+        known=known, records=records_after, domain=domain, since=stepped_on, baseline=baseline,
         floor_messages=floor_messages, floor_share=floor_share,
     )
     if not failing:

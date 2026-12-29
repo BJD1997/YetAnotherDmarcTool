@@ -391,3 +391,205 @@ def test_plain_failures_in_a_providers_stream_still_hold():
     d = run([provider([rec(count=200), fail(count=3)])])
     assert d.action == "hold"
     assert "Microsoft 365 is a known sender, but 3 of its 203 messages failed" in d.reasons[0]
+
+
+# --- round 3: failures with pauses, remembered senders, step backs, parked domains
+
+
+def test_sender_that_fails_once_a_month_is_not_fixed_by_two_clean_weeks():
+    """Mixed service: daily mail that passes, a monthly run that does not."""
+    monthly = [fail(days_ago=n, count=40) for n in (80, 50, 20)]
+    daily = [rec(days_ago=n, count=5) for n in range(1, 19)]
+    stream, _ = judged("Exact", Verdict.misconfigured, monthly + daily)
+    hits = {r.day: r.count for r in monthly}
+    assert fixed_since(stream, hits) is None
+    assert run([healthy(), judged("Exact", Verdict.misconfigured, monthly + daily)]).action == "hold"
+    # One failure, then clean for two weeks: fixed.
+    assert fixed_since(stream, {monthly[-1].day: 40}) is not None
+
+
+def test_remembered_pause_between_failures_counts():
+    stream, _ = judged("Exact", Verdict.misconfigured, [fail(days_ago=20, count=40)] + [rec(days_ago=n, count=5) for n in range(1, 19)])
+    hits = {stream.records[0].day: 40}
+    assert fixed_since(stream, hits) is not None
+    assert fixed_since(stream, hits, remembered_gap=90) is None
+    d = run([healthy(), (stream, Judgement(Verdict.misconfigured, 0.9, ()))], known={"exact": {"hit_gap": 90}})
+    assert d.action == "hold"
+
+
+def _other(records):
+    stream = Stream("example.nl", SenderName("svc:sendgrid/other", "SendGrid (not set up for example.nl)", "Marketing", "ptr"), records)
+    return stream, Judgement(Verdict.misconfigured, 0.7, (), "Turn on DKIM.")
+
+
+def _own_account(records, verdict=Verdict.yours):
+    return Stream("example.nl", SenderName("svc:sendgrid", "SendGrid", "Marketing", "ptr"), records), Judgement(verdict, 0.9, ())
+
+
+def test_part_not_set_up_is_fixed_by_the_clean_run_of_the_own_account():
+    old = _other([fail(days_ago=n, count=10) for n in range(20, 40)])
+    now = _own_account([rec(days_ago=n, count=10) for n in range(1, 20)])
+    d = run([healthy(), old, now])
+    assert d.action == "step_up"
+    assert d.reasons[-1].startswith("SendGrid (not set up for example.nl): fixed since")
+    assert run([healthy(), old]).action == "hold"
+    # An own account that is not yours proves nothing.
+    assert run([healthy(), old, _own_account(now[0].records, Verdict.unexplained)]).action == "hold"
+
+
+def test_other_account_that_keeps_coming_is_not_fixed_by_the_own_account():
+    """A forger's trickle through the same service every ten days."""
+    trickle = _other([fail(days_ago=n, count=2) for n in (45, 35, 25, 15, 5)])
+    now = _own_account([rec(days_ago=n, count=10) for n in range(1, 50)])
+    d = run([healthy(), trickle, now])
+    assert d.action == "hold"
+    assert d.reasons[0].startswith("SendGrid (not set up for example.nl) sent 10 messages that would be blocked")
+
+
+def test_misconfigured_sender_out_of_the_window_still_holds():
+    known = {
+        "exact": {"name": "Exact", "verdict": "misconfigured", "last": (TODAY - timedelta(days=120)).isoformat(),
+                  "open": (TODAY - timedelta(days=120)).isoformat(), "failed": 240},
+    }
+    d = run([healthy()], known=known)
+    assert d.action == "hold"
+    since = (TODAY - timedelta(days=120)).isoformat()
+    assert d.reasons == (
+        f"Exact last mailed on {since} and was never fixed: 240 messages failed the check. "
+        f"Open since {since}. Fix its setup, or block it if it is not yours.",
+    )
+    assert run([healthy()]).action == "step_up"
+
+
+def test_remembered_sender_stops_holding():
+    old = (TODAY - timedelta(days=401)).isoformat()
+    closed = {"exact": {"name": "Exact", "verdict": "misconfigured", "last": old, "open": old}}
+    assert run([healthy()], known=closed).action == "step_up"  # too long ago
+    recent = (TODAY - timedelta(days=120)).isoformat()
+    for m in (
+        {"name": "Exact", "verdict": "misconfigured", "last": recent},  # fixed or reviewed: not open
+        {"name": "Exact", "verdict": "forged", "last": recent, "open": recent},
+        {"name": "Vps", "verdict": "unexplained", "last": recent, "open": recent},  # seen once: the quiet rule holds
+        {"name": "Vps", "verdict": "unexplained", "last": recent, "open": recent, "gap": 30},  # away for 4 pauses
+    ):
+        assert run([healthy()], known={"k": m}).action == "step_up", m
+
+
+def test_unexplained_sender_that_came_back_before_holds_longer():
+    away = [healthy(), judged("Vps.example", Verdict.unexplained, [fail(days_ago=41, count=12)])]
+    assert run(away).action == "step_up"
+    d = run(away, known={"vps.example": {"gap": 30}})
+    assert d.action == "hold"  # 30 days between runs: expected back within 52
+    assert run(away, known={"vps.example": {"gap": 20}}).action == "step_up"
+    # Out of the window, a quarterly sender is still expected.
+    last = (TODAY - timedelta(days=100)).isoformat()
+    known = {"vps.example": {"name": "Vps.example", "verdict": "unexplained", "last": last, "open": last, "gap": 92, "failed": 12}}
+    d = run([healthy()], known=known)
+    assert d.action == "hold"
+    assert d.reasons[0].startswith(f"Vps.example last mailed on {last} and came back before after 92 days")
+
+
+def test_long_hold_says_since_when():
+    opened = (TODAY - timedelta(days=45)).isoformat()
+    streams = [healthy(), judged("Vps.example", Verdict.unexplained, [fail(count=12)])]
+    d = run(streams, known={"vps.example": {"open": opened}})
+    assert d.reasons[0].endswith(f"approve or block it first. This has held the domain back since {opened}.")
+    fresh = run(streams, known={"vps.example": {"open": (TODAY - timedelta(days=5)).isoformat()}})
+    assert fresh.reasons[0].endswith("approve or block it first.")
+    wrong = [healthy(), judged("Mailchimp", Verdict.misconfigured, [fail(count=5)], fix="Sign for example.nl.")]
+    d = run(wrong, known={"mailchimp": {"open": opened}})
+    assert d.reasons[0].endswith(f"This has held the domain back since {opened}. Fix it, or block it if it is not yours.")
+
+
+def _back(days_ago=20, causes=None):
+    return {"day": (TODAY - timedelta(days=days_ago)).isoformat(), "from": "quarantine", "to": "none",
+            "causes": causes if causes is not None else {"mailchimp": "Mailchimp"}}
+
+
+def test_no_step_up_after_a_step_back_until_the_cause_runs_clean():
+    still_quiet = [healthy(), judged("Mailchimp", Verdict.yours, [rec(days_ago=n, count=5) for n in range(1, 10)])]
+    d = run(still_quiet, last_step_back=_back())
+    assert d.action == "hold"
+    assert d.reasons[0] == (
+        f"Stepped back on {(TODAY - timedelta(days=20)).isoformat()} because Mailchimp failed. "
+        "No new step until Mailchimp has mailed for 14 days without failures."
+    )
+    clean = [healthy(), judged("Mailchimp", Verdict.yours, [rec(days_ago=n, count=5) for n in range(1, 20)])]
+    assert run(clean, last_step_back=_back()).action == "step_up"
+    assert run(still_quiet).action == "step_up"
+
+
+def test_cause_that_went_silent_holds_for_a_while_only():
+    assert run([healthy()], last_step_back=_back(days_ago=20)).action == "hold"
+    assert run([healthy()], last_step_back=_back(days_ago=91)).action == "step_up"
+    assert run([healthy()], last_step_back=_back(causes={})).action == "step_up"
+
+
+def test_cause_that_fails_again_starts_the_clean_run_again():
+    again = [rec(days_ago=n, count=5) for n in range(1, 20)] + [fail(days_ago=6, count=3)]
+    d = run([healthy(), judged("Mailchimp", Verdict.forwarded, again)], last_step_back=_back())
+    assert d.action == "hold" and d.reasons[0].startswith("Stepped back on")
+
+
+def _forgeries(days):
+    return judged("Scattered", Verdict.forged, [fail(days_ago=n, count=6) for n in days])
+
+
+def test_parked_domain_steps_up_on_the_usual_schedule():
+    d = run([_forgeries(range(1, 60, 3))])
+    assert (d.action, d.policy) == ("step_up", "quarantine")
+    assert d.reasons == (
+        "Nobody mails for this domain: the reports of the last 90 days show only 120 likely forged messages on 20 days.",
+    )
+    assert run([_forgeries(range(1, 60, 3))], policy="quarantine").policy == "reject"
+    held = run([_forgeries(range(1, 60, 3))], since=TODAY - timedelta(days=3))
+    assert held.action == "hold" and held.reasons == ("p=none has been in place for 3 of 14 days.",)
+
+
+def test_parked_needs_a_month_of_nothing_but_forgeries():
+    d = run([_forgeries(range(1, 20))])
+    assert d.action == "hold"
+    assert d.reasons == ("No mail of real senders in the reports of the last 90 days.",)
+    assert run([]).action == "hold"  # no reports at all
+
+
+def test_domain_with_a_remembered_real_sender_is_not_parked():
+    """A seasonal sender out of the window, or one that was never fixed."""
+    day = (TODAY - timedelta(days=150)).isoformat()
+    assert run([_forgeries(range(1, 60, 3))], known={"shop": {"yours": day, "last": day}}).action == "hold"
+    assert run([_forgeries(range(1, 60, 3)), judged("Vps.example", Verdict.unexplained, [fail(days_ago=50)])]).action == "hold"
+
+
+def test_small_unknown_senders_hold_unless_the_owner_allows():
+    """The default stays: never step up with an unexplained sender."""
+    stray = judged("Vps.example", Verdict.unexplained, [fail(days_ago=n, count=1) for n in (3, 13, 23)])
+    wrong = judged("SendGrid", Verdict.misconfigured, [fail(days_ago=n, count=1) for n in (3, 13)])
+    streams = [healthy(1000), stray, wrong]
+    assert run(streams).action == "hold"
+    d = run(streams, tolerate_share=0.01)
+    assert d.action == "step_up"
+    assert "Vps.example: 3 messages that never pass, too few to wait for. Stepping up blocks them." in d.reasons
+    assert "SendGrid: 2 messages that never pass, too few to wait for. Stepping up blocks them." in d.reasons
+
+
+def test_tolerance_has_limits():
+    stray = judged("Vps.example", Verdict.unexplained, [fail(count=30)])
+    assert run([healthy(1000), stray], tolerate_share=0.01).action == "hold"  # 3% of the real mail
+    # Approved by the operator: a real sender, always waited for.
+    wrong = judged("SendGrid", Verdict.misconfigured, [fail(count=2)])
+    assert run([healthy(1000), wrong], tolerate_share=0.01, reviews={"sendgrid": "approved"}).action == "hold"
+    # Part of it passes: somebody set it up.
+    mixed = judged("Vps.example", Verdict.unexplained, [fail(count=2), rec(count=1)])
+    assert run([healthy(1000), mixed], tolerate_share=0.01).action == "hold"
+    # Measured against mail that passes, so a forger cannot raise the bar with failing mail.
+    noise = judged("Flood", Verdict.misconfigured, [fail(count=5000)])
+    assert run([healthy(100), stray, noise], tolerate_share=0.01).action == "hold"
+
+
+def test_spf_only_google_workspace_is_told_where_to_turn_on_dkim():
+    gws = judged("Google Workspace", Verdict.yours, [rec(count=80, dkim=False, spf=True)], kind="Email Provider")
+    d = run([gws], policy="quarantine")
+    assert d.reasons == (
+        "Google Workspace passes on SPF alone. Forwarded copies of its mail would be rejected. "
+        "Turn on DKIM signing for example.nl in Google Workspace (Admin console: Apps, Google Workspace, Gmail, Authenticate email).",
+    )

@@ -119,3 +119,86 @@ def test_scattered_pool_never_triggers_a_step_back():
         assert should_step_back(
             judged_before=before_step, records_after=after, domain="example.nl", previous_policy="none", stepped_on=STEP
         ) is None
+
+
+# --- round 3: latest days, what failed before, passed-on mail
+
+
+def test_break_long_after_the_step_shows_on_its_second_day():
+    """6% starts to fail after 80 clean days: not diluted by the clean mail."""
+    clean = [rec(M365, 70, days_after=n) for n in range(80)]
+    leak = [rec(M365, 4, passes=False, disposition="reject", days_after=n) for n in (80, 81)]
+    assert check(clean + leak[:1]) is None  # 4 messages: under the floor
+    d = check(clean + [rec(M365, 70, days_after=80), rec(M365, 70, days_after=81)] + leak)
+    assert d.reasons == (
+        f"Microsoft 365 had 8 of 148 messages fail the check since {(STEP + timedelta(days=80)).isoformat()}; "
+        "it passed before the change.",
+    )
+
+
+def test_one_stray_failure_a_week_never_adds_up_over_the_latest_days():
+    rows = [rec(M365, 300, days_after=n) for n in range(60)]
+    rows += [rec(M365, 1, passes=False, disposition="reject", days_after=n) for n in range(0, 60, 7)]
+    assert check(rows) is None
+
+
+def test_what_failed_before_the_step_is_not_held_against_it():
+    stream, judgement = before(M365, "Microsoft 365", Verdict.yours)
+    stream.records.append(rec(M365, 5, passes=False, days_after=-5))  # 5 of 105 failed before
+    same = [rec(M365, 200), rec(M365, 10, passes=False, disposition="quarantine")]
+    kwargs = dict(domain="example.nl", previous_policy="none", stepped_on=STEP)
+    assert should_step_back(judged_before=[(stream, judgement)], records_after=same, **kwargs) is None
+    worse = [rec(M365, 200), rec(M365, 40, passes=False, disposition="quarantine")]
+    d = should_step_back(judged_before=[(stream, judgement)], records_after=worse, **kwargs)
+    assert d.reasons == ("Microsoft 365 had 40 of 240 messages fail the check since 2026-12-10; 5% failed before.",)
+
+
+def test_rows_before_the_step_give_the_share_that_failed_before():
+    from app.services.protection.watch import should_step_back_for_keys
+
+    kwargs = dict(known={M365: "Microsoft 365"}, domain="example.nl", previous_policy="none", stepped_on=STEP)
+    earlier = [rec(M365, 95, days_after=-3), rec(M365, 5, passes=False, days_after=-3)]
+    after = [rec(M365, 190), rec(M365, 10, passes=False, disposition="quarantine")]
+    assert should_step_back_for_keys(records_after=after, **kwargs) is not None
+    assert should_step_back_for_keys(records_after=earlier + after, **kwargs) is None
+    assert should_step_back_for_keys(records_after=after, baseline={M365: 0.05}, **kwargs) is None
+    # Older than the days that count as before.
+    old = [rec(M365, 5, passes=False, days_after=-40)]
+    assert should_step_back_for_keys(records_after=old + after, **kwargs) is not None
+
+
+def test_step_back_can_go_to_the_policy_before_the_first_step():
+    d = check([rec(M365, 50, passes=False, disposition="reject")], origin_policy="none")
+    assert d.policy == "none"
+    d = should_step_back(
+        judged_before=BEFORE, records_after=[rec(M365, 50, passes=False)], domain="example.nl",
+        previous_policy="quarantine", stepped_on=STEP,
+    )
+    assert d.policy == "quarantine"
+
+
+def test_mail_a_mailbox_provider_passed_on_is_not_the_sender_failing(monkeypatch):
+    """The ladder leaves it out of the real hits; the watch must too, or the
+    domain steps up and back forever."""
+    from app.services.protection.types import DkimAuth
+
+    stub = types.ModuleType("app.services.protection.naming")
+    stub.name_sender = lambda record, own_domain: SenderName(record.source_ip, record.source_ip, "Email Provider", "ptr")
+    monkeypatch.setitem(sys.modules, "app.services.protection.naming", stub)
+
+    def copy(count, dkim):
+        return Record(STEP + timedelta(days=1), "google.com", M365, count, "example.nl", "example.nl", "quarantine", False, False, dkim=dkim)
+
+    broken = (DkimAuth("example.nl", "s1", "fail"),)
+    assert check([rec(M365, 100), copy(30, broken)]) is None
+    # Without any sign of forwarding it is the sender itself.
+    assert check([rec(M365, 100), copy(30, ())]) is not None
+
+
+def test_failing_known_takes_streams():
+    from app.services.protection.watch import failing_known
+
+    stream = Stream("example.nl", SenderName("k", "Shop", None, "spf"), [rec("x", 20), rec("x", 6, passes=False)])
+    (f,) = failing_known(known={"k": "Shop"}, records=(), domain="example.nl", since=STEP, streams=[stream])
+    assert (f.key, f.blocked, f.total, f.before) == ("k", 6, 26, 0.0)
+    assert failing_known(known={"other": "X"}, records=(), domain="example.nl", since=STEP, streams=[stream]) == []

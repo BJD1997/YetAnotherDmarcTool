@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import date
 
 from app.services.protection.types import REAL, DayHit, Judgement, Record, Simulation, Stream, Verdict
-from app.services.protection.verdict import FORWARDER_KINDS, has_forwarding_evidence
+from app.services.protection.verdict import counts_as_passed_on
 
 POLICIES = ("quarantine", "reject")
 
@@ -32,11 +32,7 @@ def hit_verdict(stream: Stream, judgement: Judgement, record: Record) -> Verdict
     """What a hit on this record counts as. A mailbox provider both sends the
     customer's mail and passes on other mail; failing mail with the customer's
     broken signature in such a `yours` stream is the passed-on part."""
-    if (
-        judgement.verdict == Verdict.yours
-        and stream.sender.kind in FORWARDER_KINDS
-        and has_forwarding_evidence(record, stream.domain)
-    ):
+    if judgement.verdict == Verdict.yours and counts_as_passed_on(stream.sender.kind, record, stream.domain):
         return Verdict.forwarded
     return judgement.verdict
 

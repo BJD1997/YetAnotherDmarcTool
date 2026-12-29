@@ -413,7 +413,7 @@ def test_pool_of_many_networks_is_forged():
     j = judge(pool(27, count=12))
     assert j.verdict is Verdict.forged
     assert j.reasons[0] == (
-        "324 messages from 27 separate networks without a server name, none seen on more than 2 days, "
+        "324 messages from 27 separate networks without a server name, each together with others, none seen on more than 2 days, "
         "none passing any check for any domain."
     )
     assert j.fix is None
@@ -454,3 +454,187 @@ def test_plural_forms():
     )
     rest = judge(stream(M365, [aligned(0, count=9), plain(0, "40.107.1.1"), plain(1, "40.107.1.1")]))
     assert "The remaining 2 messages failed" in rest.reasons[1]
+
+
+# --- round 3: reasons that prove nothing, forwarders, strict policies, memory
+
+
+def test_local_policy_alone_does_not_make_a_forger_forwarded():
+    """A receiver's own exception says nothing about who sent the mail."""
+    records = [rec(d, "91.218.114.37", 4, env=DOMAIN, spf=[OWN_SPF_FAIL], reasons=["local_policy"]) for d in range(30)]
+    j = judge(stream(SenderName("ip:91.218.114.0/24", "91.218.114.0/24", None, "ip"), records))
+    assert j.verdict is Verdict.unexplained
+    assert features(stream(UNNAMED, records)).fail_reasoned == 0
+
+
+def test_local_policy_counts_at_a_forwarder_or_with_the_own_broken_signature():
+    at_forwarder = [rec(d, f"209.85.160.{d}", 2, reasons=["local_policy"]) for d in range(6)]
+    assert features(stream(GOOGLE, at_forwarder)).fail_reasoned == 12
+    assert judge(stream(GOOGLE, at_forwarder)).verdict is Verdict.forwarded
+    broken = [rec(d, "203.0.113.5", 2, dkim=[OWN_FAIL], reasons=["local_policy"]) for d in range(6)]
+    assert features(stream(UNNAMED, broken)).fail_reasoned == 12
+
+
+def test_forwarded_and_mailing_list_still_count_everywhere():
+    records = [plain(d, "203.0.113.5", 3, reasons=["forwarded"]) for d in range(5)]
+    assert judge(stream(UNNAMED, records)).verdict is Verdict.forwarded
+
+
+UNI = SenderName("svc:university", "University", "Education", "ptr")
+
+
+def _alumni(unsigned=3, signed=6, per_row=2, days=10):
+    rows = []
+    for d in range(days):
+        rows += [rec(d, f"130.89.{d}.{i}", per_row, env=DOMAIN, dkim_ok=True, dkim=[OWN_PASS], spf=[OWN_SPF_FAIL]) for i in range(signed)]
+        rows += [rec(d, f"130.89.{d}.{100 + i}", per_row, env=DOMAIN, spf=[OWN_SPF_FAIL]) for i in range(unsigned)]
+    return rows
+
+
+def test_forwarder_passing_on_unsigned_mail_of_an_own_server():
+    j = judge(stream(UNI, _alumni()))
+    assert j.verdict is Verdict.forwarded
+    assert "does not sign" in j.reasons[1]
+
+
+def test_unsigned_mail_is_not_forwarded_without_the_signed_mail_next_to_it():
+    assert judge(stream(UNI, _alumni(signed=0))).verdict is Verdict.unexplained
+    # Under a fifth of the stream passes: too little to show what the forwarder does.
+    assert judge(stream(UNI, _alumni(unsigned=30, signed=6))).verdict is Verdict.unexplained
+
+
+def test_a_forger_at_a_forwarder_in_large_numbers_is_not_forwarded():
+    assert judge(stream(UNI, _alumni(unsigned=3, per_row=40))).verdict is not Verdict.forwarded
+
+
+def test_unsigned_mail_from_a_sender_that_is_no_forwarder_is_not_forwarded():
+    vps = SenderName("vps.example", "vps.example", None, "ptr")
+    assert judge(stream(vps, _alumni())).verdict is not Verdict.forwarded
+
+
+def test_unsigned_mail_under_a_foreign_bounce_address_is_not_forwarded():
+    rows = [r for r in _alumni() if r.dmarc_pass]
+    rows += [rec(d, f"130.89.{d}.{100 + i}", 2, env="x.example", spf=[SpfAuth("x.example", "mfrom", "fail")]) for d in range(10) for i in range(3)]
+    assert judge(stream(UNI, rows)).verdict is Verdict.unexplained
+
+
+GWS = SenderName("svc:google workspace", "Google Workspace", "Email Provider", "pattern")
+DEFAULT_SIG = DkimAuth("example-nl.20230601.gappssmtp.com", "20230601", "pass")
+
+
+def test_default_workspace_signature_shows_passed_on_mail():
+    from app.services.protection.verdict import counts_as_passed_on, has_forwarding_evidence
+
+    copy = rec(0, "209.85.208.9", 2, env=DOMAIN, dkim=[DEFAULT_SIG], spf=[OWN_SPF_FAIL])
+    assert has_forwarding_evidence(copy, DOMAIN)
+    assert counts_as_passed_on("Email Provider", copy, DOMAIN)
+    assert not counts_as_passed_on("Marketing", copy, DOMAIN)
+    j = judge(stream(GWS, [rec(d, f"209.85.208.{d}", 2, env=DOMAIN, dkim=[DEFAULT_SIG], spf=[OWN_SPF_FAIL]) for d in range(6)]))
+    assert j.verdict is Verdict.forwarded
+
+
+def test_default_signature_of_another_workspace_proves_nothing():
+    from app.services.protection.verdict import has_forwarding_evidence
+
+    for name in ("other-nl.20230601.gappssmtp.com", "example-nl.gappssmtp.com.evil.example", "xexample-nl.20230601.gappssmtp.com"):
+        copy = rec(0, "209.85.208.9", 2, env=DOMAIN, dkim=[DkimAuth(name, "s", "pass")], spf=[OWN_SPF_FAIL])
+        assert not has_forwarding_evidence(copy, DOMAIN, forwarder=False)
+    failed = rec(0, "209.85.208.9", 2, dkim=[DkimAuth("example-nl.20230601.gappssmtp.com", "s", "fail")])
+    assert not has_forwarding_evidence(failed, DOMAIN, forwarder=False)
+
+
+def test_local_policy_is_no_forwarding_evidence_without_a_forwarder():
+    from app.services.protection.verdict import has_forwarding_evidence
+
+    row = plain(0, reasons=["local_policy"])
+    assert not has_forwarding_evidence(row, DOMAIN, forwarder=False)
+    assert has_forwarding_evidence(row, DOMAIN)
+
+
+ZIGGO = SenderName("svc:ziggo", "Ziggo", "ISP", "ptr")
+
+
+def _home_lines(day, n=20, p="none", disp="none"):
+    return [plain(day, f"84.{day}.{i}.9", 5, p=p, disp=disp, ptr=f"{i}-dynamic.ziggo.nl") for i in range(n)]
+
+
+def test_home_line_botnet_stays_forged_after_the_step():
+    """Blocks under a strict policy are not the receivers' choice; the earlier ones still count."""
+    before = _home_lines(0, disp="reject") + _home_lines(1, disp="quarantine")
+    after = [r for d in (20, 21, 40, 41, 60, 61) for r in _home_lines(d, p="quarantine", disp="quarantine")]
+    assert judge(stream(ZIGGO, before)).verdict is Verdict.forged
+    assert judge(stream(ZIGGO, before + after)).verdict is Verdict.forged
+    # Only mail under the strict policy left in the window.
+    j = judge(stream(ZIGGO, after))
+    assert j.verdict is Verdict.forged
+    assert "on one day" in " ".join(j.reasons)
+
+
+def test_one_home_line_under_a_strict_policy_is_not_forged():
+    """A small sender mailing from a line at home, maybe on a changing address."""
+    one = [plain(d, f"84.1.{d}.9", 30, p="quarantine", disp="quarantine", ptr="x-dynamic.ziggo.nl") for d in range(12)]
+    assert judge(stream(ZIGGO, one)).verdict is Verdict.unexplained
+    same = [plain(d, "84.1.1.9", 30, p="quarantine", disp="quarantine", ptr="x-dynamic.ziggo.nl") for d in range(12)]
+    assert judge(stream(ZIGGO, same)).verdict is Verdict.unexplained
+
+
+def test_unblocked_mail_under_none_is_not_forged_by_later_strict_blocks():
+    """Receivers let it through while they could choose: a new server looks the same."""
+    before = _home_lines(0) + _home_lines(1)
+    after = _home_lines(20, p="reject", disp="reject")
+    assert judge(stream(ZIGGO, before + after)).verdict is Verdict.unexplained
+
+
+RENTED = SenderName("static.1.2.3.4.clients.host.example", "static.1.2.3.4.clients.host.example", "Web Host", "ptr")
+
+
+def _monthly(days):
+    return [rec(d, "5.44.201.17", 100, env=DOMAIN, spf=[OWN_SPF_FAIL], ptr=RENTED.key) for d in days]
+
+
+def test_monthly_sender_keeps_its_verdict_when_days_leave_the_window():
+    assert judge(stream(RENTED, _monthly((0, 30, 60)))).verdict is Verdict.misconfigured
+    two_left = stream(RENTED, _monthly((30, 60)))
+    assert judge(two_left).verdict is Verdict.unexplained
+    assert judge(two_left, known={RENTED.key: {"days": 3}}).verdict is Verdict.misconfigured
+    assert features(two_left, seen_days=3).days_ever == 3 and features(two_left).days_ever == 2
+
+
+def test_remembered_days_do_not_make_a_forger_real():
+    """Days seen are no evidence for an unnamed burst that receivers block."""
+    burst = [plain(0, f"203.0.113.{i}", 40, disp="reject") for i in range(4)]
+    assert judge(stream(UNNAMED, burst), known={UNNAMED.key: {"days": 40}}).verdict is Verdict.forged
+
+
+OTHER = SenderName("svc:sendgrid/other", "SendGrid (not set up for example.nl)", "Marketing", "pattern")
+
+
+def _unaligned(days=10):
+    return [
+        rec(d, "167.89.1.1", 5, env="bounce.sendgrid.net", dkim=[DkimAuth("sendgrid.net", "s1", "pass")],
+            spf=[SpfAuth("sendgrid.net", "mfrom", "pass")], ptr="o1.ptr1.sendgrid.net")
+        for d in range(days)
+    ]
+
+
+def test_other_account_at_a_service_is_misconfigured_until_reviewed():
+    j = judge(stream(OTHER, _unaligned()))
+    assert j.verdict is Verdict.misconfigured
+    assert "came from SendGrid under its own name" in j.reasons[0]
+    assert j.fix.startswith("If you send through SendGrid, turn on DKIM signing")
+
+
+def test_blocking_a_service_blocks_its_other_part_and_approving_does_not_approve_it():
+    s = stream(OTHER, _unaligned())
+    assert judge(s, {"svc:sendgrid": "blocked"}).verdict is Verdict.forged
+    assert judge(s, {"svc:sendgrid": "approved"}).reasons[0] != "You approved this sender."
+    assert judge(s, {"svc:sendgrid/other": "approved"}).reasons[0] == "You approved this sender."
+    assert judge(s, {"svc:sendgrid": "blocked", "svc:sendgrid/other": "approved"}).verdict is Verdict.misconfigured
+
+
+def test_where_to_turn_on_dkim():
+    from app.services.protection.verdict import dkim_howto
+
+    assert dkim_howto("Google Workspace", DOMAIN).startswith("Turn on DKIM signing for example.nl in Google Workspace")
+    assert dkim_howto("Microsoft 365", DOMAIN).startswith("Turn on DKIM signing for example.nl in Microsoft 365")
+    assert dkim_howto("Webshop", DOMAIN) is None

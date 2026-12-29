@@ -102,8 +102,45 @@ def test_network_that_comes_back_stays_its_own_stream(by_network):
     recurring = [frag("203.0.113.9", day=d, count=1) for d in (0, 10, 20)]
     two_days = [frag("203.0.114.9", day=d, count=1) for d in (0, 10)]
     result = streams.build_streams("example.nl", scattered + recurring + two_days)
+    assert keys(result) == ["pool:unnamed", "ip:203.0.113.0/24", "ip:203.0.114.0/24"]
+    assert result[0].volume == 20
+
+
+def test_two_days_in_a_row_with_others_on_both_is_a_fragment(by_network):
+    records = [frag(f"198.18.{n}.7", day=d) for n in range(4) for d in (0, 1)]
+    assert keys(streams.build_streams("example.nl", records)) == ["pool:unnamed"]
+
+
+def test_network_that_came_alone_is_never_pooled(by_network):
+    """A server of the customer on its one run. More forgeries on other days
+    do not turn it into one of them."""
+    alone = [frag("203.0.113.9", day=3, count=20)]
+    assert keys(streams.build_streams("example.nl", alone)) == ["ip:203.0.113.0/24"]
+    bursts = [frag(f"198.{18 + d}.{n}.7", day=d) for n in range(6) for d in (0, 9)]
+    result = streams.build_streams("example.nl", alone + bursts)
     assert keys(result) == ["pool:unnamed", "ip:203.0.113.0/24"]
-    assert result[0].volume == 22
+    # One other network on its day is not a burst either.
+    result = streams.build_streams("example.nl", alone + bursts + [frag("203.0.200.9", day=3)])
+    assert "ip:203.0.113.0/24" in keys(result) and "ip:203.0.200.0/24" in keys(result)
+
+
+def test_forgers_cannot_stay_out_of_the_pool_by_coming_on_many_days(by_network):
+    """Each network once, a few every day: still one group."""
+    records = [frag(f"198.{18 + d}.{n}.7", day=d) for d in range(10) for n in range(3)]
+    assert keys(streams.build_streams("example.nl", records)) == ["pool:unnamed"]
+
+
+def test_network_remembered_from_before_came_back(by_network):
+    from datetime import date
+
+    burst = [frag(f"198.18.{n}.7", day=5) for n in range(6)]
+    result = streams.build_streams("example.nl", burst, first_seen={"ip:198.18.2.0/24": date(2026, 9, 1)})
+    assert keys(result) == ["pool:unnamed", "ip:198.18.2.0/24"]
+    # Remembered from these same days: nothing new.
+    same = streams.build_streams("example.nl", burst, first_seen={"ip:198.18.2.0/24": date(2026, 12, 6)})
+    assert keys(same) == ["pool:unnamed"]
+    day_before = streams.build_streams("example.nl", burst, first_seen={"ip:198.18.2.0/24": date(2026, 12, 5)})
+    assert keys(day_before) == ["pool:unnamed"]
 
 
 def test_anything_passing_keeps_a_network_out(by_network):
@@ -139,15 +176,33 @@ def test_own_bounce_address_or_fake_signature_keeps_nothing_out(by_network):
 
 
 def test_one_off_server_without_any_identity_hides_in_the_pool(by_network):
-    """The stated limit: a yearly run from a server with no name, SPF or DKIM."""
+    """The stated limit: a small run from a server with no name, SPF or DKIM,
+    on a day forgers are busy."""
     forgers = [frag(f"198.18.{n}.7") for n in range(10)]
-    yearly_run = [frag("203.0.113.9", count=300, envelope_from="example.nl")]
-    assert keys(streams.build_streams("example.nl", forgers + yearly_run)) == ["pool:unnamed"]
+    small_run = [frag("203.0.113.9", count=30, envelope_from="example.nl")]
+    assert keys(streams.build_streams("example.nl", forgers + small_run)) == ["pool:unnamed"]
     # Reviewed, it is judged by itself.
-    kept = streams.build_streams("example.nl", forgers + yearly_run, keep={"ip:203.0.113.0/24": "approved"})
-    assert keys(kept) == ["ip:203.0.113.0/24", "pool:unnamed"]
+    kept = streams.build_streams("example.nl", forgers + small_run, keep={"ip:203.0.113.0/24": "approved"})
+    assert keys(kept) == ["pool:unnamed", "ip:203.0.113.0/24"]
     # Alone, it is not pooled.
-    assert keys(streams.build_streams("example.nl", yearly_run)) == ["ip:203.0.113.0/24"]
+    assert keys(streams.build_streams("example.nl", small_run)) == ["ip:203.0.113.0/24"]
+
+
+def test_run_of_mail_under_the_own_bounce_address_stays_out(by_network):
+    """An invoice run from a forgotten server, on a day forgers are busy."""
+    forgers = [frag(f"198.18.{n}.7") for n in range(10)]
+    run = [frag("203.0.113.9", count=streams.OWN_RUN_MIN_MESSAGES, envelope_from="billing@example.nl")]
+    assert keys(streams.build_streams("example.nl", forgers + run)) == ["ip:203.0.113.0/24", "pool:unnamed"]
+    # Under another bounce address it is one of the many.
+    other = [frag("203.0.113.9", count=300, envelope_from="x@other.example")]
+    assert keys(streams.build_streams("example.nl", forgers + other)) == ["pool:unnamed"]
+
+
+def test_many_addresses_with_a_little_each_are_no_run(by_network):
+    """A forger cannot leave the pool by spreading a run over a network."""
+    forgers = [frag(f"198.18.{n}.7") for n in range(10)]
+    spread = [frag(f"203.0.113.{i}", count=10, envelope_from="example.nl") for i in range(1, 30)]
+    assert keys(streams.build_streams("example.nl", forgers + spread)) == ["pool:unnamed"]
 
 
 def test_kept_networks_do_not_count_towards_the_pool(by_network):

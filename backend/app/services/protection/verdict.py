@@ -6,8 +6,9 @@ customer's own badly set up mail. It is judged misconfigured, so real mail
 is never called forged; the operator confirms the sender.
 
 Limit: a one-off server of the customer with no name, no SPF and no DKIM
-has no identity at all. Among scattered forgeries it is judged with them;
-big receivers already refuse such mail.
+has no identity at all. On a day scattered forgeries come in it is judged
+with them, unless it sends a run of mail under the customer's bounce
+address or was seen before; big receivers already refuse such mail.
 
 Only forged and forwarded let a stricter policy through, so those two need
 evidence. A doubt ends in unexplained."""
@@ -19,15 +20,19 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.services.protection import sender_map
+from app.services.protection.naming import SERVICE_KINDS, base_key, service_name
 from app.services.protection.streams import FRAGMENT_MAX_DAYS, POOL_KEY, POOL_MIN_NETWORKS, network_of
 from app.services.protection.types import Judgement, Record, Stream, Verdict
 
 # Kinds that pass on other people's mail.
 FORWARDER_KINDS = frozenset({"Email Provider", "ISP", "Education"})
-# Kinds a customer sends through. A pass for any other domain proves nothing:
-# anybody can publish SPF for a domain of their own.
-SERVICE_KINDS = frozenset({"Marketing", "SaaS", "Email Security", "Finance", "Technology", "MSP", "MSSP"})
-FORWARD_REASONS = frozenset({"forwarded", "mailing_list", "trusted_forwarder", "local_policy"})
+# SERVICE_KINDS (from naming): kinds a customer sends through. A pass for any
+# other domain proves nothing: anybody can publish SPF for a domain of their own.
+# Reasons with which a receiver says the mail was passed on.
+FORWARD_REASONS = frozenset({"forwarded", "mailing_list", "trusted_forwarder"})
+# Says only that the receiver made an exception. It counts as passed on when
+# the sender is a forwarder or the customer's own broken signature is there.
+WEAK_FORWARD_REASON = "local_policy"
 
 YOURS_SHARE = 0.98  # clean
 MOSTLY_SHARE = 0.80  # still yours, the failing rest is named
@@ -45,6 +50,7 @@ BLOCKED_SHARE = 0.3  # receivers blocking by their own choice
 NO_AUTH_SHARE = 0.95
 FORGED_MAX_PASS = 0.02
 FORGED_SCORE = 5
+ONCE_EACH = 1.2  # address-days per address: nearly every address seen once
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,10 @@ class Features:
     first_day: date | None
     last_day: date | None
     top_day_share: float  # share of the volume on the busiest day
+    fail_default_sig: int = 0  # signed with the default key of the customer's own Google Workspace
+    fail_under_none: int = 0  # failing mail reported under p=none: the receiver decided by itself
+    peak_ips: int = 0  # most addresses seen on one day
+    days_ever: int = 0  # days seen, with those remembered from before the window
 
     @property
     def pass_share(self) -> float:
@@ -83,7 +93,7 @@ class Features:
 
     @property
     def burst(self) -> bool:
-        return self.volume >= BURST_MIN_VOLUME and (self.days <= 2 or self.top_day_share >= BURST_TOP_DAY)
+        return self.volume >= BURST_MIN_VOLUME and (max(self.days, self.days_ever) <= 2 or self.top_day_share >= BURST_TOP_DAY)
 
     @property
     def steady(self) -> bool:
@@ -92,6 +102,11 @@ class Features:
     @property
     def small_numbers(self) -> bool:
         return self.ips >= MANY_IPS and self.volume <= SMALL_PER_IP_DAY * self.ip_days
+
+    @property
+    def scattered(self) -> bool:
+        """Several addresses at once, nearly none of them seen again."""
+        return self.peak_ips >= MANY_IPS and self.ip_days <= ONCE_EACH * self.ips
 
 
 def _clean(host: str | None) -> str:
@@ -119,18 +134,65 @@ def _other_auth(record: Record, own: str) -> list[str]:
     return [d for d in spf + dkim if d and not _is_own(d, own)]
 
 
-def has_forwarding_evidence(record: Record, domain: str) -> bool:
-    """The receiver said so, or the customer's own DKIM signature is there but broken."""
-    if FORWARD_REASONS.intersection(record.reasons):
-        return True
-    own = _clean(domain)
+def _default_sig(record: Record, own: str) -> bool:
+    """A passing signature of <domain with dashes>.<date>.gappssmtp.com: the
+    key Google Workspace signs with until DKIM is set up. Only the customer's
+    own Workspace can make it."""
+    prefix = own.replace(".", "-") + "."
+    return any(
+        a.result == "pass" and _clean(a.domain).endswith(".gappssmtp.com") and _clean(a.domain).startswith(prefix)
+        for a in record.dkim
+    )
+
+
+def _own_sig_broken(record: Record, own: str) -> bool:
     own_sigs = [a for a in record.dkim if _is_own(_clean(a.domain), own)]
     return bool(own_sigs) and not any(a.result == "pass" for a in own_sigs)
 
 
-def features(stream: Stream) -> Features:
+def has_forwarding_evidence(record: Record, domain: str, forwarder: bool = True) -> bool:
+    """The receiver said so, the customer's own DKIM signature is there but
+    broken, or the mail carries the default signature of the customer's
+    Google Workspace. `forwarder`: the sender is of a kind that passes on mail;
+    without it a bare local_policy says nothing."""
+    if FORWARD_REASONS.intersection(record.reasons):
+        return True
+    own = _clean(domain)
+    if _own_sig_broken(record, own) or _default_sig(record, own):
+        return True
+    return forwarder and WEAK_FORWARD_REASON in record.reasons
+
+
+def counts_as_passed_on(kind: str | None, record: Record, domain: str) -> bool:
+    """Failing mail from a sender that also passes on mail, with a sign of
+    forwarding: the passed-on part, not the sender's own mail failing. The
+    ladder and the watch both count with this."""
+    return kind in FORWARDER_KINDS and not record.dmarc_pass and has_forwarding_evidence(record, domain)
+
+
+def dkim_howto(name: str, domain: str) -> str | None:
+    """Where to turn on DKIM at the two big mailbox providers."""
+    lowered = name.lower()
+    if "google" in lowered:
+        return (
+            f"Turn on DKIM signing for {domain} in Google Workspace "
+            "(Admin console: Apps, Google Workspace, Gmail, Authenticate email)."
+        )
+    if "microsoft" in lowered or "outlook" in lowered:
+        return (
+            f"Turn on DKIM signing for {domain} in Microsoft 365 "
+            "(Defender portal: Email authentication settings, DKIM)."
+        )
+    return None
+
+
+def features(stream: Stream, seen_days: int = 0) -> Features:
+    """`seen_days`: days the sender was seen in all, when more is remembered
+    than the stream holds."""
     own = _clean(stream.domain)
     sender_is_service = stream.sender.key.startswith("svc:") and stream.sender.kind in SERVICE_KINDS
+    forwarder = stream.sender.kind in FORWARDER_KINDS
+    ips_per_day: dict[date, set[str]] = {}
     n: Counter[str] = Counter()
     per_day: Counter[date] = Counter()
     services: Counter[str] = Counter()
@@ -144,6 +206,7 @@ def features(stream: Stream) -> Features:
         reporters.add(r.reporter)
         ips.add(r.source_ip)
         ip_days.add((r.source_ip, r.day))
+        ips_per_day.setdefault(r.day, set()).add(r.source_ip)
         own_sigs = [a for a in r.dkim if _is_own(_clean(a.domain), own)]
         own_pass = any(a.result == "pass" for a in own_sigs)
         if own_pass:
@@ -159,14 +222,18 @@ def features(stream: Stream) -> Features:
         fail_ips[r.source_ip] += c
         if own_sigs and not own_pass:
             n["fail_own_dkim"] += c
-        if FORWARD_REASONS.intersection(r.reasons):
+        if FORWARD_REASONS.intersection(r.reasons) or (
+            WEAK_FORWARD_REASON in r.reasons and (forwarder or (own_sigs and not own_pass))
+        ):
             n["fail_reasoned"] += c
+        if _default_sig(r, own):
+            n["fail_default_sig"] += c
         if "mailing_list" in r.reasons:
             n["fail_mailing_list"] += c
         other = _other_auth(r, own)
         if other:
             n["fail_other_auth"] += c
-            service = stream.sender.name if sender_is_service else next(filter(None, map(_service, other)), None)
+            service = service_name(stream.sender) if sender_is_service else next(filter(None, map(_service, other)), None)
             if service:
                 n["fail_service_auth"] += c
                 services[service] += c
@@ -177,6 +244,8 @@ def features(stream: Stream) -> Features:
             n["fail_envelope_own"] += c
         if _is_own(_clean(r.ptr), own):
             n["fail_ptr_own"] += c
+        if (r.policy_p or "none") == "none":
+            n["fail_under_none"] += c
         if r.policy_p == "none" and r.disposition in ("quarantine", "reject"):
             n["fail_blocked"] += c
 
@@ -207,6 +276,10 @@ def features(stream: Stream) -> Features:
         first_day=min(per_day) if per_day else None,
         last_day=max(per_day) if per_day else None,
         top_day_share=max(per_day.values()) / volume if volume else 0.0,
+        fail_default_sig=n["fail_default_sig"],
+        fail_under_none=n["fail_under_none"],
+        peak_ips=max((len(v) for v in ips_per_day.values()), default=0),
+        days_ever=max(len(per_day), seen_days),
     )
 
 
@@ -233,7 +306,7 @@ def _most(part: int, whole: int) -> bool:
 
 
 def _fix(stream: Stream, f: Features, sure: bool) -> str:
-    domain, name = stream.domain, f.service or stream.sender.name
+    domain, name = stream.domain, f.service or service_name(stream.sender)
     if _most(f.fail_service_auth, f.failing):
         return (
             f"{'In' if sure else 'If you send through'} {name}, turn on DKIM signing for {domain}, "
@@ -242,7 +315,7 @@ def _fix(stream: Stream, f: Features, sure: bool) -> str:
     if _most(f.fail_envelope_own, f.failing) or _most(f.fail_ptr_own, f.failing):
         where = ", ".join(f.fail_ips) + (" and others" if f.ips > len(f.fail_ips) else "")
         return f"{'Add' if sure else 'If this is your server, add'} {where} to the SPF record of {domain}, or have the server sign with DKIM for {domain}."
-    return f"Have {name} sign with DKIM for {domain}, or add its servers to SPF."
+    return dkim_howto(name, domain) or f"Have {name} sign with DKIM for {domain}, or add its servers to SPF."
 
 
 def _reviewed(stream: Stream, f: Features, review: str | None) -> Judgement | None:
@@ -278,7 +351,7 @@ def _passing(stream: Stream, f: Features) -> Judgement | None:
     how = f"{f.dkim_aligned:,} with your DKIM signature, {f.spf_aligned:,} from servers in your SPF"
     if f.pass_share >= YOURS_SHARE or (f.failing <= 1 and f.passing >= SMALL_STREAM_PASSES):
         return Judgement(Verdict.yours, _confidence(0.95, f.volume), (f"{_of(f.passing, f.volume)} passed DMARC ({how}).", _spread(f)))
-    if _most(f.fail_reasoned, f.failing) or _most(f.fail_own_dkim, f.failing) or kind in FORWARDER_KINDS:
+    if _most(f.fail_reasoned, f.failing) or _most(f.fail_own_dkim + f.fail_default_sig, f.failing) or kind in FORWARDER_KINDS:
         rest = f"The remaining {_plural(f.failing, 'message')} failed and looked passed on by {name}, not sent by you."
     else:
         rest = f"The remaining {_plural(f.failing, 'message')} failed; a stricter policy blocks such mail."
@@ -310,7 +383,40 @@ def _forwarded(stream: Stream, f: Features) -> Judgement | None:
                 *_mixed_note(f),
             ),
         )
-    if forwarder and _most(f.fail_other_auth, f.failing) and f.small_numbers and f.days >= MIN_DAYS:
+    if _most(f.fail_default_sig, f.failing) and forwarder:
+        return Judgement(
+            Verdict.forwarded,
+            _confidence(0.75, f.volume),
+            (
+                f"{_of(f.fail_default_sig, f.failing)} that failed carried the default signature of your own Google Workspace.",
+                f"{name} passed it on: you sent it, and SPF failed on the way.",
+                _spread(f),
+                *_mixed_note(f),
+            ),
+        )
+    # A forwarder keeps the bounce address. Mail of a server of the customer
+    # that does not sign arrives with nothing to check; the signed mail next
+    # to it shows what the forwarder does.
+    if (
+        forwarder
+        and f.small_numbers
+        and f.days_ever >= MIN_DAYS
+        and f.passing >= MIXED_SHARE * f.volume
+        and f.dkim_only >= MOSTLY_SHARE * f.passing
+        and not f.fail_other_auth
+        and _most(f.fail_envelope_own + f.fail_own_dkim, f.failing)
+    ):
+        return Judgement(
+            Verdict.forwarded,
+            _confidence(0.55, f.volume),
+            (
+                f"{_of(f.dkim_only, f.volume)} passed only through your own DKIM signature: {name} passes on mail you sent to its users.",
+                f"The {_plural(f.failing, 'message')} that failed came the same way, in small numbers from many addresses, "
+                "without a signature that holds: mail of a server of yours that does not sign.",
+                _spread(f),
+            ),
+        )
+    if forwarder and _most(f.fail_other_auth, f.failing) and f.small_numbers and f.days_ever >= MIN_DAYS:
         return Judgement(
             Verdict.forwarded,
             _confidence(0.55, f.volume),
@@ -346,7 +452,7 @@ def _misconfigured(stream: Stream, f: Features) -> Judgement | None:
         )
     if sender.kind in FORWARDER_KINDS:
         return None
-    confirmed_server = sender.source != "ip" and f.days >= MIN_DAYS and f.ips <= SERVER_MAX_IPS
+    confirmed_server = sender.source != "ip" and f.days_ever >= MIN_DAYS and f.ips <= SERVER_MAX_IPS
     if _most(f.fail_envelope_own, f.failing) and confirmed_server and not f.burst and f.fail_blocked < BLOCKED_SHARE * f.failing:
         return result(
             0.6,
@@ -357,7 +463,7 @@ def _misconfigured(stream: Stream, f: Features) -> Judgement | None:
     if f.passing >= MIXED_SHARE * f.volume:
         return result(
             0.6,
-            f"{_of(f.passing, f.volume)} passed DMARC, so you use {sender.name}.",
+            f"{_of(f.passing, f.volume)} passed DMARC, so you use {service_name(sender)}.",
             f"The remaining {_plural(f.failing, 'message')} failed: part of what you send there is not set up for {stream.domain}.",
             _spread(f),
         )
@@ -367,23 +473,37 @@ def _misconfigured(stream: Stream, f: Features) -> Judgement | None:
 def _forged(stream: Stream, f: Features) -> Judgement | None:
     if f.passing > FORGED_MAX_PASS * f.volume or f.fail_service_auth or f.fail_ptr_own or _most(f.fail_own_dkim, f.failing):
         return None
-    # Without receivers blocking it themselves, a new server of the customer looks the same.
-    if f.fail_blocked < BLOCKED_SHARE * f.failing:
+    if f.fail_default_sig:
         return None
-    score, reasons = 2, [f"Receivers already blocked {_of(f.fail_blocked, f.failing)} by their own choice."]
-    if f.fail_no_auth >= NO_AUTH_SHARE * f.failing:
+    no_auth = f.fail_no_auth >= NO_AUTH_SHARE * f.failing
+    unnamed, access = stream.sender.source == "ip", stream.sender.kind == "ISP"
+    if f.fail_under_none:
+        # Without receivers blocking it themselves, a new server of the customer looks the same.
+        if f.fail_blocked < BLOCKED_SHARE * f.fail_under_none:
+            return None
+        score, reasons = 2, [f"Receivers already blocked {_of(f.fail_blocked, f.fail_under_none)} by their own choice."]
+    elif no_auth and access and f.scattered:
+        # Under a strict policy every receiver blocks, so their own choice does
+        # not show. One server is never on several home lines at once.
+        score, reasons = 2, []
+    else:
+        return None
+    if no_auth:
         score += 2
         reasons.append(f"{_of(f.fail_no_auth, f.failing)} passed no check for any domain.")
-    if stream.sender.source == "ip":
+    if unnamed:
         score += 2
         reasons.append("The servers have no confirmed name.")
-    elif stream.sender.kind == "ISP":
+    elif access:
         score += 1
         reasons.append(f"The servers are on an access network ({stream.sender.name}).")
-    if f.burst:
+    if f.scattered:
+        score += 1
+        reasons.append(f"Up to {_plural(f.peak_ips, 'address')} on one day, nearly none seen again: {_plural(f.ips, 'address')} on {_plural(f.days, 'day')}.")
+    elif f.burst:
         score += 1
         reasons.append(f"Burst: {_plural(f.volume, 'message')} on {_plural(f.days, 'day')}, {round(f.top_day_share * 100)}% on the busiest day.")
-    if f.steady:
+    elif f.steady:
         score -= 1
     if score < FORGED_SCORE:
         return None
@@ -393,14 +513,14 @@ def _forged(stream: Stream, f: Features) -> Judgement | None:
 def _pool(stream: Stream, f: Features, review: str | None) -> Judgement:
     """The scattered unnamed fragments, judged as one."""
     networks = len({network_of(r.source_ip) for r in stream.records})
-    blocked = f.fail_blocked >= BLOCKED_SHARE * f.failing
+    blocked = f.fail_blocked > 0 and f.fail_blocked >= BLOCKED_SHARE * f.fail_under_none
     seen = (
         f"{_plural(f.volume, 'message')} from {_plural(networks, 'separate network')} without a server name, "
-        f"none seen on more than {FRAGMENT_MAX_DAYS} days, none passing any check for any domain."
+        f"each together with others, none seen on more than {FRAGMENT_MAX_DAYS} days, none passing any check for any domain."
     )
     reasons = [seen]
     if blocked:
-        reasons.append(f"Receivers already blocked {_of(f.fail_blocked, f.failing)} by their own choice.")
+        reasons.append(f"Receivers already blocked {_of(f.fail_blocked, f.fail_under_none)} by their own choice.")
     if review == "blocked":
         return Judgement(Verdict.forged, 1.0, ("You blocked these senders.", seen))
     if networks >= POOL_MIN_NETWORKS or blocked:
@@ -424,12 +544,24 @@ def _unexplained(stream: Stream, f: Features) -> Judgement:
     return Judgement(Verdict.unexplained, _confidence(0.3, f.volume), tuple(reasons[:4]))
 
 
-def judge(stream: Stream, reviews: Mapping[str, str] | None = None) -> Judgement:
-    f = features(stream)
+def judge(
+    stream: Stream, reviews: Mapping[str, str] | None = None, known: Mapping[str, Mapping] | None = None
+) -> Judgement:
+    """`known`: what is remembered per sender key (see memory.py). Days seen
+    before the stream's records count as evidence, so a monthly sender's
+    verdict does not change with the days that happen to be in the window."""
+    key = stream.sender.key
+    remembered = (known or {}).get(key) or {}
+    f = features(stream, seen_days=int(remembered.get("days") or 0))
     if f.volume == 0:
         return Judgement(Verdict.unexplained, 0.0, ("No messages.",))
-    review = (reviews or {}).get(stream.sender.key)
-    if stream.sender.key == POOL_KEY:
+    reviews = reviews or {}
+    review = reviews.get(key)
+    if review is None and reviews.get(base_key(key)) == "blocked":
+        # Blocking a service blocks all of it. Approving it does not approve
+        # mail from an account that shows nothing of the customer.
+        review = "blocked"
+    if key == POOL_KEY:
         return _pool(stream, f, review)
     return (
         _reviewed(stream, f, review)

@@ -31,7 +31,7 @@ from pathlib import Path
 
 from app.services.protection import sender_map, watch
 from app.services.protection.engine import analyse
-from app.services.protection.naming import name_sender
+from app.services.protection.naming import base_key, name_sender
 from app.services.protection.simulate import hit_verdict, is_spared
 from app.services.protection.streams import POOL_KEY
 from app.services.protection.types import REAL, Record, Verdict
@@ -118,7 +118,7 @@ class Truth:
         for auth in record.dkim:
             if auth.result == "pass" and auth.domain.lower() in self._dkim:
                 return self._dkim[auth.domain.lower()]
-        return self._keys.get(key, self._default)
+        return self._keys.get(key) or self._keys.get(base_key(key), self._default)
 
 
 @dataclass
@@ -269,6 +269,7 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
     wrong: dict[tuple[str, str, str], dict] = {}
     verdict_history: dict[str, str] = {}
     verdict_changes: Counter[str] = Counter()
+    memory = None  # the engine's own, handed back to it every day
 
     day = first
     while day <= last:
@@ -328,7 +329,11 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
                 policy_since=since,
                 window_days=options.window_days,
                 min_messages=options.min_messages,
+                memory=memory,
+                floor_messages=options.floor_messages,
+                floor_share=options.floor_share,
             )
+            memory = getattr(analysis, "memory", None)
             final = analysis
             _track_verdicts(analysis, truth, day, wrong, verdict_history, verdict_changes)
             verdicts_so_far.update(_verdicts_by_key(analysis.judged, truth))
@@ -341,6 +346,26 @@ def replay_domain(domain: str, entry: Mapping, options: Options = Options()) -> 
                 watches.append({"judged": analysis.judged, "previous": policy, "stepped_on": tomorrow})
                 step_views.append((tomorrow, dict(verdicts_so_far)))
                 policy, since, by_replay = decision.policy, tomorrow, True
+            elif action == "step_back" and options.apply and policy in STRICT and decision.policy != policy:
+                # The engine's own watch: a known sender fails under a strict
+                # policy, also one the domain started with.
+                stepped_on = watches[0]["stepped_on"] if watches else first
+                hits = [
+                    r
+                    for r in records
+                    if stepped_on <= r.day <= day and truth.of(r)[0] == "real" and would_hit(r, in_force[r.day][0])
+                ]
+                first_hit = min((r.day for r in hits), default=None)
+                result.step_backs.append(
+                    StepBack(
+                        day, policy, decision.policy, stepped_on, decision.reasons, sum(r.count for r in hits),
+                        first_hit, (day - first_hit).days if first_hit else None,
+                    )
+                )
+                result.timeline.append(Event(day, "step_back", decision.policy, decision.reasons))
+                policy, since = decision.policy, day + timedelta(days=1)
+                watches.clear()
+                by_replay = False
             else:
                 shape = (action, _shape(decision.reasons))
                 if shape != last_shape:

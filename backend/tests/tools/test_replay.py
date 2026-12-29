@@ -197,7 +197,8 @@ def test_truth_matchers_most_specific_first():
     listed = Record(D0, "g", "203.0.113.1", 1, DOMAIN, "x@bounce.lists.example", "none", False, False)
     assert truth.of(listed)[0] == "forwarded"
     sendgrid = Record(D0, "g", "203.0.113.2", 1, DOMAIN, "a.example", "none", False, False, ptr="o1.ptr1.sendgrid.net")
-    assert truth.of(sendgrid) == ("real", "svc:sendgrid")
+    # Nothing of the customer on the row: the part of SendGrid not set up for the domain.
+    assert truth.of(sendgrid) == ("real", "svc:sendgrid/other")
     assert truth.of(bad(0, ip="203.0.113.3"))[0] == "forged"
     assert rp.Truth(DOMAIN, None).of(bad(0))[0] is None
     with pytest.raises(ValueError):

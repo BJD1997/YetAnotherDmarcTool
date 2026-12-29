@@ -9,10 +9,14 @@ So reject is held back when forwarded mail shows mailing-list use, when
 forwarded mail would be hit, or when a real sender passes on SPF alone.
 """
 
+import math
+from collections.abc import Mapping
 from datetime import date, timedelta
 
+from app.services.protection.naming import OTHER_SUFFIX, base_key
 from app.services.protection.simulate import simulate
 from app.services.protection.types import REAL, Decision, Judgement, Record, Stream, Verdict
+from app.services.protection.verdict import counts_as_passed_on, dkim_howto
 from app.services.rating.thresholds import (
     POLICY_STABILITY_MIN_DAYS,
     READY_TO_ENFORCE_MIN_VOLUME,
@@ -28,6 +32,14 @@ MAX_REASONS = 6
 CLEAN_RUN_MIN_DAYS = 14
 CLEAN_RUN_MIN_MAIL_DAYS = 3
 CLEAN_RUN_MIN_MESSAGES = 10
+# A sender that fails now and then is fixed only after a clean run this many
+# times its longest pause between failures.
+CLEAN_RUN_GAPS = 1.5
+REMEMBER_DAYS = 400  # an unfixed sender holds the step this long after its last mail
+RETURN_MARGIN_DAYS = 7
+LONG_HOLD_DAYS = 30  # from here on a hold says since when
+PARKED_MIN_DAYS = 30  # only forgeries for this long: nobody mails for the domain
+STEP_BACK_HOLD_DAYS = 90
 
 Judged = list[tuple[Stream, Judgement]]
 
@@ -101,72 +113,170 @@ def _real_hits(judged: Judged, policy: str) -> dict[str, dict[date, int]]:
     return hits
 
 
-def fixed_since(stream: Stream, hit_days: dict[date, int]) -> date | None:
+def _day(value) -> date | None:
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(value) if value else None
+
+
+def clean_run_days(hit_days, remembered_gap: int = 0) -> int:
+    """Days a clean run must last after these failures."""
+    days = sorted(hit_days)
+    gaps = [(b - a).days for a, b in zip(days, days[1:])]
+    longest = max([remembered_gap, *gaps], default=0)
+    return max(CLEAN_RUN_MIN_DAYS, math.ceil(CLEAN_RUN_GAPS * longest))
+
+
+def fixed_since(
+    stream: Stream, hit_days: dict[date, int], sibling: Stream | None = None, remembered_gap: int = 0
+) -> date | None:
     """First day of the clean run after the sender's last hit, when that run
     is long enough to call the sender fixed. A sender that stopped mailing
-    after failing has no clean run."""
+    after failing has no clean run. `sibling`: the same service's stream that
+    shows the customer; its passing mail is the clean run of a part that was
+    not set up."""
     if not hit_days:
         return None
     last_hit = max(hit_days)
     clean = [r for r in stream.records if r.day > last_hit]
+    if sibling is not None:
+        clean += [r for r in sibling.records if r.day > last_hit and r.dmarc_pass]
     if not clean:
         return None
     days = {r.day for r in clean}
-    long_enough = (max(days) - min(days)).days + 1 >= CLEAN_RUN_MIN_DAYS
+    long_enough = (max(days) - min(days)).days + 1 >= clean_run_days(hit_days, remembered_gap)
     if long_enough and len(days) >= CLEAN_RUN_MIN_MAIL_DAYS and sum(r.count for r in clean) >= CLEAN_RUN_MIN_MESSAGES:
         return min(days)
     return None
 
 
-def _real_holds(judged: Judged, next_policy: str) -> tuple[list[str], list[str]]:
-    """Hold lines for real senders that would be hit, and notes on fixed ones."""
-    hits = _real_hits(judged, next_policy)
-    holds, notes = [], []
+def _sibling(judged: Judged, stream: Stream) -> Stream | None:
+    key = stream.sender.key
+    if not key.endswith(OTHER_SUFFIX):
+        return None
+    return next((s for s, j in judged if s.sender.key == base_key(key) and j.verdict == Verdict.yours), None)
+
+
+def open_real(judged: Judged, policy: str, known: Mapping[str, Mapping] | None = None) -> dict[str, dict]:
+    """Real senders with mail the policy would hit: per key the messages,
+    the last day and, when fixed, since when."""
+    hits = _real_hits(judged, policy)
+    out = {}
     for stream, judgement in judged:
         hit_days = hits.get(stream.sender.key)
         if judgement.verdict not in REAL or not hit_days:
             continue
-        name, count = stream.sender.name, sum(hit_days.values())
-        since = fixed_since(stream, hit_days)
-        if since:
+        gap = int(((known or {}).get(stream.sender.key) or {}).get("hit_gap") or 0)
+        out[stream.sender.key] = {
+            "messages": sum(hit_days.values()),
+            "last": max(hit_days),
+            "fixed": fixed_since(stream, hit_days, _sibling(judged, stream), gap),
+        }
+    return out
+
+
+def _since(known: Mapping[str, Mapping] | None, key: str, today: date) -> str:
+    """For a hold that has lasted long: since when, and what ends it."""
+    opened = _day(((known or {}).get(key) or {}).get("open"))
+    if opened is None or (today - opened).days < LONG_HOLD_DAYS:
+        return ""
+    return f" This has held the domain back since {opened.isoformat()}."
+
+
+def _small(stream: Stream, judgement: Judgement, real_volume: int, tolerate_share: float, reviews: Mapping[str, str]) -> bool:
+    """Never passing, not approved, and under `tolerate_share` of the real mail."""
+    if tolerate_share <= 0 or reviews.get(stream.sender.key) == "approved":
+        return False
+    if any(r.dmarc_pass for r in stream.records):
+        return False
+    return stream.volume <= tolerate_share * real_volume
+
+
+def _real_volume(judged: Judged) -> int:
+    return sum(r.count for stream, j in judged if j.verdict == Verdict.yours for r in stream.records if r.dmarc_pass)
+
+
+def _real_holds(
+    judged: Judged,
+    next_policy: str,
+    today: date | None = None,
+    known: Mapping[str, Mapping] | None = None,
+    reviews: Mapping[str, str] | None = None,
+    tolerate_share: float = 0.0,
+) -> tuple[list[str], list[str]]:
+    """Hold lines for real senders that would be hit, and notes on fixed ones."""
+    opened = open_real(judged, next_policy, known)
+    real_volume = _real_volume(judged)
+    holds, notes = [], []
+    for stream, judgement in judged:
+        state = opened.get(stream.sender.key)
+        if state is None:
+            continue
+        name, count = stream.sender.name, state["messages"]
+        since = _since(known, stream.sender.key, today) if today else ""
+        if state["fixed"]:
             notes.append(
-                (count, f"{name}: fixed since {since.isoformat()}; {_n(count, 'earlier failure')} no longer {_count(count)}.")
+                (count, f"{name}: fixed since {state['fixed'].isoformat()}; {_n(count, 'earlier failure')} no longer {_count(count)}.")
             )
+        elif judgement.verdict == Verdict.misconfigured and _small(stream, judgement, real_volume, tolerate_share, reviews or {}):
+            notes.append((count, f"{name}: {_n(count)} that never pass, too few to wait for. Stepping up blocks them."))
         elif judgement.verdict == Verdict.misconfigured:
             text = f"{name} sent {_n(count)} that would be blocked; fix its setup first."
             if judgement.fix:
                 text += f" {judgement.fix}"
+            if since:
+                text += f"{since} Fix it, or block it if it is not yours."
             holds.append((count, text))
         else:
             holds.append(
                 (
                     count,
                     f"{name} is a known sender, but {count:,} of its {_n(stream.volume)} failed "
-                    f"the check and would be blocked (last on {max(hit_days).isoformat()}).",
+                    f"the check and would be blocked (last on {state['last'].isoformat()}).{since}",
                 )
             )
     return _capped(holds, "with mail that would be blocked"), [text for _, text in sorted(notes, key=lambda item: -item[0])]
 
 
-def _unexplained_holds(judged: Judged, today: date, quiet_days: int) -> tuple[list[str], list[str]]:
-    """Hold lines for unexplained senders seen lately, and one note on those
-    that stayed away."""
-    recent, quiet = [], []
+def returns_within(remembered: Mapping | None, quiet_days: int) -> int:
+    """Days an unexplained sender keeps holding after its last mail: longer
+    for one that came back before after a long pause."""
+    gap = int((remembered or {}).get("gap") or 0)
+    if gap <= 1:
+        return quiet_days
+    return min(REMEMBER_DAYS, max(quiet_days, math.ceil(CLEAN_RUN_GAPS * gap) + RETURN_MARGIN_DAYS))
+
+
+def _unexplained_holds(
+    judged: Judged,
+    today: date,
+    quiet_days: int,
+    known: Mapping[str, Mapping] | None = None,
+    reviews: Mapping[str, str] | None = None,
+    tolerate_share: float = 0.0,
+) -> tuple[list[str], list[str]]:
+    """Hold lines for unexplained senders seen lately, and notes on those
+    that stayed away or are too small to wait for."""
+    real_volume = _real_volume(judged)
+    recent, quiet, notes = [], [], []
     for stream, judgement in judged:
         if judgement.verdict != Verdict.unexplained:
             continue
+        key = stream.sender.key
         away = (today - max(r.day for r in stream.records)).days
-        if away > quiet_days:
+        if away > returns_within((known or {}).get(key), quiet_days):
             quiet.append((stream.volume, away, stream.sender.name))
+        elif _small(stream, judgement, real_volume, tolerate_share, reviews or {}):
+            notes.append(f"{stream.sender.name}: {_n(stream.volume)} that never pass, too few to wait for. Stepping up blocks them.")
         else:
+            since = _since(known, key, today)
             recent.append(
                 (
                     stream.volume,
                     f"{stream.sender.name} sent {_n(stream.volume)} and it is not clear whose mail this is; "
-                    "approve or block it first.",
+                    f"approve or block it first.{since}",
                 )
             )
-    notes = []
     if len(quiet) == 1:
         volume, away, name = quiet[0]
         notes.append(f"Not seen again for {away} days: {name}, {_n(volume)}. Stepping up will block it if it returns.")
@@ -182,6 +292,60 @@ def _unexplained_holds(judged: Judged, today: date, quiet_days: int) -> tuple[li
     return _capped(recent, "not explained"), notes
 
 
+def _remembered_holds(judged: Judged, known: Mapping[str, Mapping] | None, today: date, quiet_days: int) -> list[str]:
+    """Senders no longer in the reports of the window that were never fixed
+    or explained: a real one comes back, and the step would block it."""
+    present = {stream.sender.key for stream, _ in judged}
+    holds = []
+    for key, m in (known or {}).items():
+        last, opened = _day(m.get("last")), _day(m.get("open"))
+        if key in present or last is None or opened is None:
+            continue
+        away = (today - last).days
+        name, failed = m.get("name") or key, int(m.get("failed") or 0)
+        if m.get("verdict") == Verdict.misconfigured.value and away <= REMEMBER_DAYS:
+            holds.append(
+                (
+                    failed,
+                    f"{name} last mailed on {last.isoformat()} and was never fixed: {_n(failed)} failed the check. "
+                    f"Open since {opened.isoformat()}. Fix its setup, or block it if it is not yours.",
+                )
+            )
+        elif m.get("verdict") == Verdict.unexplained.value and int(m.get("gap") or 0) > 1 and away <= returns_within(m, quiet_days):
+            holds.append(
+                (
+                    failed,
+                    f"{name} last mailed on {last.isoformat()} and came back before after {m['gap']} days; "
+                    f"it is not clear whose mail this is. Open since {opened.isoformat()}. Approve or block it.",
+                )
+            )
+    return _capped(holds, "remembered from earlier reports")
+
+
+def _back_hold(judged: Judged, back: Mapping | None, today: date) -> list[str]:
+    """After a step back: no new step until each sender that caused it has a
+    clean run, or STEP_BACK_HOLD_DAYS have passed."""
+    day = _day((back or {}).get("day"))
+    if day is None or (today - day).days > STEP_BACK_HOLD_DAYS:
+        return []
+    from app.services.protection.watch import is_blocked
+
+    streams = {stream.sender.key: stream for stream, _ in judged}
+    holds = []
+    for key, name in (back.get("causes") or {}).items():
+        stream = streams.get(key)
+        rows = [] if stream is None else [r for r in stream.records if not counts_as_passed_on(stream.sender.kind, r, stream.domain)]
+        failed = {r.day: r.count for r in rows if is_blocked(r)}
+        # The day before the step back counts as a failure, so the run starts after it.
+        failed.setdefault(day - timedelta(days=1), 0)
+        if stream is None or fixed_since(Stream(stream.domain, stream.sender, rows), failed) is None:
+            holds.append(
+                f"Stepped back on {day.isoformat()} because {name} failed. No new step until {name} has "
+                f"mailed for {CLEAN_RUN_MIN_DAYS} days without failures."
+            )
+    return holds
+
+
 def _short(reasons: list[str]) -> tuple[str, ...]:
     """Reasons come most important first; past MAX_REASONS the tail is summed up."""
     if len(reasons) <= MAX_REASONS:
@@ -190,12 +354,27 @@ def _short(reasons: list[str]) -> tuple[str, ...]:
     return (*reasons[: MAX_REASONS - 1], f"And {rest} more points.")
 
 
-def _data_hold(judged: Judged, window_days: int, min_messages: int) -> str | None:
+def is_parked(judged: Judged, today: date, known: Mapping[str, Mapping] | None = None) -> bool:
+    """Only likely forgeries, for PARKED_MIN_DAYS or longer, and no real
+    sender remembered either."""
+    if not judged or any(j.verdict != Verdict.forged for _, j in judged):
+        return False
+    if any(m.get("yours") or m.get("open") for m in (known or {}).values()):
+        return False
+    first = min(r.day for stream, _ in judged for r in stream.records)
+    return (today - first).days >= PARKED_MIN_DAYS
+
+
+def _data_hold(
+    judged: Judged, window_days: int, min_messages: int, today: date | None = None, known: Mapping[str, Mapping] | None = None
+) -> str | None:
     records = [r for stream, j in judged if j.verdict != Verdict.forged for r in stream.records]
     total = sum(r.count for r in records)
     if total >= min_messages:
         return None
     if not total:
+        if today is not None and is_parked(judged, today, known):
+            return None
         return f"No mail of real senders in the reports of the last {window_days} days."
     days = len({r.day for r in records})
     reporters = len({r.reporter for r in records})
@@ -256,11 +435,12 @@ def _reject_holds(judged: Judged) -> list[str]:
         if judgement.verdict in REAL:
             passing = [r for r in stream.records if r.dmarc_pass]
             if passing and not any(r.dkim_aligned for r in passing):
+                howto = dkim_howto(name, stream.domain)
                 spf_only.append(
                     (
                         sum(r.count for r in passing),
-                        f"{name} passes on SPF alone. Forwarded copies of its mail would be rejected; "
-                        f"have it sign with DKIM for {stream.domain} first.",
+                        f"{name} passes on SPF alone. Forwarded copies of its mail would be rejected"
+                        + (f". {howto}" if howto else f"; have it sign with DKIM for {stream.domain} first."),
                     )
                 )
     return (
@@ -273,6 +453,12 @@ def _reject_holds(judged: Judged) -> list[str]:
 def _step_up_reasons(judged: Judged, next_policy: str, window_days: int) -> tuple[str, ...]:
     real = [stream for stream, j in judged if j.verdict in REAL]
     forged = simulate(judged, next_policy).forged_blocked()
+    if not real and all(j.verdict == Verdict.forged for _, j in judged):
+        days = len({r.day for stream, _ in judged for r in stream.records})
+        return (
+            f"Nobody mails for this domain: the reports of the last {window_days} days show only "
+            f"{_n(forged, 'likely forged message')} on {_n(days, 'day')}.",
+        )
     reasons = [
         f"No known sender would be blocked: {_n(len(real), 'sender')} with "
         f"{_n(sum(s.volume for s in real))} in the last {window_days} days."
@@ -291,9 +477,23 @@ def decide(
     window_days: int = 90,
     min_messages: int = READY_TO_ENFORCE_MIN_VOLUME,
     unexplained_quiet_days: int = 30,
+    known: Mapping[str, Mapping] | None = None,
+    last_step_back: Mapping | None = None,
+    reviews: Mapping[str, str] | None = None,
+    tolerate_share: float = 0.0,
 ) -> Decision:
     """An unexplained sender not seen for more than `unexplained_quiet_days`
-    no longer holds the step; the reasons name it."""
+    no longer holds the step; the reasons name it.
+
+    `known`: what is remembered per sender key (memory.py). Senders that left
+    the window unfixed still hold, and one that came back before after a long
+    pause holds longer. `last_step_back`: the remembered step back with its causes.
+
+    `tolerate_share`, off by default: a sender that never passes, is not
+    approved and sent no more than this share of the passing mail of the
+    domain's own senders is named instead of waited for. With it a stray
+    forgery no longer keeps a domain at none, and a small real sender that
+    was never set up gets blocked."""
     current = (current_policy or "none").lower()
     if current == "reject":
         return Decision("hold", "reject", ("Already at reject, the strictest policy.",))
@@ -303,15 +503,18 @@ def decide(
 
     judged = within_window(judged, today, window_days)
 
-    holds, fixed = _real_holds(judged, next_policy)
-    unexplained, quiet = _unexplained_holds(judged, today, unexplained_quiet_days)
+    holds = _back_hold(judged, last_step_back, today)
+    real, fixed = _real_holds(judged, next_policy, today, known, reviews, tolerate_share)
+    holds += real
+    unexplained, quiet = _unexplained_holds(judged, today, unexplained_quiet_days, known, reviews, tolerate_share)
     holds += unexplained
+    holds += _remembered_holds(judged, known, today, unexplained_quiet_days)
     if next_policy == "reject":
         holds += _reject_holds(judged)
     stability = _stability_hold(judged, current, today, policy_since)
     if stability:
         holds.append(stability)
-    data = _data_hold(judged, window_days, min_messages)
+    data = _data_hold(judged, window_days, min_messages, today, known)
     if data:
         holds.append(data)
 

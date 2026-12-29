@@ -4,7 +4,12 @@ passed for, a passing DKIM signature of somebody else's domain.
 Keys: a known service is "svc:<name in lower case>", so one service reached
 through different evidence is one stream; an unknown domain is its base
 domain; a rented server is its full host name; nothing at all is the IP
-network."""
+network.
+
+Mail of a sending service that shows nothing of the customer (no DMARC pass,
+no signature of the customer's domain, no bounce address in it) gets the key
+"svc:<name>/other": it may come from somebody else's account at that service,
+so it is judged and reviewed apart from the customer's own account."""
 
 import ipaddress
 
@@ -18,6 +23,10 @@ _SERVICE_DOMAINS = {
     "onmicrosoft.com": "Microsoft 365",
     "gappssmtp.com": "Google Workspace",
 }
+
+# Kinds a customer sends through with an account of their own.
+SERVICE_KINDS = frozenset({"Marketing", "SaaS", "Email Security", "Finance", "Technology", "MSP", "MSSP"})
+OTHER_SUFFIX = "/other"
 
 # Map kinds where the domain says who rents out the server, not who uses it.
 _RENTED_KINDS = frozenset({"IaaS", "PaaS"})
@@ -89,6 +98,27 @@ def _is_own(domain: str, own: str) -> bool:
     return own.endswith("." + domain) and sender_map.base_domain(own) == sender_map.base_domain(domain)
 
 
+def _shows_customer(record: Record, own: str) -> bool:
+    """Passes DMARC, carries a signature of the customer's domain (passing or
+    not) or uses a bounce address in it."""
+    if record.dmarc_pass:
+        return True
+    if any(_is_own(_clean(a.domain), own) for a in record.dkim if a.domain):
+        return True
+    envelope = _clean(record.envelope_from).rpartition("@")[2]
+    domains = [envelope] + [_clean(a.domain) for a in record.spf if a.scope != "helo"]
+    return any(d and _is_own(d, own) for d in domains)
+
+
+def base_key(key: str) -> str:
+    """The service's key without the mark of the part not set up."""
+    return key[: -len(OTHER_SUFFIX)] if key.endswith(OTHER_SUFFIX) else key
+
+
+def service_name(sender: SenderName) -> str:
+    return sender.name.split(" (not set up for ")[0] if sender.key.endswith(OTHER_SUFFIX) else sender.name
+
+
 def network_of(ip: str) -> str:
     try:
         addr = ipaddress.ip_address(ip.strip())
@@ -110,6 +140,8 @@ def name_sender(record: Record, own_domain: str) -> SenderName:
     for host, source in candidates:
         named = _service(host, source, "pattern" if source == "ptr" else None)
         if named:
+            if named.kind in SERVICE_KINDS and not _shows_customer(record, own):
+                return SenderName(named.key + OTHER_SUFFIX, f"{named.name} (not set up for {own})", named.kind, named.source)
             return named
     if candidates:
         return _unmapped(*candidates[0])

@@ -205,3 +205,189 @@ def test_min_messages_reaches_the_ladder(monkeypatch):
     assert "min_messages" not in seen and "unexplained_quiet_days" not in seen
     analyse(**kwargs, min_messages=7, unexplained_quiet_days=9)
     assert (seen["min_messages"], seen["unexplained_quiet_days"]) == (7, 9)
+
+
+# --- round 3: memory, the engine's own watch, new senders
+
+
+def _m365(day, count=40, policy="none"):
+    return [
+        Record(day, r, "40.107.1.9", count, "example.nl", "example.nl", "none", True, True,
+               (DkimAuth("example.nl", "s1", "pass"),), (SpfAuth("example.nl", "mfrom", "pass"),), (), policy,
+               "mail-am6eur05on2040.outbound.protection.outlook.com")
+        for r in ("google.com", "Outlook.com")
+    ]
+
+
+def _exact(day, count=200, policy="none"):
+    """A run through a service that is not set up for the domain."""
+    return Record(day, "google.com", "185.39.128.7", count, "example.nl", "exactonline.nl", "none", False, False,
+                  (DkimAuth("exactonline.nl", "s1", "pass"),), (SpfAuth("exactonline.nl", "mfrom", "pass"),), (), policy)
+
+
+def _mailchimp(day, ok=True, count=30, policy="none"):
+    return Record(day, "google.com", "198.2.128.9", count, "example.nl", "mail1.mcsv.net",
+                  "none" if ok or policy == "none" else policy, ok, False,
+                  (DkimAuth("example.nl", "k1", "pass" if ok else "fail"),), (SpfAuth("mail1.mcsv.net", "mfrom", "pass"),), (),
+                  policy, "mail1.atl91.mcsv.net")
+
+
+def _days(first, last):
+    """Days before TODAY, oldest first."""
+    return [TODAY - timedelta(days=n) for n in range(first, last, -1)]
+
+
+def _run(records, today=TODAY, **kwargs):
+    args = dict(domain="example.nl", reviews=None, today=today, current_policy="none", policy_since=None)
+    return analyse(records=[r for r in records if r.day < today], **{**args, **kwargs})
+
+
+def test_memory_is_returned_and_goes_to_json():
+    a = _run([r for d in _days(40, 0) for r in _m365(d)])
+    out = to_dict(a)
+    json.dumps(out)
+    assert out["memory"] == a.memory and out["new_senders"] == []
+    assert a.memory["senders"]["svc:microsoft 365"]["yours"] == TODAY.isoformat()
+    assert a.memory["domain"]["policy"] == "none"
+
+
+def test_unfixed_sender_that_left_the_window_still_holds():
+    """A quarterly run through a service that was never set up."""
+    records = [r for d in _days(130, 0) for r in _m365(d)] + [_exact(TODAY - timedelta(days=120))]
+    memory, decisions = None, {}
+    for ago in (110, 80, 50, 20, 0):
+        a = _run(records, today=TODAY - timedelta(days=ago), memory=memory)
+        memory, decisions[ago] = a.memory, a.decision
+    assert all(d.action == "hold" for d in decisions.values())
+    assert decisions[110].reasons[0].startswith("Exact (not set up for example.nl) sent 200 messages that would be blocked")
+    assert "svc:exact/other" not in {s.sender.key for s, _ in a.judged}
+    run_day = (TODAY - timedelta(days=120)).isoformat()
+    assert decisions[0].reasons[0] == (
+        f"Exact (not set up for example.nl) last mailed on {run_day} and was never fixed: 200 messages failed the check. "
+        f"Open since {run_day}. Fix its setup, or block it if it is not yours."
+    )
+    # Blocked by the operator: no longer waited for.
+    blocked = _run(records, memory=memory, reviews={"svc:exact/other": "blocked"})
+    assert blocked.decision.action == "step_up"
+
+
+def test_without_a_memory_the_records_given_rebuild_it():
+    """The window limits the simulation, not what is remembered."""
+    records = [r for d in _days(130, 0) for r in _m365(d)] + [_exact(TODAY - timedelta(days=120))]
+    a = _run(records)
+    assert a.decision.action == "hold" and "was never fixed" in a.decision.reasons[0]
+    assert a.simulations["reject"].real_hit() == 0  # not in the window
+    only_window = _run([r for r in records if r.day > TODAY - timedelta(days=90)])
+    assert only_window.decision.action == "step_up"
+
+
+def test_known_sender_failing_under_a_policy_the_domain_started_with():
+    records = [r for d in _days(60, 0) for r in _m365(d, policy="reject")]
+    records += [_mailchimp(d, ok=d < TODAY - timedelta(days=2), policy="reject") for d in _days(60, 0)]
+    a = _run(records, current_policy="reject")
+    assert (a.decision.action, a.decision.policy) == ("step_back", "none")
+    since = (TODAY - timedelta(days=2)).isoformat()
+    assert a.decision.reasons == (f"Intuit Mailchimp had 60 of 60 messages fail the check since {since}; it passed before the change.",)
+    assert to_dict(a)["decision"]["action"] == "step_back"
+    # The same failures at none are a hold, not a step back.
+    at_none = _run(records, current_policy="none")
+    assert at_none.decision.action == "hold"
+    # All is well: the strictest policy stays.
+    fine = _run([r for r in records if r.dmarc_pass], current_policy="reject")
+    assert fine.decision == Decision("hold", "reject", ("Already at reject, the strictest policy.",))
+
+
+def test_step_back_goes_to_the_policy_before_the_first_step_seen():
+    good = [r for d in _days(60, 0) for r in _m365(d)] + [_mailchimp(d) for d in _days(60, 0)]
+    memory = None
+    for ago, policy in ((30, "none"), (20, "quarantine"), (10, "reject")):
+        memory = _run(good, today=TODAY - timedelta(days=ago), current_policy=policy, memory=memory).memory
+    assert memory["domain"]["origin"] == "none"
+    broken = [r for r in good if "mcsv" not in (r.ptr or "") or r.day < TODAY - timedelta(days=2)]
+    broken += [_mailchimp(TODAY - timedelta(days=n), ok=False, policy="reject") for n in (2, 1)]
+    a = _run(broken, current_policy="reject", memory=memory)
+    assert (a.decision.action, a.decision.policy) == ("step_back", "none")
+    # The day after, at none: the cause is remembered and holds the next step.
+    after = _run(broken, current_policy="none", memory=a.memory)
+    assert after.memory["domain"]["back"]["causes"] == {"svc:intuit mailchimp": "Intuit Mailchimp"}
+    later = TODAY + timedelta(days=40)
+    fixed = broken + [r for n in range(0, 40) for r in _m365(TODAY + timedelta(days=n))]
+    quiet = _run(fixed, today=later, current_policy="none", policy_since=TODAY, memory=after.memory)
+    assert quiet.decision.action == "hold"
+    assert any(r.startswith("Stepped back on") for r in quiet.decision.reasons)
+
+
+def test_sender_first_seen_under_the_strict_policy_never_steps_back_but_is_listed():
+    since = TODAY - timedelta(days=20)
+    records = [r for d in _days(60, 0) for r in _m365(d, policy="none" if d < since else "quarantine")]
+    records += [_exact(TODAY - timedelta(days=n), 50, policy="quarantine") for n in (3, 2, 1)]
+    a = _run(records, current_policy="quarantine", policy_since=since)
+    assert a.decision.action == "hold"
+    assert a.new_senders == [
+        {"key": "svc:exact/other", "name": "Exact (not set up for example.nl)", "verdict": "misconfigured",
+         "first_day": (TODAY - timedelta(days=3)).isoformat(), "messages": 150}
+    ]
+    # Seen before the policy began: not new. At none nothing is blocked: no list.
+    earlier = _run(records + [_exact(TODAY - timedelta(days=40))], current_policy="quarantine", policy_since=since)
+    assert earlier.new_senders == []
+    assert _run(records, current_policy="none").new_senders == []
+
+
+def test_forged_mail_under_a_strict_policy_is_no_new_sender():
+    since = TODAY - timedelta(days=20)
+    records = [r for d in _days(60, 0) for r in _m365(d, policy="quarantine")]
+    burst = [Record(TODAY - timedelta(days=2), "google.com", f"203.0.{i}.9", 5, "example.nl", None, "quarantine", False, False,
+                    policy_p="quarantine") for i in range(6)]
+    a = _run(records + burst, current_policy="quarantine", policy_since=since)
+    assert {s.sender.key: j.verdict for s, j in a.judged}["pool:unnamed"] is Verdict.forged
+    assert a.new_senders == []
+
+
+def test_monthly_server_is_never_pooled_once_it_came_back():
+    """Seen alone on its first run, back a month later on a day forgers are busy."""
+    def run_of(day, count=30):
+        return Record(day, "google.com", "5.44.201.17", count, "example.nl", "example.nl", "none", False, False,
+                      (), (SpfAuth("example.nl", "mfrom", "softfail"),), (), "none")
+
+    def burst(day):
+        return [Record(day, "google.com", f"203.0.{i}.9", 5, "example.nl", None, "reject", False, False, policy_p="none") for i in range(8)]
+
+    first, second = TODAY - timedelta(days=100), TODAY - timedelta(days=5)
+    records = [r for d in _days(130, 0) for r in _m365(d)] + [run_of(first), run_of(second)] + burst(second)
+    verdicts = lambda a: {s.sender.key: j.verdict for s, j in a.judged}  # noqa: E731
+    # Only the second run in the window and nothing remembered: one of the many.
+    alone = _run([r for r in records if r.day > TODAY - timedelta(days=90)])
+    assert "ip:5.44.201.0/24" not in verdicts(alone)
+    # With the history, or with the memory of it, it stays its own sender and holds the step.
+    with_history = _run(records)
+    assert verdicts(with_history)["ip:5.44.201.0/24"] is Verdict.unexplained
+    assert with_history.decision.action == "hold"
+    memory = _run(records, today=TODAY - timedelta(days=60)).memory
+    threaded = _run([r for r in records if r.day > TODAY - timedelta(days=90)], memory=memory)
+    assert verdicts(threaded)["ip:5.44.201.0/24"] is Verdict.unexplained
+
+
+def test_parked_domain_is_protected():
+    forged = [Record(TODAY - timedelta(days=n), "google.com", f"203.{n}.{i}.9", 5, "example.nl", None, "reject", False, False,
+                     policy_p="none") for n in range(1, 60, 3) for i in range(4)]
+    a = _run(forged)
+    assert (a.decision.action, a.decision.policy) == ("step_up", "quarantine")
+    assert a.decision.reasons[0].startswith("Nobody mails for this domain")
+
+
+def test_tolerance_is_off_unless_given():
+    records = [r for d in _days(60, 0) for r in _m365(d)] + [_exact(TODAY - timedelta(days=n), 1) for n in (25, 15, 5)]
+    assert _run(records).decision.action == "hold"
+    assert _run(records, tolerate_share=0.01).decision.action == "step_up"
+
+
+def test_new_sender_that_mostly_passes_gives_no_step_back():
+    """Set up for the larger part a week ago: named, held for, but no reason to undo the policy."""
+    since = TODAY - timedelta(days=40)
+    records = [r for d in _days(80, 0) for r in _m365(d, policy="quarantine")]
+    for d in _days(7, 0):
+        records += [_mailchimp(d, ok=True, count=90, policy="quarantine"), _mailchimp(d, ok=False, count=10, policy="quarantine")]
+    a = _run(records, current_policy="quarantine", policy_since=since)
+    assert {s.sender.key: j.verdict for s, j in a.judged}["svc:intuit mailchimp"] is Verdict.yours
+    assert a.decision.action == "hold"
+    assert [s["key"] for s in a.new_senders] == ["svc:intuit mailchimp"]
