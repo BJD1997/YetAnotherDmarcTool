@@ -306,3 +306,104 @@ async def test_a_viewer_reads_the_history_and_changes_nothing(visit):
     assert (await client.get(CONNECTIONS)).status_code == 403
     assert (await client.put(CONNECTIONS, json=CLOUDFLARE)).status_code == 403
     assert (await client.patch(f"/api/domains/{domain.id}", json={"protection_mode": "shadow"})).status_code == 403
+
+
+@pytest.fixture
+def published(monkeypatch):
+    """No DNS: the domain's record is what the test says."""
+    from app.routers import protection as router_module
+    from app.services.protection.service import Published
+    from app.services.source_identification import service_identifier
+
+    async def _none(ip):
+        return None
+
+    def use(raw, lookup_failed=False):
+        async def _published(name):
+            return Published(raw, lookup_failed)
+
+        monkeypatch.setattr(router_module, "fetch_published", _published)
+
+    monkeypatch.setattr(service_identifier, "resolve_ptr", _none)
+    use("v=DMARC1; p=none; rua=mailto:dmarc@example.nl")
+    return use
+
+
+async def _mail(owner_factory, domain, *, count=20, passes=True, policy="none"):
+    from tests.services.protection.dbdata import add_report, add_row, new_ip
+
+    async with owner_factory() as db:
+        add_row(db, await add_report(db, domain, policy=policy), new_ip(), count=count, dkim=passes)
+        await db.commit()
+
+
+async def test_protection_of_a_domain(api, published):
+    client, owner_factory, org, _ = await _signed_in(api, role=UserRole.member)
+    domain = await _domain(owner_factory, org, protection_mode=ProtectionMode.shadow)
+    await _mail(owner_factory, domain, count=20)
+    await _mail(owner_factory, domain, count=3, passes=False)
+
+    response = await client.get(f"/api/domains/{domain.id}/protection")
+    assert response.status_code == 200
+    out = response.json()
+    assert set(out) == {
+        "domain", "today", "window_days", "current_policy", "policy_since", "counts", "senders", "policies",
+        "decision", "mode", "dns_changes_enabled", "has_dns_connection", "published_record", "proposed_record",
+    }
+    assert (out["domain"], out["mode"], out["current_policy"], out["window_days"]) == ("shop.example.nl", "shadow", "none", 90)
+    assert out["dns_changes_enabled"] is False and out["has_dns_connection"] is False
+    assert out["published_record"] == {"raw": "v=DMARC1; p=none; rua=mailto:dmarc@example.nl", "lookup_failed": False}
+    assert sum(s["volume"] for s in out["senders"]) == 23
+    assert set(out["policies"]) == {"quarantine", "reject"}
+    assert out["decision"]["action"] in ("hold", "step_up") and out["decision"]["reasons"]
+    if out["decision"]["action"] == "hold":
+        assert out["proposed_record"] is None
+    # Looking writes nothing.
+    assert (await client.get(f"/api/domains/{domain.id}/protection/changes")).json()["changes"] == []
+
+
+async def test_the_record_in_dns_decides_the_current_policy(api, published):
+    client, owner_factory, org, _ = await _signed_in(api)
+    domain = await _domain(owner_factory, org)
+    await _mail(owner_factory, domain, policy="none")
+    url = f"/api/domains/{domain.id}/protection"
+
+    published("v=DMARC1; p=reject")
+    out = (await client.get(url)).json()
+    assert (out["current_policy"], out["policy_since"], out["decision"]["action"]) == ("reject", None, "hold")
+
+    published(None, lookup_failed=True)
+    out = (await client.get(url)).json()
+    assert out["current_policy"] == "none" and out["policy_since"] is not None
+    assert out["published_record"] == {"raw": None, "lookup_failed": True} and out["proposed_record"] is None
+
+    await _switch_on(owner_factory, org)
+    await client.put(CONNECTIONS, json=CLOUDFLARE)
+    out = (await client.get(url)).json()
+    assert out["dns_changes_enabled"] is True and out["has_dns_connection"] is True
+
+
+async def test_protection_of_another_organizations_domain(api, published):
+    client, owner_factory, org, _ = await _signed_in(api)
+    async with owner_factory() as db:
+        other = Organization(name="Other")
+        db.add(other)
+        await db.commit()
+    mine = await _domain(owner_factory, org)
+    theirs = await _domain(owner_factory, other)
+    await _mail(owner_factory, mine, count=5)
+    await _mail(owner_factory, theirs, count=900)
+
+    assert (await client.get(f"/api/domains/{theirs.id}/protection")).status_code == 404
+    out = (await client.get(f"/api/domains/{mine.id}/protection")).json()
+    assert sum(s["volume"] for s in out["senders"]) == 5
+
+
+async def test_a_visitor_looking_at_protection_is_logged(visit, published):
+    client, owner_factory, customer, open_as = visit
+    domain = await _domain(owner_factory, customer)
+    await open_as("viewer")
+    assert (await client.get(f"/api/domains/{domain.id}/protection")).status_code == 200
+    async with owner_factory() as db:
+        views = (await db.execute(select(MspEvent).where(MspEvent.kind == "view"))).scalars().all()
+    assert [(e.action, e.subject, e.result) for e in views] == [("Protection", "shop.example.nl", "ok")]

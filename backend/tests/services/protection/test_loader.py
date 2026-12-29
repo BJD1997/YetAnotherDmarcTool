@@ -179,5 +179,6 @@ async def test_current_policy_and_since_when(seeded):
 
     # Two policies on one day: the run starts after it.
     await add_report(owner, domain, days_ago=2, policy="none")
+    await add_report(owner, domain, days_ago=1, policy="quarantine")
     await owner.commit()
     assert await loader.current_policy(app, domain) == ("quarantine", TODAY - timedelta(days=1))

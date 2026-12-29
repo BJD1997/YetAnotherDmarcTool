@@ -11,6 +11,9 @@ from app.repositories import protection as repo
 from app.repositories.domains import get_owned_domain
 from app.schemas.protection import DnsConnectionRequest
 from app.services import msp
+from app.services.auth.rate_limit import live_dns_limiter
+from app.services.outbound import outside_transaction
+from app.services.protection.service import analyse_domain, fetch_published
 
 router = APIRouter(tags=["protection"])
 
@@ -80,6 +83,19 @@ async def delete_dns_connection(
     # Live needs a connection.
     await repo.live_to_shadow(db, user.organization_id, only_unconnected=True)
     await db.commit()
+
+
+@router.get("/domains/{domain_id}/protection")
+async def get_protection(
+    domain_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict:
+    """Senders with verdicts, the what-if per policy, the next step and the
+    record it would publish."""
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    async with outside_transaction(db, user.organization_id, limit=(live_dns_limiter, str(user.id))):
+        published = await fetch_published(domain.name)
+    domain = await get_owned_domain(db, domain_id, user.organization_id)
+    return await analyse_domain(db, domain, published=published)
 
 
 @router.get("/domains/{domain_id}/protection/changes")

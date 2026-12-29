@@ -68,6 +68,7 @@ _VIEWS = {
     "/api/organizations/current/trusted-reporters": "Trusted reporters",
     "/api/mailbox-connection/job-runs": "Report mailbox",
     "/api/dns-connections": "Protection",
+    f"{_D}/protection": "Protection",
     f"{_D}/protection/changes": "Protection",
     "/api/msp/access": "Provider access",
     "/api/msp/access/log": "Provider access",
