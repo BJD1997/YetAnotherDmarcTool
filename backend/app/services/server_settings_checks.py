@@ -185,8 +185,9 @@ async def _cloudflare(_db: AsyncSession) -> str:
         )
     if response.status_code != 200:
         errors = _json(response).get("errors") or [{}]
-        detail = errors[0].get("message") if isinstance(errors[0], dict) else None
-        raise CheckFailed(f"Cloudflare refused: {detail or f'HTTP {response.status_code}'}.")
+        first = errors[0] if isinstance(errors[0], dict) else {}
+        code = f", code {first['code']}" if first.get("code") else ""
+        raise CheckFailed(f"Cloudflare refused: {first.get('message') or 'no reason given'} (HTTP {response.status_code}{code}).")
     return "Cloudflare lets the token read this zone's DNS records."
 
 

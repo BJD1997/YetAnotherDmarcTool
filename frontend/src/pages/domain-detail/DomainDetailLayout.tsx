@@ -3,10 +3,10 @@ import { ArrowLeft } from "lucide-react";
 import { VerificationBadge } from "../../components/domain/shared";
 import { useDomain } from "../../hooks/useDomains";
 
-const TABS: { to: string; label: string; end?: boolean }[] = [
+const TABS: { to: string; label: string; end?: boolean; preview?: boolean }[] = [
   { to: "", label: "Overview", end: true },
   { to: "fixes", label: "Fixes" },
-  { to: "protection", label: "Protection" },
+  { to: "protection", label: "Protection", preview: true },
   { to: "dns", label: "DNS checks" },
   { to: "senders", label: "Senders" },
   { to: "inbound", label: "Inbound" },
@@ -56,6 +56,7 @@ export default function DomainDetailLayout() {
             className={({ isActive }) => `detail-tab ${isActive ? "active" : ""}`}
           >
             {tab.label}
+            {tab.preview && <span className="badge badge--neutral" style={{ marginLeft: "0.4rem" }}>Preview</span>}
           </NavLink>
         ))}
       </nav>

@@ -87,7 +87,7 @@ function Problem({ error, fallback }: { error: Error; fallback: string }) {
 function OutboundAddresses() {
   const { outboundAddresses: lookup } = useServerSettingsActions();
   return (
-    <div style={{ marginBottom: "0.9rem" }}>
+    <div style={{ marginBottom: "0.9rem", maxWidth: "36rem" }}>
       <div className="field-label">This server's outgoing IP addresses</div>
       {lookup.data ? (
         lookup.data.addresses.length ? (

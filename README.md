@@ -9,7 +9,7 @@
 reporting dashboard.** DNS
 best-practice checks, a domain rating, and a guided path to
 `p=reject` — read-only and advisory toward every domain it watches, unless you
-switch [Protection](#-protection) on for an organization.
+switch [Protection](#-protection-preview) on for an organization.
 
 ## Live demo
 
@@ -25,7 +25,7 @@ password: lantern-maple-falcon-willow-989
 - ✅ SPF · DKIM · DMARC · DMARCbis · MX · MTA-STS · DANE · STARTTLS · TLS-RPT, checked continuously
 - 📊 A rating per domain: Setup (DNS records), Delivery (how mail fares at receivers) and an overall grade
 - 🧭 Guided policy builder — only recommends tightening `p=` once it's safe
-- 🛡️ Protection (off by default): names every sender, tries a stricter policy on past reports, and can publish the DMARC record and take it back
+- 🛡️ Protection (preview, off by default): names every sender, tries a stricter policy on past reports, and can publish the DMARC record and take it back
 - 🕵️ Surfaces unregistered subdomains & DKIM selectors seen in real traffic, with a notifications bell
 - 📈 A trend per domain that flags a falling pass rate before the grade drops
 - 🤖 Ask AI (opt-in): a ready-made question about an issue for Claude, ChatGPT or any assistant, shown before anything is sent
@@ -66,7 +66,9 @@ The setup wizard shows the `rua=` value to publish.
 
 → **[Getting Started](https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Getting-Started)** (Portainer, Azure, full config reference) · **[Onboarding](https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Onboarding-Your-First-Organization)**
 
-## 🛡️ Protection
+## 🛡️ Protection (preview)
+
+Protection is in preview: it works, and may still change.
 
 By default YADT changes nothing in DNS. The Protection tab of a domain goes further:
 

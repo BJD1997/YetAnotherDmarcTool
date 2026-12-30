@@ -109,6 +109,8 @@ export default function ProtectionTab() {
     <div className="protect-page">
       <div className="chip-row protect-toolbar">
         <span className="muted">
+          <span className="badge badge--neutral" style={{ marginRight: "0.5rem" }}>Preview</span>
+          Protection is new and may still change.{" "}
           {data.computed_at ? `Calculated ${when(data.computed_at)}` : `Last ${data.window_days} days of reports`}
         </span>
         {canManage && (

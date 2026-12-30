@@ -195,7 +195,7 @@ async def test_another_process_picks_up_the_change(api, app_sessionmaker):
 
 @pytest.mark.parametrize(
     "status_code, body, ok",
-    [(200, {"success": True}, True), (403, {"errors": [{"message": "Authentication error"}]}, False)],
+    [(200, {"success": True}, True), (403, {"errors": [{"code": 10000, "message": "Authentication error"}]}, False)],
 )
 async def test_cloudflare_test_button(api, monkeypatch, status_code, body, ok):
     client, owner_factory = api
@@ -207,7 +207,7 @@ async def test_cloudflare_test_button(api, monkeypatch, status_code, body, ok):
     result = (await client.post(f"{BASE}/cloudflare/test")).json()["results"][0]
     assert result["ok"] is ok
     if not ok:
-        assert "Authentication error" in result["message"]
+        assert "Authentication error (HTTP 403, code 10000)" in result["message"]
 
 
 async def test_wizard_done_is_remembered(api):
