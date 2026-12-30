@@ -163,7 +163,7 @@ export default function Login() {
           </div>
         )}
 
-        {phase === "start" && config?.new_install && (
+        {(phase === "start" || phase === "password") && config?.new_install && (
           <div className="alert alert--neutral" style={{ marginTop: "1.25rem", marginBottom: 0 }}>
             New install? There is no organization yet. <a href="/admin">Start in the admin console</a>.
           </div>

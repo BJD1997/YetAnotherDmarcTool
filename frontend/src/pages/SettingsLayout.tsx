@@ -12,8 +12,6 @@ export default function SettingsLayout() {
   // from the tab nav entirely for a plain member, not just the content.
   const tabs: { to: string; label: string; end?: boolean }[] = [
     { to: "", label: "Reports", end: true },
-    // MSP staff: their own account and the customer's sign-in are closed during a visit.
-    ...(user?.visiting ? [] : [{ to: "account", label: "Account" }]),
     ...(canManage
       ? [
           { to: "advice", label: "Rating & advice" },
@@ -23,6 +21,8 @@ export default function SettingsLayout() {
           ...(org?.msp_mode && !org.is_operator ? [{ to: "provider-access", label: "Provider access" }] : []),
         ]
       : []),
+    // MSP staff: their own account and the customer's sign-in are closed during a visit.
+    ...(user?.visiting ? [] : [{ to: "account", label: "Your account" }]),
   ];
 
   return (

@@ -69,7 +69,11 @@ export default function GeneralTab() {
           (with a tenant test when it doesn't sign in with Microsoft) or any
           IMAP mailbox. */}
       <h3 className="section-title">Report mailbox</h3>
-      <p className="section-hint">A mailbox of your own that this organization's DMARC and TLS reports arrive at.</p>
+      <p className="section-hint">
+        A mailbox of your own that this organization's DMARC and TLS reports arrive at. A Microsoft 365 or Google
+        Workspace mailbox has to be on one of your verified domains: add its domain under Domains first, as
+        Receive-only when it sends no mail.
+      </p>
       {showMailbox ? (
         <MailboxConnectionSection canManage={canManage} />
       ) : (

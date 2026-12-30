@@ -36,7 +36,7 @@ export default function AdminSetup() {
       </div>
       <div className="chip-row" style={{ marginBottom: "1.5rem" }}>
         {[...settings.sections.map((s) => SECTION_TEXT[s.id].title), "Done"].map((label, i) => (
-          <span key={label} className={`badge ${i === step ? "badge--good" : "badge--neutral"}`} style={i > step ? { opacity: 0.5 } : undefined}>
+          <span key={label} className={`badge ${i === step ? "badge--good" : "badge--neutral"}`} style={{ textTransform: "none", ...(i > step ? { opacity: 0.5 } : {}) }}>
             {isSet(i) && <Check size={12} aria-label="set up" />}
             {i + 1}. {label}
           </span>

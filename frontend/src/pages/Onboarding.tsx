@@ -263,6 +263,13 @@ function ReportsStep({ domain, onBack, onNext }: { domain: Domain | undefined; o
           </button>
         )}
       </div>
+      {showOwn && !connection && (
+        <p className="muted" style={{ fontSize: "0.85rem" }}>
+          A Microsoft 365 or Google Workspace mailbox has to be on a domain you verified here. Is it on another domain of
+          yours? Finish with Skip, add and verify that domain under Domains (as Receive-only), then connect the mailbox
+          under Settings.
+        </p>
+      )}
       {(connection || showOwn) && <MailboxConnectionSection canManage={true} />}
       {hosted && (
         <div className="alert alert--good" style={{ marginTop: "0.75rem" }}>
@@ -416,7 +423,7 @@ function DnsCheckStep({
       {ranOnce && (
         <>
           <div className="alert alert--good" style={{ marginTop: "0.75rem" }}>
-            {counts.pass} passing, {counts.warn} warnings, {counts.fail} failing, {counts.error} couldn't be checked. The
+            {counts.pass} passing, {counts.warn} {counts.warn === 1 ? "warning" : "warnings"}, {counts.fail} failing, {counts.error} couldn't be checked. The
             domain's DNS checks page explains each result and how to fix it.
           </div>
           <BaselineResults results={results} />
