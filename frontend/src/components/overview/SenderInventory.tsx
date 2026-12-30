@@ -98,7 +98,7 @@ export default function SenderInventory({ domainId, domains }: { domainId: strin
   const highlightLabel = searchParams.get("highlight");
   const [filter, setFilter] = useState<FilterKey>("all");
   const [showBlockedGroup, setShowBlockedGroup] = useState(false);
-  // Defaults to the organization's rating period (Settings → General), the
+  // Defaults to the organization's rating period (Settings → Rating & advice), the
   // same window the Action queue counts in; undefined = not changed here.
   const { data: org } = useCurrentOrganization();
   const [chosenWindowDays, setWindowDays] = useState<number | null | undefined>(undefined);

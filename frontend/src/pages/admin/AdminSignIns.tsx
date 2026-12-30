@@ -5,10 +5,10 @@ export default function AdminSignIns() {
     <section>
       <div className="page-header">
         <div>
-          <h1>Break-glass sign-ins</h1>
+          <h1>Admin sign-ins</h1>
           <p className="page-subtitle">
-            Every sign-in attempt and password change on the break-glass admin account. Sign-ins through an
-            organization appear in that organization's own Sign-in activity instead.
+            Every sign-in attempt and password change of a platform admin account. Sign-ins to an organization are
+            in that organization's own Sign-in activity.
           </p>
         </div>
       </div>

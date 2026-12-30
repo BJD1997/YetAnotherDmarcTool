@@ -20,7 +20,7 @@ export const SECTION_TEXT: Record<SectionId, { title: string; hint: string; docs
   },
   cloudflare: {
     title: "Cloudflare",
-    hint: "Creates the DNS record that lets your report mailbox receive reports for other domains. Only needed when the mailbox's domain is on Cloudflare.",
+    hint: "Creates DNS records in a zone of yours: the one that lets your report mailbox receive reports for other domains, and the hosted DMARC records of Protection. Only needed when that zone is on Cloudflare.",
     docs: `${WIKI}/Configuration-Reference`,
   },
   instance: {
@@ -64,6 +64,10 @@ export const FIELD_TEXT: Record<string, { label: string; help?: string; multilin
   },
   cloudflare_zone_id: { label: "Zone ID" },
   cloudflare_api_token: { label: "API token", help: "Give it only DNS edit rights, for this one zone." },
+  hosted_dmarc_domain: {
+    label: "Domain for hosted DMARC records",
+    help: "Protection: a customer points _dmarc at a name under this domain. It has to be in the zone above. Empty: the report mailbox's domain.",
+  },
   require_admin_passkey: { label: "Require a passkey for platform admin accounts" },
   security_contact_email: { label: "Security contact", help: "Shown in /.well-known/security.txt. Leave empty to have no such page." },
   mta_sts_policy_hostname: { label: "MTA-STS host name", help: "Serves your own domain's MTA-STS policy, for example mta-sts.example.com." },

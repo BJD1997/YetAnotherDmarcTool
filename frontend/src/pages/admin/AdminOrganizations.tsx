@@ -121,7 +121,11 @@ export default function AdminOrganizations() {
       </div>
 
       {query.isLoading && <p className="muted">Loading…</p>}
-      {query.isSuccess && orgs.length === 0 && <p className="empty-state">No organizations match your search.</p>}
+      {query.isSuccess && orgs.length === 0 && (
+        <p className="empty-state">
+          {searchInput.trim() ? "No organizations match your search." : "No organizations yet. Create the first one above."}
+        </p>
+      )}
 
       {orgs.length > 0 && (
         <div className="card" style={{ padding: 0 }}>
@@ -706,7 +710,7 @@ function DnsChangesSection({ org }: { org: AdminOrganization }) {
 
   function toggle() {
     const message = on
-      ? `Switch DNS changes off for ${org.name}? Its domains in Live mode go back to Shadow. Records already published stay as they are.`
+      ? `Switch Protection off for ${org.name}? Its domains in Live mode go back to Shadow. Records already published stay as they are.`
       : `Let YADT change the DMARC records of ${org.name}'s domains?`;
     if (!window.confirm(message)) return;
     setError(null);
@@ -719,17 +723,18 @@ function DnsChangesSection({ org }: { org: AdminOrganization }) {
   return (
     <div style={{ marginTop: "1rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
       <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
-        DNS changes
+        Protection
+        <span className="badge badge--neutral" style={{ marginLeft: "0.4rem" }}>Preview</span>
         <span className={`badge badge--${on ? "good" : "neutral"}`} style={{ marginLeft: "0.4rem" }}>
           {on ? "On" : "Off"}
         </span>
       </div>
       <p className="section-hint">
         Lets YADT publish and take back DMARC records for this organization's domains through the hosted record. Off by
-        default.
+        default; without it the Protection tab only gives advice.
       </p>
       <button className="btn btn--secondary btn--sm" onClick={toggle} disabled={updateOrg.isPending}>
-        {on ? "Switch DNS changes off" : "Switch DNS changes on"}
+        {on ? "Switch Protection off" : "Switch Protection on"}
       </button>
       {error && (
         <div className="alert alert--critical" style={{ marginTop: "0.6rem", marginBottom: 0 }}>
@@ -759,15 +764,15 @@ function OperatorAccessSection({ org }: { org: AdminOrganization }) {
   return (
     <div style={{ marginTop: "1rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
       <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
-        Platform admin access
+        Operator organization
       </div>
       <p className="section-hint">
         {org.is_operator
-          ? "This organization's org admins can use this admin console with their normal sign-in."
-          : "Let this organization's org admins use this admin console with their normal sign-in."}
+          ? "This is the operator organization: its org admins use this admin console with their normal sign-in."
+          : "The operator organization is your own: its org admins use this admin console with their normal sign-in."}
       </p>
       <button className="btn btn--secondary btn--sm" onClick={toggle} disabled={updateOrg.isPending}>
-        {org.is_operator ? "Remove platform admin access" : "Make platform admin organization"}
+        {org.is_operator ? "Remove operator access" : "Make this the operator organization"}
       </button>
       {error && (
         <div className="alert alert--critical" style={{ marginTop: "0.6rem", marginBottom: 0 }}>

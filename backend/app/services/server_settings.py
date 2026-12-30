@@ -59,7 +59,7 @@ SECTIONS: dict[str, tuple[Field, ...]] = {
         Field("hosted_reports_imap_processed_folder"),
         Field("hosted_reports_imap_authserv_id"),
     ),
-    "cloudflare": (Field("cloudflare_zone_id"), Field("cloudflare_api_token", secret=True)),
+    "cloudflare": (Field("cloudflare_zone_id"), Field("cloudflare_api_token", secret=True), Field("hosted_dmarc_domain")),
     "instance": (
         Field("msp_mode"),
         Field("require_admin_passkey"),
@@ -93,6 +93,7 @@ _PATTERNS = {
     "hosted_reports_mailbox_address": (_EMAIL, "an email address"),
     "hosted_reports_tenant_id": (_HOSTNAME, "a tenant ID or domain name"),
     "mta_sts_policy_hostname": (_HOSTNAME, "a host name"),
+    "hosted_dmarc_domain": (_HOSTNAME, "a domain name"),
     "cloudflare_zone_id": (re.compile(r"^[0-9a-f]{32}$", re.I), "a zone ID (32 letters and digits)"),
     "entra_mail_client_id": (_TOKEN, "an ID without spaces"),
     "entra_sso_client_id": (_TOKEN, "an ID without spaces"),

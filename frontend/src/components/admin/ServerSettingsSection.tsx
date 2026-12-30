@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ApiError } from "../../api/client";
 import {
   useServerSettingsActions, type ServerSettingField, type ServerSettings, type ServerSettingsSection as Section, type SettingValue,
@@ -6,13 +6,16 @@ import {
 import CopyValue from "../CopyValue";
 import { FIELD_TEXT, SECTION_TEXT, fieldApplies } from "./serverSettingsText";
 
-export default function ServerSettingsSection({ settings, section }: { settings: ServerSettings; section: Section }) {
+export default function ServerSettingsSection(
+  { settings, section, onDirty }: { settings: ServerSettings; section: Section; onDirty?: (dirty: boolean) => void },
+) {
   const { save, test } = useServerSettingsActions();
   // Only what was edited here: everything else shows the server's value.
   const [draft, setDraft] = useState<Record<string, SettingValue>>({});
   const text = SECTION_TEXT[section.id];
   const editable = !settings.locked && !!settings.unlocked_until;
   const dirty = Object.keys(draft).length > 0;
+  useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
 
   const current = (key: string) => (key in draft ? draft[key] : section.fields.find((f) => f.key === key)?.value);
   const source = current("hosted_reports_source");

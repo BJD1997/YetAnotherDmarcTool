@@ -1,27 +1,25 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Check, RefreshCw, CheckCircle2, KeyRound, Users, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, RefreshCw, CheckCircle2, Globe, KeyRound, ShieldCheck, Users } from "lucide-react";
 import { ApiError } from "../api/client";
-import type { Domain } from "../api/types";
+import type { Domain, Organization } from "../api/types";
 import type { OnboardingStatus } from "../api/onboarding";
 import MailboxConnectionSection from "../components/settings/MailboxConnectionSection";
 import AddDomainForm from "../components/settings/AddDomainForm";
 import CopyValue from "../components/CopyValue";
-import SignInTab from "./settings/SignInTab";
 import PolicyBuilder from "../components/policy-builder/PolicyBuilder";
 import { MailboxHealthWidget } from "../components/overview/widgets";
-import { useDomains, useVerifyDomain } from "../hooks/useDomains";
+import { DkimSelectors } from "./domain-detail/DnsChecksTab";
+import { useDeleteDomain, useDomains, useVerifyDomain } from "../hooks/useDomains";
 import { useMailboxConnection } from "../hooks/useMailboxConnection";
-import { useSignInSettings } from "../hooks/useSignInSettings";
 import { queryKeys } from "../hooks/queryKeys";
 import { useCompleteOnboarding, useGenerateHostedReportAddress, useOnboardingStatus } from "../hooks/useOnboarding";
-import { useCurrentOrganization, useUpdateOrganization } from "../hooks/useOrganization";
+import { useCurrentOrganization } from "../hooks/useOrganization";
 import { useRecheckDns } from "../hooks/useDnsChecks";
 import { useRuaCheck } from "../hooks/useDomainInsights";
 import { ASK_AI_EXPLANATION, AskAiToggle } from "../components/settings/AskAiToggle";
 import { useAuth } from "../auth/AuthContext";
-import type { Organization } from "../api/types";
 import { CHECK_LABELS, type CheckResult } from "../api/dnsChecks";
 
 // Read by screen readers, not shown: the check icon says "done" visually.
@@ -34,30 +32,22 @@ const VISUALLY_HIDDEN = {
   whiteSpace: "nowrap",
 } as const;
 
-const STEP_LABELS = ["Welcome", "Domain", "Sign-in", "Report mailbox", "DNS baseline", "Reporting", "AI help", "Waiting room"];
+const STEP_LABELS = ["Domain", "Reports", "DMARC record", "DNS check", "Done"];
 
 // Resumes at the first unfinished step, judged only by what's actually set
-// up, so whoever opens the wizard (break-glass or a later admin, after
-// doing things in Settings) lands in the right place. Sign-in counts as
-// done once a report destination exists: "Only local accounts for now"
-// isn't stored, and getting past it is the only way to the mailbox step.
+// up, so whoever opens the wizard lands in the right place.
 export function deriveStep(status: OnboardingStatus): number {
-  const started = status.has_domain || status.has_mailbox;
-  if (!started) return 1;
-  if (!status.has_verified_domain) return 2;
-  if (!status.has_sign_in_provider && !status.has_mailbox) return 3;
-  if (!status.has_mailbox) return 4;
-  if (!status.has_dns_baseline) return 5;
-  return 6;
+  if (!status.has_verified_domain) return 1;
+  if (!status.has_mailbox) return 2;
+  if (!status.has_dns_baseline) return 3;
+  return 4;
 }
 
 export default function Onboarding() {
   const { data: status } = useOnboardingStatus();
   const { data: org } = useCurrentOrganization();
   const { data: domains } = useDomains({
-    // Live-updates DomainStep/BaselineStep while DNS propagates, so a
-    // background verification (see run_domain_verification_sweep) shows up
-    // here without the user needing to do anything.
+    // Shows a background verification without the user doing anything.
     refetchInterval: (query) => {
       const apex = (query.state.data ?? []).filter((d) => !d.parent_domain_id);
       return apex.some((d) => d.verification_status === "pending") ? 10000 : false;
@@ -66,18 +56,14 @@ export default function Onboarding() {
 
   const [step, setStep] = useState<number | null>(null);
 
-  // Seed the wizard to wherever setup actually is, once, the first time
-  // status has loaded — after that the user drives Back/Next themselves so
-  // finishing one step doesn't yank them straight to the next before
-  // they've had a chance to read the confirmation.
+  // Seeded once from what is set up; after that Back and Continue decide.
   useEffect(() => {
     if (status && step === null) setStep(deriveStep(status));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status !== undefined]);
 
   const apexDomains = (domains ?? []).filter((d) => !d.parent_domain_id);
-  // Newest verified domain first: the mailbox/baseline steps need a verified
-  // one (the server refuses hosted addresses on pending domains).
+  // Newest verified domain first: the later steps need a verified one.
   const byNewest = [...apexDomains].sort((a, b) => b.created_at.localeCompare(a.created_at));
   const focusDomain = byNewest.find((d) => d.verification_status === "verified") ?? byNewest[0];
 
@@ -89,10 +75,10 @@ export default function Onboarding() {
     <section>
       <div className="page-header">
         <div>
-          <h1>Set up YetAnotherDmarcTool</h1>
+          <h1>Set up {status.org_name ?? "your organization"}</h1>
           <p className="page-subtitle">
-            Add and verify a domain, choose how people sign in and where reports go, and get a DNS baseline — a few
-            minutes, most of it waiting on DNS.
+            Add a domain, choose where its reports go, publish one DNS record and check the rest. A few minutes, most of
+            it waiting on DNS.
           </p>
         </div>
       </div>
@@ -106,7 +92,7 @@ export default function Onboarding() {
               key={label}
               data-testid={`step-chip-${n}`}
               className={`badge ${n === step ? "badge--good" : "badge--neutral"}`}
-              style={n > step ? { opacity: 0.5 } : undefined}
+              style={{ textTransform: "none", ...(n > step ? { opacity: 0.5 } : {}) }}
             >
               {done && <Check size={12} aria-hidden="true" />}
               {n}. {label}
@@ -117,16 +103,11 @@ export default function Onboarding() {
       </div>
 
       <div className="card">
-        {step === 1 && <WelcomeStep status={status} onNext={() => setStep(2)} />}
-        {step === 2 && <DomainStep domain={focusDomain} onBack={() => setStep(1)} onNext={() => setStep(3)} />}
-        {step === 3 && <SignInStep onBack={() => setStep(2)} onNext={() => setStep(4)} />}
-        {step === 4 && <MailboxStep domain={focusDomain} onBack={() => setStep(3)} onNext={() => setStep(5)} />}
-        {step === 5 && (
-          <BaselineStep domain={focusDomain} onBack={() => setStep(4)} onVerify={() => setStep(2)} onNext={() => setStep(6)} />
-        )}
-        {step === 6 && <ReportingStep domain={focusDomain} onBack={() => setStep(5)} onNext={() => setStep(7)} />}
-        {step === 7 && org && <AskAiStep org={org} onBack={() => setStep(6)} onNext={() => setStep(8)} />}
-        {step === 8 && <WaitingRoomStep domain={focusDomain} onBack={() => setStep(7)} />}
+        {step === 1 && <DomainStep domain={focusDomain} onNext={() => setStep(2)} />}
+        {step === 2 && <ReportsStep domain={focusDomain} onBack={() => setStep(1)} onNext={() => setStep(3)} />}
+        {step === 3 && <RecordStep domain={focusDomain} onBack={() => setStep(2)} onNext={() => setStep(4)} />}
+        {step === 4 && <DnsCheckStep domain={focusDomain} onBack={() => setStep(3)} onVerify={() => setStep(1)} onNext={() => setStep(5)} />}
+        {step === 5 && <DoneStep domain={focusDomain} org={org} onBack={() => setStep(4)} />}
       </div>
     </section>
   );
@@ -151,82 +132,27 @@ function StepNav({ onBack, onNext, nextLabel = "Continue" }: { onBack?: () => vo
   );
 }
 
-function AskAiStep({ org, onBack, onNext }: { org: Organization; onBack: () => void; onNext: () => void }) {
-  const { user } = useAuth();
-  const decline = useUpdateOrganization();
-  // Continuing without ticking the box is an answer too ("no"), so the
-  // one-time question doesn't ask again later.
-  function next() {
-    if (user?.role === "org_admin" && org.ask_ai_enabled === null) decline.mutate({ name: org.name, ask_ai_enabled: false });
-    onNext();
-  }
-  return (
-    <div>
-      <h2 style={{ marginTop: 0 }}>Help from an AI assistant (optional)</h2>
-      <p className="section-hint">{ASK_AI_EXPLANATION}</p>
-      {user?.role === "org_admin" ? (
-        <AskAiToggle org={org} />
-      ) : (
-        <p className="muted">An org admin can turn this on under Settings → General.</p>
-      )}
-      <p className="muted" style={{ fontSize: "0.82rem" }}>Off unless you turn it on; you can change it any time in Settings → General.</p>
-      <StepNav onBack={onBack} onNext={next} />
-    </div>
-  );
-}
-
-function WelcomeStep({ status, onNext }: { status: OnboardingStatus; onNext: () => void }) {
-  return (
-    <div>
-      <h2 style={{ marginTop: 0 }}>Welcome to YetAnotherDmarcTool</h2>
-      <p>
-        Your organization, <strong>{status.org_name}</strong>, has already been set up by your platform
-        administrator. You're signed in as {status.user_role === "org_admin" ? "an organization admin" : "a member"}.
-      </p>
-      <p className="muted">
-        Next: add your first domain and verify you own it, choose how people sign in, pick where your DMARC/TLS-RPT
-        reports arrive, and run a DNS baseline — then we'll show you what's next while the first reports arrive.
-      </p>
-      <StepNav onNext={onNext} nextLabel="Get started" />
-    </div>
-  );
-}
-
 /** True when this server has no hosted mailbox and the organization has no
  *  report mailbox of its own either, so reports have nowhere to arrive. */
 function useNoReportMailbox(): boolean {
   const { data: status } = useOnboardingStatus();
-  return !!status && !status.hosted_mailbox_ready && !status.has_mailbox;
-}
-
-function NoReportMailboxNotice() {
-  return (
-    <div className="alert alert--warning">
-      <strong>No report mailbox yet.</strong> This server has no hosted reporting mailbox, so connect the mailbox your
-      DMARC reports arrive at (the Report mailbox step of this wizard, or Settings → General). You can add and verify
-      domains and run DNS checks meanwhile. Administrators can also set up a hosted mailbox (see the{" "}
-      <a href="https://github.com/BJD1997/YetAnotherDmarcTool/wiki/Configuration-Reference" target="_blank" rel="noreferrer">
-        Configuration reference
-      </a>
-      ).
-    </div>
-  );
+  return !!status && !status.has_mailbox;
 }
 
 // Adds the first domain, then shows its ownership record until DNS has it.
-// Verification comes first: sign-in providers and hosted addresses both
-// need a verified domain.
-function DomainStep({ domain, onBack, onNext }: { domain: Domain | undefined; onBack: () => void; onNext: () => void }) {
-  const [showBuilder, setShowBuilder] = useState(false);
+function DomainStep({ domain, onNext }: { domain: Domain | undefined; onNext: () => void }) {
   const verifyDomain = useVerifyDomain(domain?.id ?? "");
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const remove = useDeleteDomain(domain?.id ?? "", undefined, (err) =>
+    setRemoveError(err instanceof ApiError ? err.message : "couldn't remove the domain"),
+  );
 
   if (!domain) {
     return (
       <div>
         <h2 style={{ marginTop: 0 }}>Add your first domain</h2>
-        <p className="section-hint">Start with the domain you send the most mail from — you can add more later.</p>
+        <p className="section-hint">Start with the domain you send the most mail from. You can add more later.</p>
         <AddDomainForm />
-        <StepNav onBack={onBack} />
       </div>
     );
   }
@@ -236,7 +162,7 @@ function DomainStep({ domain, onBack, onNext }: { domain: Domain | undefined; on
   return (
     <div>
       <h2 style={{ marginTop: 0 }}>Verify you own {domain.name}</h2>
-      <p className="section-hint">Add this DNS TXT record to prove ownership before checks can run.</p>
+      <p className="section-hint">Add this TXT record at your DNS provider. Checks start once it is found.</p>
 
       {verified ? (
         <div className="alert alert--good">
@@ -262,80 +188,41 @@ function DomainStep({ domain, onBack, onNext }: { domain: Domain | undefined; on
           <CopyValue label="Value" value={domain.verification_token} />
           {verifyDomain.isSuccess && !verifyDomain.data.verified && (
             <p style={{ color: "var(--critical-text)", marginTop: "0.2rem", marginBottom: 0 }}>
-              Not found yet — DNS changes can take a few minutes to propagate.
+              Not found yet. DNS changes can take a few minutes.
             </p>
           )}
           <p className="muted" style={{ marginTop: "0.2rem", marginBottom: 0 }}>
-            DNS changes can take a while to propagate — we check automatically every few minutes, so you don't have
-            to wait here. Use "Check now" if you want to confirm sooner.
+            It is looked up again every few minutes, so you don't have to wait here.
           </p>
         </div>
       )}
 
-      <div className="chip-row" style={{ marginTop: "0.75rem" }}>
-        {!verified && (
+      {!verified && (
+        <div className="chip-row" style={{ marginTop: "0.75rem" }}>
           <button className="btn btn--secondary btn--sm" onClick={() => verifyDomain.mutate()} disabled={verifyDomain.isPending}>
             <RefreshCw />
             {verifyDomain.isPending ? "Checking…" : "Check now"}
           </button>
-        )}
-      </div>
-
-      <div style={{ marginTop: "1rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
-        <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
-          Also publish your DMARC record
+          <button
+            className="btn btn--ghost btn--sm"
+            disabled={remove.isPending}
+            onClick={() => { setRemoveError(null); remove.mutate({ withReports: false }); }}
+          >
+            Use another domain
+          </button>
         </div>
-        <p className="section-hint" style={{ marginTop: 0, marginBottom: "0.5rem" }}>
-          While you're already updating DNS for {domain.name}, you can publish a starting DMARC record too — saves
-          a second trip to your DNS provider later.
-        </p>
-        <button className="btn btn--secondary btn--sm" onClick={() => setShowBuilder(true)}>
-          Build DMARC policy
-        </button>
-      </div>
-      {showBuilder && <PolicyBuilder domainId={domain.id} domainName={domain.name} onClose={() => setShowBuilder(false)} />}
+      )}
+      {removeError && <div className="alert alert--critical">{removeError}</div>}
 
-      <StepNav onBack={onBack} onNext={verified ? onNext : undefined} />
+      <StepNav onNext={verified ? onNext : undefined} />
     </div>
   );
 }
 
-function SignInStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
-  const { data } = useSignInSettings();
-  return (
-    <div>
-      <h2 style={{ marginTop: 0 }}>How people sign in</h2>
-      <p className="section-hint">
-        Let your team sign in with Microsoft, Google Workspace or your own OpenID Connect provider. Local accounts keep
-        working next to it, and you can change this later in Settings → Sign-in.
-      </p>
-      <SignInTab />
-      <div className="chip-row" style={{ marginTop: "1.25rem" }}>
-        <button className="btn btn--ghost btn--sm" onClick={onBack}>
-          <ArrowLeft />
-          Back
-        </button>
-        {data?.provider && data.provider !== "none" ? (
-          <button className="btn btn--primary btn--sm" onClick={onNext}>
-            Continue
-            <ArrowRight />
-          </button>
-        ) : (
-          <button className="btn btn--secondary btn--sm" onClick={onNext}>
-            Only local accounts for now
-            <ArrowRight />
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// Nothing is created until the admin picks: their own mailbox, a hosted
-// address for the focus domain, or both.
-function MailboxStep({ domain, onBack, onNext }: { domain: Domain | undefined; onBack: () => void; onNext: () => void }) {
-  // Same query key/options MailboxConnectionSection uses below, so
-  // react-query dedupes into one shared fetch/poll rather than two.
+// Nothing is created until the admin picks: a hosted address, their own
+// mailbox, or no reports for now.
+function ReportsStep({ domain, onBack, onNext }: { domain: Domain | undefined; onBack: () => void; onNext: () => void }) {
+  // Same query MailboxConnectionSection uses below: one shared fetch.
   const { data: connection } = useMailboxConnection();
   const { data: status } = useOnboardingStatus();
   const queryClient = useQueryClient();
@@ -348,8 +235,6 @@ function MailboxStep({ domain, onBack, onNext }: { domain: Domain | undefined; o
     (address) => {
       setCreated(address);
       setError(null);
-      // So has_mailbox and the domain's address are current when the admin
-      // comes back to this step or moves on.
       void queryClient.invalidateQueries({ queryKey: queryKeys.domains.all });
       void queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.status });
     },
@@ -362,18 +247,19 @@ function MailboxStep({ domain, onBack, onNext }: { domain: Domain | undefined; o
     <div>
       <h2 style={{ marginTop: 0 }}>Where reports arrive</h2>
       <p className="section-hint">
-        DMARC reports are emailed by mail providers. Read them from a mailbox of your own (Microsoft 365, Google
-        Workspace or IMAP){hostedOffered ? ", use an address hosted by YetAnotherDmarcTool, or both" : ""}.
+        Mail providers email a daily report about mail sent as {domain?.name ?? "your domain"}. Those reports show who
+        sends as you and what would be blocked.
+        {hostedOffered ? " Use an address hosted here, a mailbox of your own, or both." : " Read them from a mailbox of your own."}
       </p>
       <div className="chip-row">
+        {hostedOffered && !hosted && domain && (
+          <button className="btn btn--primary btn--sm" onClick={() => generate.mutate()} disabled={generate.isPending}>
+            Use a hosted address
+          </button>
+        )}
         {!connection && !showOwn && (
           <button className="btn btn--secondary btn--sm" onClick={() => setShowOwn(true)}>
             Use my own mailbox
-          </button>
-        )}
-        {hostedOffered && !hosted && domain && (
-          <button className="btn btn--secondary btn--sm" onClick={() => generate.mutate()} disabled={generate.isPending}>
-            Use a YetAnotherDmarcTool-hosted address
           </button>
         )}
       </div>
@@ -384,13 +270,94 @@ function MailboxStep({ domain, onBack, onNext }: { domain: Domain | undefined; o
         </div>
       )}
       {error && <div className="alert alert--critical">{error}</div>}
-      {!hostedOffered && !connection && <NoReportMailboxNotice />}
-      <StepNav onBack={onBack} onNext={done ? onNext : undefined} />
+      {done ? (
+        <StepNav onBack={onBack} onNext={onNext} />
+      ) : (
+        <>
+          <p className="muted" style={{ fontSize: "0.85rem", marginTop: "1rem", marginBottom: 0 }}>
+            No mailbox at hand? DNS checks work without reports. Add a report address later under Settings.
+          </p>
+          <div className="chip-row" style={{ marginTop: "0.75rem" }}>
+            <button className="btn btn--ghost btn--sm" onClick={onBack}>
+              <ArrowLeft />
+              Back
+            </button>
+            <button className="btn btn--secondary btn--sm" onClick={onNext}>
+              Skip, only DNS checks for now
+              <ArrowRight />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
-function BaselineStep({
+// One record to publish: the DMARC record with the report address in it.
+function RecordStep({ domain, onBack, onNext }: { domain: Domain | undefined; onBack: () => void; onNext: () => void }) {
+  const [showBuilder, setShowBuilder] = useState(false);
+  const { data, isFetching, refetch } = useRuaCheck(domain?.id);
+  const noReportMailbox = useNoReportMailbox();
+
+  if (!domain) {
+    return <p className="muted">No verified domain yet. Go back and verify one first.</p>;
+  }
+
+  if (noReportMailbox) {
+    return (
+      <div>
+        <h2 style={{ marginTop: 0 }}>Your DMARC record</h2>
+        <p className="section-hint">
+          You chose no report address, so there is nothing to add to the DMARC record of {domain.name} now. The next
+          step checks the record as it is.
+        </p>
+        <StepNav onBack={onBack} onNext={onNext} />
+      </div>
+    );
+  }
+
+  const correct = data?.status === "correct";
+
+  return (
+    <div>
+      <h2 style={{ marginTop: 0 }}>Your DMARC record</h2>
+      <p className="section-hint">
+        Reports only arrive when the DMARC record of {domain.name} names your report address in <code>rua=</code>. Build
+        the record here and publish it as one TXT record at <code>_dmarc.{domain.name}</code>.
+      </p>
+
+      {data && (
+        <div className={`alert ${correct ? "alert--good" : "alert--warning"}`}>
+          {correct
+            ? "The record in DNS already sends reports to your report address."
+            : "The record in DNS doesn't send reports to your report address yet."}
+        </div>
+      )}
+      <div className="chip-row">
+        <button className={`btn ${correct ? "btn--secondary" : "btn--primary"} btn--sm`} onClick={() => setShowBuilder(true)}>
+          Build DMARC record
+        </button>
+        <button className="btn btn--secondary btn--sm" onClick={() => void refetch()} disabled={isFetching}>
+          <RefreshCw />
+          {isFetching ? "Checking…" : "Check again"}
+        </button>
+      </div>
+      {!correct && (
+        <p className="muted" style={{ fontSize: "0.85rem", marginBottom: 0 }}>
+          You can continue while DNS catches up. The overview tells you when the first report is in.
+        </p>
+      )}
+
+      {showBuilder && (
+        <PolicyBuilder domainId={domain.id} domainName={domain.name} onClose={() => { setShowBuilder(false); void refetch(); }} />
+      )}
+
+      <StepNav onBack={onBack} onNext={onNext} />
+    </div>
+  );
+}
+
+function DnsCheckStep({
   domain,
   onBack,
   onVerify,
@@ -405,24 +372,19 @@ function BaselineStep({
   const recheck = useRecheckDns(domain?.id ?? "", () => setRanOnce(true));
 
   if (!domain) {
-    return <p className="muted">No verified domain yet — go back and verify one first.</p>;
+    return <p className="muted">No verified domain yet. Go back and verify one first.</p>;
   }
 
   if (domain.verification_status === "pending") {
     return (
       <div>
-        <h2 style={{ marginTop: 0 }}>Run a DNS baseline for {domain.name}</h2>
+        <h2 style={{ marginTop: 0 }}>Check the DNS of {domain.name}</h2>
         <div className="alert alert--warning">
-          Still waiting on DNS verification for {domain.name} — the baseline check needs that to finish first.
-          We're checking automatically every few minutes; go{" "}
-          <button
-            className="btn btn--ghost btn--sm"
-            onClick={onVerify}
-            style={{ display: "inline-flex", verticalAlign: "-2px" }}
-          >
+          {domain.name} isn't verified yet, and the check needs that first. Go{" "}
+          <button className="btn btn--ghost btn--sm" onClick={onVerify} style={{ display: "inline-flex", verticalAlign: "-2px" }}>
             back to Domain
           </button>{" "}
-          to check now, or continue and come back once it's verified.
+          to check now, or continue and come back later.
         </div>
         <StepNav onBack={onBack} onNext={onNext} nextLabel="Skip for now" />
       </div>
@@ -437,30 +399,32 @@ function BaselineStep({
 
   return (
     <div>
-      <h2 style={{ marginTop: 0 }}>Run a DNS baseline for {domain.name}</h2>
+      <h2 style={{ marginTop: 0 }}>Check the DNS of {domain.name}</h2>
       <p className="section-hint">
-        Checks SPF, DKIM, DMARC, MX, STARTTLS, MTA-STS, TLS-RPT, and DANE. Individual warnings don't block setup.
+        Looks at SPF, DKIM, DMARC and how the domain receives mail. Warnings don't block setup.
       </p>
 
-      {!ranOnce && (
-        <button className="btn btn--primary btn--sm" onClick={() => recheck.mutate()} disabled={recheck.isPending}>
+      <DkimSelectors domainId={domain.id} canManage={true} />
+
+      <div style={{ marginTop: "0.9rem" }}>
+        <button className={`btn ${ranOnce ? "btn--secondary" : "btn--primary"} btn--sm`} onClick={() => recheck.mutate()} disabled={recheck.isPending}>
           <RefreshCw />
-          {recheck.isPending ? "Checking…" : "Run baseline check"}
+          {recheck.isPending ? "Checking…" : ranOnce ? "Check again" : "Run the check"}
         </button>
-      )}
+      </div>
 
       {ranOnce && (
         <>
-          <div className="alert alert--good">
-            Baseline created — {counts.pass} passing, {counts.warn} warnings, {counts.fail} failing, {counts.error} couldn't be
-            checked. After setup, the domain's DNS checks page explains each result and how to fix it.
+          <div className="alert alert--good" style={{ marginTop: "0.75rem" }}>
+            {counts.pass} passing, {counts.warn} warnings, {counts.fail} failing, {counts.error} couldn't be checked. The
+            domain's DNS checks page explains each result and how to fix it.
           </div>
           <BaselineResults results={results} />
         </>
       )}
       {recheck.isError && (
         <div className="alert alert--warning">
-          {recheck.error instanceof ApiError ? recheck.error.message : "Couldn't run the baseline check — try again."}
+          {recheck.error instanceof ApiError ? recheck.error.message : "Couldn't run the check. Try again."}
         </div>
       )}
 
@@ -504,110 +468,76 @@ function BaselineResults({ results }: { results: CheckResult[] }) {
   );
 }
 
-function ReportingStep({ domain, onBack, onNext }: { domain: Domain | undefined; onBack: () => void; onNext: () => void }) {
-  const [showBuilder, setShowBuilder] = useState(false);
-  const { data, isLoading } = useRuaCheck(domain?.id);
-  const noReportMailbox = useNoReportMailbox();
-
-  if (!domain) {
-    return <p className="muted">No verified domain yet — go back and verify one first.</p>;
-  }
-
-  if (noReportMailbox) {
-    return (
-      <div>
-        <h2 style={{ marginTop: 0 }}>Make sure reports reach this dashboard</h2>
-        <NoReportMailboxNotice />
-        <StepNav onBack={onBack} onNext={onNext} />
-      </div>
-    );
-  }
-
-  const correct = data?.status === "correct";
-
-  return (
-    <div>
-      <h2 style={{ marginTop: 0 }}>Make sure reports reach this dashboard</h2>
-      <p className="section-hint">
-        Your DMARC record's <code>rua=</code> address has to point at your report address, or reports will never
-        arrive here.
-      </p>
-
-      {isLoading && <p className="muted">Checking…</p>}
-      {data && (
-        <div className={`alert ${correct ? "alert--good" : "alert--warning"}`}>
-          {correct
-            ? "Aggregate reports are already configured to reach your report address."
-            : "Your DMARC record's rua= doesn't point at your report address yet."}
-          {!correct && (
-            <div style={{ marginTop: "0.6rem" }}>
-              <button className="btn btn--secondary btn--sm" onClick={() => setShowBuilder(true)}>
-                Build DMARC policy
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {showBuilder && <PolicyBuilder domainId={domain.id} domainName={domain.name} onClose={() => setShowBuilder(false)} />}
-
-      <StepNav onBack={onBack} onNext={onNext} />
-    </div>
-  );
-}
-
-function WaitingRoomStep({ domain, onBack }: { domain: Domain | undefined; onBack: () => void }) {
+function DoneStep({ domain, org, onBack }: { domain: Domain | undefined; org: Organization | undefined; onBack: () => void }) {
+  const { user } = useAuth();
   const { data: connection, isLoading: mailboxLoading } = useMailboxConnection();
   const noReportMailbox = useNoReportMailbox();
   const { data: status } = useOnboardingStatus();
   const complete = useCompleteOnboarding();
 
-  // Reaching this last step finishes the wizard: the Overview stops sending
-  // org admins back here.
+  // Reaching this last step finishes the wizard: the other pages open up.
   useEffect(() => {
     if (status?.user_role === "org_admin" && !status.wizard_completed && complete.isIdle) complete.mutate();
   }, [status, complete]);
 
   return (
     <div>
-      <h2 style={{ marginTop: 0 }}>Waiting for your first report</h2>
-      {noReportMailbox && <NoReportMailboxNotice />}
-      <p className="section-hint">
-        DMARC aggregate reports usually arrive daily — most senders publish their first one within 24–48 hours of
-        seeing your updated <code>rua=</code> address. You'll land on the full dashboard automatically once reports
-        start arriving.
+      <h2 style={{ marginTop: 0 }}>Setup is done</h2>
+      {noReportMailbox ? (
+        <div className="alert alert--warning">
+          <strong>No report address yet.</strong> DNS checks run, but senders and pass rates stay empty until reports
+          arrive. Add a mailbox under <Link to="/settings">Settings</Link>.
+        </div>
+      ) : (
+        <>
+          <p className="section-hint">
+            Reports come once a day. The first ones usually arrive 24 to 48 hours after your DMARC record names the
+            report address, and the overview fills in by itself.
+          </p>
+          <div className="chip-row" style={{ marginBottom: "1rem" }}>
+            <MailboxHealthWidget connection={connection} isLoading={mailboxLoading} />
+          </div>
+        </>
+      )}
+
+      <p style={{ marginTop: "1rem" }}>
+        <Link to="/" className="btn btn--primary btn--sm">
+          Go to the overview
+          <ArrowRight />
+        </Link>
       </p>
 
-      <div className="chip-row" style={{ marginBottom: "1rem" }}>
-        <MailboxHealthWidget connection={connection} isLoading={mailboxLoading} />
-      </div>
-
-      <div className="stat-tile-label" style={{ marginBottom: "0.5rem" }}>
-        While you wait
+      <div className="stat-tile-label" style={{ margin: "1.25rem 0 0.5rem" }}>
+        Later, when you need it
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-        <Link to="/settings/domains" className="chip-row" style={{ textDecoration: "none" }}>
-          <ArrowRight size={14} /> Add another domain
+        <Link to="/domains" className="chip-row" style={{ textDecoration: "none" }}>
+          <Globe size={14} /> Add more domains
         </Link>
-        {domain && (
-          <Link to={`/domains/${domain.id}`} className="chip-row" style={{ textDecoration: "none" }}>
-            <KeyRound size={14} /> Add DKIM selectors
-          </Link>
-        )}
         <Link to="/team" className="chip-row" style={{ textDecoration: "none" }}>
-          <Users size={14} /> Share your sign-in link with your team
+          <Users size={14} /> Invite your team
+        </Link>
+        <Link to="/settings/sign-in" className="chip-row" style={{ textDecoration: "none" }}>
+          <KeyRound size={14} /> Sign in with Microsoft, Google or your own provider
         </Link>
         {domain && (
-          <Link to={`/domains/${domain.id}`} className="chip-row" style={{ textDecoration: "none" }}>
-            <ShieldCheck size={14} /> Review DNS recommendations
+          <Link to={`/domains/${domain.id}/protection`} className="chip-row" style={{ textDecoration: "none" }}>
+            <ShieldCheck size={14} /> Protection (preview): the steps to a strict policy
           </Link>
         )}
       </div>
 
+      {org && user?.role === "org_admin" && (
+        <div style={{ marginTop: "1.25rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
+          <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
+            Help from an AI assistant (optional)
+          </div>
+          <p className="section-hint" style={{ marginTop: 0 }}>{ASK_AI_EXPLANATION}</p>
+          <AskAiToggle org={org} />
+        </div>
+      )}
+
       <StepNav onBack={onBack} />
-      <p style={{ marginTop: "1rem" }}>
-        <Link to="/">Go to the dashboard now</Link>
-      </p>
     </div>
   );
 }

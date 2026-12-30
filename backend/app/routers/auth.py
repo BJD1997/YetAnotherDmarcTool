@@ -78,7 +78,10 @@ async def auth_config(db: AsyncSession = Depends(get_db)) -> dict:
             .limit(1)
         )
     ).first()
+    any_organization = (await db.execute(select(Organization.id).limit(1))).first()
     return {
+        # Nothing to sign in to yet: the login page points at the admin console.
+        "new_install": any_organization is None,
         "entra_sso_enabled": bool(settings.entra_sso_client_id),
         "google_sso_enabled": bool(settings.google_sso_client_id),
         "company_sign_in_enabled": company is not None,

@@ -230,8 +230,8 @@ function StatusCard({ domainId, data, canManage }: CardProps) {
       <p className="protect-dns secondary-text">
         <span className={`dot dot--${data.dns_changes_enabled ? "good" : "neutral"}`} aria-hidden="true" />
         {data.dns_changes_enabled
-          ? "DNS changes are switched on for this organization."
-          : "DNS changes are switched off for this organization. Only the platform admin can switch them on."}
+          ? "Changing records is switched on for this organization."
+          : "Changing records is switched off for this organization. Only the platform admin can switch it on."}
       </p>
     </section>
   );
@@ -609,8 +609,7 @@ function HostedRecordCard({ domainId, data, canManage }: CardProps) {
           DNS.
         </p>
         <p>
-          This server cannot do that yet. Whoever runs the server sets <code>HOSTED_DMARC_DOMAIN</code>,{" "}
-          <code>CLOUDFLARE_API_TOKEN</code> and <code>CLOUDFLARE_ZONE_ID</code> in its settings.
+          This server cannot do that yet. The platform admin sets it up under Server settings → Cloudflare.
         </p>
       </section>
     );
@@ -698,7 +697,7 @@ function HostedRecordCard({ domainId, data, canManage }: CardProps) {
             )}
             {!copied && record && !data.dns_changes_enabled && (
               <p className="secondary-text protect-gap">
-                DNS changes are switched off for this organization, so the record cannot be copied.
+                Changing records is switched off for this organization, so the record cannot be copied.
               </p>
             )}
             {!copied && record && canManage && data.dns_changes_enabled && (

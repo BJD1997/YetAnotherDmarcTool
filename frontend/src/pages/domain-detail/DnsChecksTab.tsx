@@ -460,7 +460,7 @@ function SuggestedRecord({
   );
 }
 
-function DkimSelectors({ domainId, canManage, focus = false }: { domainId: string; canManage: boolean; focus?: boolean }) {
+export function DkimSelectors({ domainId, canManage, focus = false }: { domainId: string; canManage: boolean; focus?: boolean }) {
   const blockRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focus) blockRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });

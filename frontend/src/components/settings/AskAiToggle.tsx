@@ -4,7 +4,7 @@ import { ApiError } from "../../api/client";
 import type { Organization } from "../../api/types";
 import { useUpdateOrganization } from "../../hooks/useOrganization";
 
-// Shared by Settings → General and the onboarding wizard.
+// Shared by Settings → Rating & advice and the onboarding wizard.
 export const ASK_AI_EXPLANATION =
   "Adds an Ask AI button to issues, which opens a ready-made question in Claude or ChatGPT, or copies it for any other AI. You see the exact text before it's sent, under your own AI account. It holds only that issue's facts: domain names, public DNS records, sender names and IPs, and pass rates. Never your organization's name, email addresses or raw reports.";
 

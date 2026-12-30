@@ -68,8 +68,8 @@ export default function GeneralTab() {
       {/* Every organization connects one mailbox of its own: Microsoft 365
           (with a tenant test when it doesn't sign in with Microsoft) or any
           IMAP mailbox. */}
-      <h3 className="section-title">Mailbox connection</h3>
-      <p className="section-hint">The shared mailbox this organization's DMARC/TLS-RPT reports arrive at.</p>
+      <h3 className="section-title">Report mailbox</h3>
+      <p className="section-hint">A mailbox of your own that this organization's DMARC and TLS reports arrive at.</p>
       {showMailbox ? (
         <MailboxConnectionSection canManage={canManage} />
       ) : (
@@ -82,45 +82,6 @@ export default function GeneralTab() {
       {canManage && (
         <>
           <hr className="divider" />
-          <h3 className="section-title">SPF "all" recommendation</h3>
-          <p className="section-hint">How the SPF check scores a record ending in -all (hardfail) vs ~all (softfail).</p>
-          <SpfModeSection org={org} />
-
-          <hr className="divider" />
-          <h3 className="section-title">Rating period</h3>
-          <p className="section-hint">
-            How far back each domain's grade, failing-message count and sender list look. Shorter reacts faster to a fix;
-            longer is steadier.
-          </p>
-          <RatingWindowSection org={org} />
-
-          <hr className="divider" />
-          <h3 className="section-title">Messages before a stricter policy</h3>
-          <p className="section-hint">
-            How many messages a domain needs in the rating period before a stricter DMARC policy is recommended. A
-            quiet domain also qualifies with at least 10 messages, reported on 7 days by 2 receivers, when every
-            sender passes DMARC. A domain can override the number in its DMARC policy builder.
-          </p>
-          <MinMessagesSection org={org} />
-
-          <hr className="divider" />
-          <h3 className="section-title">Ask AI</h3>
-          <p className="section-hint">{ASK_AI_EXPLANATION}</p>
-          <AskAiToggle org={org} />
-
-          {org.passkeys_available && !user?.visiting && (
-            <>
-              <hr className="divider" />
-              <h3 className="section-title">Passkeys</h3>
-              <p className="section-hint">
-                For accounts that sign in with a password here. Anyone without a passkey adds one at their next sign-in;
-                after that, a password and code no longer work, only the passkey or a recovery code.
-              </p>
-              <RequirePasskeyToggle org={org} />
-            </>
-          )}
-
-          <hr className="divider" />
           <h3 className="section-title">Report sender check</h3>
           <p className="section-hint">
             Anyone can email a report to your reporting address. This decides which reports count, based on how their
@@ -132,10 +93,63 @@ export default function GeneralTab() {
 
           <hr className="divider" />
           <h3 className="section-title">Hosted reporting mailbox</h3>
-          <p className="section-hint">A YetAnotherDmarcTool-hosted rua= address for a domain, alongside or in place of your own mailbox.</p>
+          <p className="section-hint">A report address hosted on this server for a domain, next to or instead of your own mailbox.</p>
           <HostedMailboxSection />
         </>
       )}
+    </section>
+  );
+}
+
+// Under the Sign-in tab.
+export function PasskeyRequirement() {
+  const org = useOutletContext<Organization>();
+  const { user } = useAuth();
+  if (!org.passkeys_available || user?.visiting) return null;
+  return (
+    <div className="card" style={{ marginTop: "1rem" }}>
+      <h3 className="section-title">Passkeys</h3>
+      <p className="section-hint">
+        For accounts that sign in with a password here. Anyone without a passkey adds one at their next sign-in; after
+        that, a password and code no longer work, only the passkey or a recovery code.
+      </p>
+      <RequirePasskeyToggle org={org} />
+    </div>
+  );
+}
+
+// Rating & advice: how domains are graded and what is recommended.
+export function AdviceTab() {
+  const org = useOutletContext<Organization>();
+  const { user } = useAuth();
+  if (user?.role !== "org_admin") return null;
+  return (
+    <section>
+      <h3 className="section-title">SPF "all" recommendation</h3>
+      <p className="section-hint">How the SPF check scores a record ending in -all (hardfail) vs ~all (softfail).</p>
+      <SpfModeSection org={org} />
+
+      <hr className="divider" />
+      <h3 className="section-title">Rating period</h3>
+      <p className="section-hint">
+        How far back each domain's grade, failing-message count and sender list look. Shorter reacts faster to a fix;
+        longer is steadier.
+      </p>
+      <RatingWindowSection org={org} />
+
+      <hr className="divider" />
+      <h3 className="section-title">Messages before a stricter policy</h3>
+      <p className="section-hint">
+        How many messages a domain needs in the rating period before a stricter DMARC policy is recommended. A
+        quiet domain also qualifies with at least 10 messages, reported on 7 days by 2 receivers, when every
+        sender passes DMARC. A domain can override the number in its DMARC policy builder.
+      </p>
+      <MinMessagesSection org={org} />
+
+      <hr className="divider" />
+      <h3 className="section-title">Ask AI</h3>
+      <p className="section-hint">{ASK_AI_EXPLANATION}</p>
+      <AskAiToggle org={org} />
     </section>
   );
 }

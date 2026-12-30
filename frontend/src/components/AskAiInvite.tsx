@@ -8,7 +8,7 @@ import { useCurrentOrganization, useUpdateOrganization } from "../hooks/useOrgan
 /** Asks an org admin once whether to turn on Ask AI, while the
  *  organization hasn't answered (ask_ai_enabled is null). Closing it is a
  *  "no" and is saved, so it doesn't come back; the setting stays in
- *  Settings → General either way. Not until setup is done (a mailbox and a
+ *  Settings → Rating & advice either way. Not until setup is done (a mailbox and a
  *  verified domain): the onboarding wizard has its own step for this, and
  *  setup is busy enough without it. */
 export default function AskAiInvite() {

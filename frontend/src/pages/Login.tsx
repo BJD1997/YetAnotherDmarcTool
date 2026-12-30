@@ -45,6 +45,7 @@ function GoogleMark() {
 }
 
 interface AuthConfig {
+  new_install?: boolean;
   entra_sso_enabled: boolean;
   google_sso_enabled: boolean;
   company_sign_in_enabled: boolean;
@@ -159,6 +160,12 @@ export default function Login() {
         {error && (phase === "start" || phase === "password") && (
           <div className="alert alert--critical" style={{ marginTop: "1.25rem", marginBottom: 0 }}>
             {ERROR_MESSAGES[error] ?? "Sign-in failed. Please try again."}
+          </div>
+        )}
+
+        {phase === "start" && config?.new_install && (
+          <div className="alert alert--neutral" style={{ marginTop: "1.25rem", marginBottom: 0 }}>
+            New install? There is no organization yet. <a href="/admin">Start in the admin console</a>.
           </div>
         )}
 

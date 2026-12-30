@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../../api/client";
 import { renderWithAppProviders } from "../../test/render";
-import GeneralTab from "./GeneralTab";
+import GeneralTab, { AdviceTab } from "./GeneralTab";
 
 vi.mock("../../api/client", () => ({
   api: { patch: vi.fn(), get: vi.fn() },
@@ -42,7 +42,7 @@ beforeEach(() => {
 describe("GeneralTab rating period", () => {
   it("offers 30, 60, 90 and 180 days and saves the choice", async () => {
     patchMock.mockResolvedValue({ ...ORG, rating_window_days: 30 });
-    renderWithAppProviders(<GeneralTab />);
+    renderWithAppProviders(<AdviceTab />);
 
     const select = screen.getByLabelText("Rating period") as HTMLSelectElement;
     expect([...select.options].map((o) => o.value)).toEqual(["30", "60", "90", "180"]);
@@ -58,7 +58,7 @@ describe("GeneralTab rating period", () => {
 describe("GeneralTab messages before a stricter policy", () => {
   it("offers 10, 25, 50 and 100 and saves the choice", async () => {
     patchMock.mockResolvedValue({ ...ORG, min_messages_to_enforce: 10 });
-    renderWithAppProviders(<GeneralTab />);
+    renderWithAppProviders(<AdviceTab />);
 
     const select = screen.getByLabelText("Messages before a stricter policy") as HTMLSelectElement;
     expect([...select.options].map((o) => o.value)).toEqual(["10", "25", "50", "100"]);
@@ -74,7 +74,7 @@ describe("GeneralTab messages before a stricter policy", () => {
 describe("GeneralTab Ask AI", () => {
   it("is off until turned on, and saves the choice", async () => {
     patchMock.mockResolvedValue({ ...ORG, ask_ai_enabled: true });
-    renderWithAppProviders(<GeneralTab />);
+    renderWithAppProviders(<AdviceTab />);
 
     const box = screen.getByLabelText("Show Ask AI buttons for this organization") as HTMLInputElement;
     expect(box.checked).toBe(false);

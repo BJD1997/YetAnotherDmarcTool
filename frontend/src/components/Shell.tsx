@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { LayoutDashboard, Globe, Users, Building2, Handshake, LogOut, Menu, X, Settings } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { useCurrentOrganization } from "../hooks/useOrganization";
 import { useHealth } from "../hooks/useOverviewResources";
+import { useOnboardingStatus } from "../hooks/useOnboarding";
 import AskAiInvite from "./AskAiInvite";
 import NotificationsBell from "./NotificationsBell";
 import ThemeToggle from "./ThemeToggle";
@@ -24,6 +25,10 @@ export default function Shell({ children }: { children: ReactNode }) {
   // same condition rather than being shown and failing.
   const canSeeAdmin = !!(org?.is_operator && user?.role === "org_admin");
 
+  // The first org admin finishes setup before the other pages open.
+  const { data: onboarding } = useOnboardingStatus();
+  const setupFirst = user?.role === "org_admin" && !user.visiting && !!onboarding && !onboarding.wizard_completed;
+
   // Shown to every user, not just admins — /api/health needs no auth.
   const { data: health } = useHealth();
 
@@ -41,6 +46,8 @@ export default function Shell({ children }: { children: ReactNode }) {
 
   const isActive = (path: string) => (path === "/" ? location.pathname === "/" : location.pathname.startsWith(path));
   const closeMobile = () => setMobileOpen(false);
+
+  if (setupFirst && location.pathname !== "/onboarding") return <Navigate to="/onboarding" replace />;
 
   return (
     <div className="app-shell">
@@ -69,27 +76,36 @@ export default function Shell({ children }: { children: ReactNode }) {
         {org && <div className="sidebar-org">{org.name}</div>}
 
         <nav className="sidebar-nav">
-          <Link to="/" onClick={closeMobile} className={`nav-link ${isActive("/") ? "active" : ""}`}>
-            <LayoutDashboard />
-            Overview
-          </Link>
-          <Link to="/domains" onClick={closeMobile} className={`nav-link ${isActive("/domains") ? "active" : ""}`}>
-            <Globe />
-            Domains
-          </Link>
-          <Link to="/team" onClick={closeMobile} className={`nav-link ${isActive("/team") ? "active" : ""}`}>
-            <Users />
-            Team
-          </Link>
-          <Link to="/settings" onClick={closeMobile} className={`nav-link ${isActive("/settings") ? "active" : ""}`}>
-            <Settings />
-            Settings
-          </Link>
-          {user?.msp_role && !user.visiting && (
-            <Link to="/customers" onClick={closeMobile} className={`nav-link ${isActive("/customers") ? "active" : ""}`}>
-              <Handshake />
-              Customers
+          {setupFirst ? (
+            <Link to="/onboarding" onClick={closeMobile} className="nav-link active">
+              <LayoutDashboard />
+              Setup
             </Link>
+          ) : (
+            <>
+              <Link to="/" onClick={closeMobile} className={`nav-link ${isActive("/") ? "active" : ""}`}>
+                <LayoutDashboard />
+                Overview
+              </Link>
+              <Link to="/domains" onClick={closeMobile} className={`nav-link ${isActive("/domains") ? "active" : ""}`}>
+                <Globe />
+                Domains
+              </Link>
+              <Link to="/team" onClick={closeMobile} className={`nav-link ${isActive("/team") ? "active" : ""}`}>
+                <Users />
+                Team
+              </Link>
+              <Link to="/settings" onClick={closeMobile} className={`nav-link ${isActive("/settings") ? "active" : ""}`}>
+                <Settings />
+                Settings
+              </Link>
+              {user?.msp_role && !user.visiting && (
+                <Link to="/customers" onClick={closeMobile} className={`nav-link ${isActive("/customers") ? "active" : ""}`}>
+                  <Handshake />
+                  Customers
+                </Link>
+              )}
+            </>
           )}
           {canSeeAdmin && (
             <Link to="/admin" onClick={closeMobile} className={`nav-link ${isActive("/admin") ? "active" : ""}`}>

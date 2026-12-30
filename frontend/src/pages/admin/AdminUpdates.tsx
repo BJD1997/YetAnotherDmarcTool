@@ -90,6 +90,11 @@ export default function AdminUpdates() {
             <div className="stat-tile-value">{status.latest_version ?? "—"}</div>
           </div>
         </div>
+        {!status.is_dev_build && !status.update_available && status.latest_version && status.latest_version !== status.running_version && (
+          <p className="section-hint" style={{ marginTop: "0.75rem" }}>
+            This server runs a newer version than the latest one on its release channel, for example a pre-release.
+          </p>
+        )}
         {status.is_dev_build && (
           <p className="section-hint" style={{ marginTop: "0.75rem" }}>
             <span className="badge badge--neutral">development build</span>{" "}

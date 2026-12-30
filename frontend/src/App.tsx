@@ -22,7 +22,7 @@ import CustomerLog from "./pages/CustomerLog";
 import Customers from "./pages/Customers";
 import Team from "./pages/Team";
 import SettingsLayout from "./pages/SettingsLayout";
-import GeneralTab from "./pages/settings/GeneralTab";
+import GeneralTab, { AdviceTab, PasskeyRequirement } from "./pages/settings/GeneralTab";
 import AccountTab from "./pages/settings/AccountTab";
 import DomainsTab from "./pages/settings/DomainsTab";
 import ProviderAccessTab from "./pages/settings/ProviderAccessTab";
@@ -196,9 +196,10 @@ export default function App() {
         }
       >
         <Route index element={<GeneralTab />} />
+        <Route path="advice" element={<AdviceTab />} />
         <Route path="account" element={<AccountTab />} />
         <Route path="domains" element={<DomainsTab />} />
-        <Route path="sign-in" element={<SignInTab />} />
+        <Route path="sign-in" element={<><SignInTab /><PasskeyRequirement /></>} />
         <Route path="sign-in-activity" element={<SignInActivityTab />} />
         <Route path="provider-access" element={<ProviderAccessTab />} />
       </Route>

@@ -1,5 +1,5 @@
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import { ArrowRight, Download, KeyRound, ShieldCheck, Users } from "lucide-react";
+import { ArrowRight, Download, ShieldCheck, Users } from "lucide-react";
 import { api } from "../api/client";
 import type { Domain } from "../api/types";
 import type { Posture, TrendPoint } from "../api/overview";
@@ -94,18 +94,13 @@ export default function Overview() {
     return <p className="muted" style={{ padding: "2rem" }}>Loading…</p>;
   }
 
-  // Org admins finish the whole wizard (reporting address, Ask AI) even
-  // when they left it after verifying a domain; it resumes where they were.
-  if (
-    !onboarding.has_mailbox ||
-    !onboarding.has_verified_domain ||
-    (onboarding.user_role === "org_admin" && !onboarding.wizard_completed)
-  ) {
+  // The first org admin finishes the wizard before anything else.
+  if (onboarding.user_role === "org_admin" && !onboarding.wizard_completed) {
     return <Navigate to="/onboarding" replace />;
   }
 
   if (!onboarding.has_any_report) {
-    return <WaitingForReports domains={domains ?? []} />;
+    return <WaitingForReports domains={domains ?? []} noMailbox={!onboarding.has_mailbox} />;
   }
 
   return (
@@ -158,7 +153,7 @@ export default function Overview() {
   );
 }
 
-function WaitingForReports({ domains }: { domains: Domain[] }) {
+function WaitingForReports({ domains, noMailbox }: { domains: Domain[]; noMailbox: boolean }) {
   const { data: connection, isLoading: mailboxLoading } = useMailboxConnection();
   const focusDomain = [...domains.filter((d) => !d.parent_domain_id)].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
 
@@ -167,42 +162,47 @@ function WaitingForReports({ domains }: { domains: Domain[] }) {
       <div className="page-header">
         <div>
           <h1>Overview</h1>
-          <p className="page-subtitle">Setup is done — waiting for your first DMARC aggregate report to arrive.</p>
+          <p className="page-subtitle">
+            {noMailbox ? "No reports yet: this organization has no report address." : "Waiting for the first DMARC report."}
+          </p>
         </div>
       </div>
 
       <div className="card">
-        <div className="chip-row" style={{ marginBottom: "0.75rem" }}>
-          <MailboxHealthWidget connection={connection} isLoading={mailboxLoading} />
-        </div>
-        <p className="muted" style={{ marginBottom: 0 }}>
-          DMARC aggregate reports usually arrive daily — most senders publish their first one within 24–48 hours.
-          This page will switch to your real posture, senders, and action queue automatically once reports start
-          arriving.
-        </p>
+        {noMailbox ? (
+          <p style={{ margin: 0 }}>
+            DNS checks run without reports. Senders, pass rates and the steps to a strict policy need them: add a report
+            address under <Link to="/settings">Settings</Link>.
+          </p>
+        ) : (
+          <>
+            <div className="chip-row" style={{ marginBottom: "0.75rem" }}>
+              <MailboxHealthWidget connection={connection} isLoading={mailboxLoading} />
+            </div>
+            <p className="muted" style={{ marginBottom: 0 }}>
+              Reports come once a day. The first ones usually arrive 24 to 48 hours after the DMARC record names your
+              report address, and this page fills in by itself.
+            </p>
+          </>
+        )}
       </div>
 
       <div className="card">
         <div className="stat-tile-label" style={{ marginBottom: "0.6rem" }}>
-          While you wait
+          Meanwhile
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-          <Link to="/settings/domains" className="chip-row" style={{ textDecoration: "none" }}>
+          {focusDomain && (
+            <Link to={`/domains/${focusDomain.id}/dns`} className="chip-row" style={{ textDecoration: "none" }}>
+              <ShieldCheck size={14} /> DNS checks of {focusDomain.name}
+            </Link>
+          )}
+          <Link to="/domains" className="chip-row" style={{ textDecoration: "none" }}>
             <ArrowRight size={14} /> Add another domain
           </Link>
-          {focusDomain && (
-            <Link to={`/domains/${focusDomain.id}`} className="chip-row" style={{ textDecoration: "none" }}>
-              <KeyRound size={14} /> Add DKIM selectors
-            </Link>
-          )}
           <Link to="/team" className="chip-row" style={{ textDecoration: "none" }}>
-            <Users size={14} /> Share your sign-in link with your team
+            <Users size={14} /> Invite your team
           </Link>
-          {focusDomain && (
-            <Link to={`/domains/${focusDomain.id}`} className="chip-row" style={{ textDecoration: "none" }}>
-              <ShieldCheck size={14} /> Review DNS recommendations
-            </Link>
-          )}
         </div>
       </div>
     </section>

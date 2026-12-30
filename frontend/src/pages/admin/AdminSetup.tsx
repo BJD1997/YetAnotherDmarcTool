@@ -10,12 +10,19 @@ export default function AdminSetup() {
   const { data: settings } = useServerSettings();
   const { finishWizard } = useServerSettingsActions();
   const [step, setStep] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  // Next was pressed with unsaved changes: once more drops them.
+  const [unsaved, setUnsaved] = useState(false);
   const navigate = useNavigate();
   if (!settings) return <p className="muted">Loading…</p>;
 
   const last = settings.sections.length;
   const section = settings.sections[step];
   const hasReportMailbox = !!valueOf(settings, "hosted_reports_mailbox_address")?.is_set;
+  const go = (to: number) => { setDirty(false); setUnsaved(false); setStep(to); };
+  const next = () => (dirty && !unsaved ? setUnsaved(true) : go(step + 1));
+  // A step counts as done when something in it is set, not when it was passed.
+  const isSet = (i: number) => settings.sections[i]?.fields.some((f) => f.source !== "default");
   const finish = () => finishWizard.mutate(undefined, { onSettled: () => navigate("/admin") });
 
   return (
@@ -30,7 +37,7 @@ export default function AdminSetup() {
       <div className="chip-row" style={{ marginBottom: "1.5rem" }}>
         {[...settings.sections.map((s) => SECTION_TEXT[s.id].title), "Done"].map((label, i) => (
           <span key={label} className={`badge ${i === step ? "badge--good" : "badge--neutral"}`} style={i > step ? { opacity: 0.5 } : undefined}>
-            {i < step && <Check size={12} aria-hidden="true" />}
+            {isSet(i) && <Check size={12} aria-label="set up" />}
             {i + 1}. {label}
           </span>
         ))}
@@ -42,7 +49,12 @@ export default function AdminSetup() {
               These settings are read-only here (<code>SERVER_SETTINGS_LOCKED</code>). Change them in the server's environment.
             </div>
           ) : <UnlockSettings state={settings} />}
-          <ServerSettingsSection key={section.id} settings={settings} section={section} />
+          <ServerSettingsSection key={section.id} settings={settings} section={section} onDirty={setDirty} />
+          {unsaved && dirty && (
+            <div className="alert alert--warning" role="alert" style={{ marginBottom: "1rem" }}>
+              This step has changes that aren't saved. Press Save to keep them, or Next again to drop them.
+            </div>
+          )}
         </>
       ) : (
         <div className="card" style={{ marginBottom: "1rem" }}>
@@ -57,9 +69,9 @@ export default function AdminSetup() {
         </div>
       )}
       <div style={{ display: "flex", justifyContent: "space-between" }}>
-        <button className="btn btn--secondary" disabled={step === 0} onClick={() => setStep(step - 1)}><ArrowLeft /> Back</button>
+        <button className="btn btn--secondary" disabled={step === 0} onClick={() => go(step - 1)}><ArrowLeft /> Back</button>
         {step < last ? (
-          <button className="btn btn--primary" onClick={() => setStep(step + 1)}>Next <ArrowRight /></button>
+          <button className="btn btn--primary" onClick={next}>Next <ArrowRight /></button>
         ) : (
           <button className="btn btn--primary" disabled={finishWizard.isPending} onClick={finish}>To organizations</button>
         )}

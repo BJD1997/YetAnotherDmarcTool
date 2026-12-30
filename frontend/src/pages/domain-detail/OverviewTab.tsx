@@ -63,15 +63,6 @@ export default function OverviewTab() {
       {summary && summary.report_count > 0 && (
         <div className="card">
           <div className="stat-row" style={{ marginBottom: topFix ? "0.9rem" : 0 }}>
-            {/* "Configuration score" (weighted across DNS checks, policy strength, AND
-                pass rate — see score.py) is a different measurement than the raw
-                "DMARC pass rate" stat next to it. Both used to render as a bare "X%"
-                tile with only a small label distinguishing them — easy to misread as
-                two disagreeing pass rates. Score keeps its own "/100" unit (matching
-                DomainRatingCard below) instead of "%" so it can't be mistaken for one. */}
-            {rating && !rating.not_verified && !rating.insufficient_data && rating.score !== null && (
-              <Stat label="Overall score" value={`${rating.score}/100 (${rating.grade})`} />
-            )}
             <Stat
               label="DMARC pass rate"
               value={passRate !== null ? `${passRate}% of ${summary.total_message_count.toLocaleString()} msgs` : "—"}

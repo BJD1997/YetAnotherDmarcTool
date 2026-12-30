@@ -114,7 +114,7 @@ describe("ProtectionTab", () => {
     expect(screen.getByText("p=none held for 14 days")).toBeInTheDocument();
     expect(screen.getByLabelText("Proposed record")).toHaveTextContent(RECORD);
     expect(screen.getByText("Shadow mode: nothing is changed. Copy the record to publish it yourself.")).toBeInTheDocument();
-    expect(screen.getByText(/Only the platform admin can switch them on/)).toBeInTheDocument();
+    expect(screen.getByText(/Only the platform admin can switch it on/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Publish this record now" })).not.toBeInTheDocument();
 
     const google = screen.getByRole("button", { name: /Google Workspace/ });
@@ -392,13 +392,13 @@ describe("ProtectionTab", () => {
     for (const badge of [forwarded, unexplained]) expect(badge).toHaveClass("badge", "protect-verdict");
   });
 
-  it("names the settings when the server has no hosted record", async () => {
+  it("points at Server settings when the server has no hosted record", async () => {
     serve(analysis({ hosted_configured: false }));
     renderWithAppProviders(<ProtectionTab />);
 
     const card = (await screen.findByRole("heading", { name: "Hosted record" })).closest("section")!;
     expect(card).toHaveTextContent("Not set up on this server");
-    for (const name of ["HOSTED_DMARC_DOMAIN", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID"]) expect(card).toHaveTextContent(name);
+    expect(card).toHaveTextContent("Server settings → Cloudflare");
     expect(within(card).queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
     expect(within(card).queryByText(/Create a CNAME/)).not.toBeInTheDocument();
   });
