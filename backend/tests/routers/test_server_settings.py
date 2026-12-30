@@ -139,6 +139,8 @@ async def test_locked_is_read_only(api, monkeypatch):
         ("report_mailbox", "hosted_reports_imap_port", 70000),
         ("report_mailbox", "hosted_reports_source", "pop3"),
         ("report_mailbox", "hosted_reports_tenant_id", "../common"),
+        ("report_mailbox", "hosted_reports_mailbox_address", "reports+abc@example.com"),
+        ("report_mailbox", "hosted_reports_address_domain", "example.com"),
         ("google", "google_mail_service_account_json", '{"type": "authorized_user"}'),
         (
             "google",
@@ -266,3 +268,4 @@ async def test_an_imap_password_from_the_environment_stays_with_its_server(api, 
     assert response.status_code == 422
     assert "environment" in response.json()["detail"]
     assert settings.hosted_reports_imap_host is None
+

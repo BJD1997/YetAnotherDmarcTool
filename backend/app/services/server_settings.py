@@ -49,7 +49,6 @@ SECTIONS: dict[str, tuple[Field, ...]] = {
     "report_mailbox": (
         Field("hosted_reports_source"),
         Field("hosted_reports_mailbox_address"),
-        Field("hosted_reports_address_domain"),
         Field("hosted_reports_tenant_id"),
         Field("hosted_reports_imap_host"),
         Field("hosted_reports_imap_port"),
@@ -92,7 +91,6 @@ _TOKEN = re.compile(r"^[!-~]+$")
 _PATTERNS = {
     "security_contact_email": (_EMAIL, "an email address"),
     "hosted_reports_mailbox_address": (_EMAIL, "an email address"),
-    "hosted_reports_address_domain": (_HOSTNAME, "a domain name"),
     "hosted_reports_tenant_id": (_HOSTNAME, "a tenant ID or domain name"),
     "mta_sts_policy_hostname": (_HOSTNAME, "a host name"),
     "cloudflare_zone_id": (re.compile(r"^[0-9a-f]{32}$", re.I), "a zone ID (32 letters and digits)"),

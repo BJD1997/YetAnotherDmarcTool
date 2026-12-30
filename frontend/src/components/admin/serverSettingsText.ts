@@ -46,8 +46,10 @@ export const FIELD_TEXT: Record<string, { label: string; help?: string; multilin
     label: "Mailbox type",
     options: { microsoft: "Microsoft 365", google: "Google Workspace", imap: "Another mail server (IMAP)" },
   },
-  hosted_reports_mailbox_address: { label: "Mailbox address", help: "Its mail server has to support plus addresses, like reports+abc@example.com." },
-  hosted_reports_address_domain: { label: "Address domain", help: "Leave empty to use the mailbox's own domain." },
+  hosted_reports_mailbox_address: {
+    label: "Mailbox address",
+    help: "The mailbox's own address, without a + part. Its mail server has to support plus addresses, like reports+abc@example.com: each organization gets one on this domain.",
+  },
   hosted_reports_tenant_id: { label: "Microsoft tenant", help: "The tenant ID or a domain of the tenant the mailbox is in." },
   hosted_reports_imap_host: { label: "IMAP server" },
   hosted_reports_imap_port: { label: "Port" },

@@ -117,6 +117,11 @@ async def save_section(
             parsed[key] = server_settings.parse(key, value)
         except server_settings.InvalidSetting as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} {exc}") from exc
+        if key == "hosted_reports_mailbox_address" and "+" in str(parsed[key]).split("@", 1)[0]:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Enter the mailbox's own address, without a + part. Each organization gets its + address from this one.",
+            )
 
     await server_settings.load(db)  # another process may have saved since
     problem = server_settings.password_needed(parsed)
