@@ -313,6 +313,23 @@ button.detail-tab {
   border-bottom-color: var(--ink-primary);
 }
 
+.detail-tabs:has(+ .detail-subtabs) {
+  margin-bottom: 0.75rem;
+}
+.detail-subtabs {
+  display: flex;
+  gap: 1.25rem;
+  margin-bottom: 1.5rem;
+  font-size: 0.85rem;
+}
+.detail-subtabs a {
+  color: var(--ink-muted);
+}
+.detail-subtabs a.active {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
 /* ---------- Card ---------- */
 
 /* A section of a page: a rule above it, no box. */
@@ -857,6 +874,28 @@ select.input {
   color: var(--ink-primary);
   font-weight: 600;
 }
+/* The same steps in the menu, one under the other. */
+.steps--menu {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0;
+  margin: 0.25rem 0 0;
+  padding: 0 0.6rem;
+}
+.steps--menu .step {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+@media (min-width: 768px) {
+  .steps--phone {
+    display: none;
+  }
+}
+@media (max-width: 767px) {
+  .steps--menu {
+    display: none;
+  }
+}
 .chip-row {
   display: flex;
   gap: 0.4rem;
@@ -1229,6 +1268,9 @@ select.input {
 .protect-page .section-hint {
   margin-bottom: 0.9rem;
 }
+#protect-decision {
+  font-size: 1.2rem;
+}
 
 /* none -> quarantine -> reject */
 .protect-path {
@@ -1245,18 +1287,20 @@ select.input {
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
-  padding: 0.5rem 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.7rem 0 0;
+  border-top: 3px solid var(--border);
   color: var(--ink-muted);
   font-size: 0.85rem;
+}
+.protect-step code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
 }
 .protect-step-label {
   font-weight: 600;
 }
 .protect-step--current {
-  border-color: var(--accent);
-  background: var(--accent-wash);
+  border-top-color: var(--ink-primary);
   color: var(--ink-primary);
 }
 .protect-mode {
@@ -1296,9 +1340,7 @@ select.input {
   align-items: flex-start;
   margin-top: 0.35rem;
   padding: 0.6rem 0.7rem;
-  background: var(--plane);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--fill);
 }
 .protect-record code,
 .protect-details code,

@@ -38,6 +38,7 @@
   --plane: #fbfbfa;
   --surface: #fbfbfa;
   --surface-raised: #ffffff;
+  --fill: #f1f2f1;
 
   --ink-primary: #16181d;
   --ink-secondary: #3d424a;
@@ -92,6 +93,7 @@
     --plane: #111315;
     --surface: #111315;
     --surface-raised: #1a1d21;
+    --fill: #1a1d21;
 
     --ink-primary: #ecedee;
     --ink-secondary: #b9bdc4;
@@ -139,6 +141,7 @@
   --plane: #111315;
   --surface: #111315;
   --surface-raised: #1a1d21;
+  --fill: #1a1d21;
 
   --ink-primary: #ecedee;
   --ink-secondary: #b9bdc4;

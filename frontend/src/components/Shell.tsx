@@ -86,16 +86,15 @@ export default function Shell({ children }: { children: ReactNode }) {
 
         <nav className="sidebar-nav">
           {setupFirst ? (
-            <Link to="/onboarding" onClick={closeMobile} className="nav-link active">
-              <LayoutDashboard />
-              Setup
-            </Link>
+            <>
+              <Link to="/onboarding" onClick={closeMobile} className="nav-link active">
+                <LayoutDashboard />
+                Setup
+              </Link>
+              <div id="setup-steps" />
+            </>
           ) : (
             <>
-              <Link to="/" data-tour="overview" onClick={closeMobile} className={`nav-link ${isActive("/") ? "active" : ""}`}>
-                <LayoutDashboard />
-                Overview
-              </Link>
               <Link to="/domains" data-tour="domains" onClick={closeMobile} className={`nav-link ${isActive("/domains") ? "active" : ""}`}>
                 <Globe />
                 Domains

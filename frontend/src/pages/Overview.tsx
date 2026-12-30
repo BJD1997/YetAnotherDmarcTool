@@ -9,7 +9,6 @@ import CommandBar from "../components/overview/CommandBar";
 import PostureStrip from "../components/overview/PostureStrip";
 import TrendChart from "../components/overview/TrendChart";
 import ActionQueue from "../components/overview/ActionQueue";
-import DomainsNeedingAttention from "../components/overview/DomainsNeedingAttention";
 import SenderInventory from "../components/overview/SenderInventory";
 import { MailboxHealthWidget } from "../components/overview/widgets";
 import { useDomains } from "../hooks/useDomains";
@@ -17,6 +16,7 @@ import { useMailboxConnection } from "../hooks/useMailboxConnection";
 import { useOnboardingStatus } from "../hooks/useOnboarding";
 import { useCurrentOrganization } from "../hooks/useOrganization";
 import { useAdminUpdates } from "../hooks/useAdmin";
+import Domains from "./Domains";
 
 // Quoted, and text a spreadsheet would read as a formula gets a leading '.
 export function csvCell(value: string | number | null | undefined): string {
@@ -105,37 +105,28 @@ export default function Overview() {
 
   return (
     <section className="overview-page">
-      <div className="page-header">
-        <div>
-          <h1>Overview</h1>
-          <p className="page-subtitle">
-            Authentication posture, senders, and open issues across your domains, in one place.
-          </p>
-        </div>
-      </div>
-
-      {canSeeUpdates && updateStatus?.update_available && (
-        <div className="alert alert--good" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
-          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-            <Download size={15} />
-            Update available: <strong>{updateStatus.latest_version}</strong>
-          </span>
-          <Link to="/admin/updates" className="btn btn--secondary btn--sm">
-            View update
-          </Link>
-        </div>
-      )}
-
-      <CommandBar
-        domains={verifiedDomains}
-        domainId={domainId}
-        onDomainChange={setDomain}
-        days={days}
-        onDaysChange={setDays}
-        onExport={handleExport}
-      />
-
-      <PostureStrip domainId={domainId} days={days} />
+      <Domains>
+        {canSeeUpdates && updateStatus?.update_available && (
+          <div className="alert alert--good" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
+            <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <Download size={15} />
+              Update available: <strong>{updateStatus.latest_version}</strong>
+            </span>
+            <Link to="/admin/updates" className="btn btn--secondary btn--sm">
+              View update
+            </Link>
+          </div>
+        )}
+        <CommandBar
+          domains={verifiedDomains}
+          domainId={domainId}
+          onDomainChange={setDomain}
+          days={days}
+          onDaysChange={setDays}
+          onExport={handleExport}
+        />
+        <PostureStrip domainId={domainId} days={days} />
+      </Domains>
 
       <div className="overview-main-grid">
         <TrendChart domainId={domainId} days={days} />
@@ -143,7 +134,6 @@ export default function Overview() {
           {/* Scrolls inside the same height as the trend card beside it. */}
           <div className="card overview-widget overview-widget--scroll">
             <ActionQueue domainId={domainId} />
-            {!domainId && <DomainsNeedingAttention />}
           </div>
         </div>
       </div>
@@ -159,14 +149,11 @@ function WaitingForReports({ domains, noMailbox }: { domains: Domain[]; noMailbo
 
   return (
     <section>
-      <div className="page-header">
-        <div>
-          <h1>Overview</h1>
-          <p className="page-subtitle">
-            {noMailbox ? "No reports yet: this organization has no report address." : "Waiting for the first DMARC report."}
-          </p>
-        </div>
-      </div>
+      <Domains>
+        <p className="page-subtitle" style={{ marginBottom: "1rem" }}>
+          {noMailbox ? "No reports yet: this organization has no report address." : "Waiting for the first DMARC report."}
+        </p>
+      </Domains>
 
       <div className="card">
         {noMailbox ? (
@@ -197,7 +184,7 @@ function WaitingForReports({ domains, noMailbox }: { domains: Domain[]; noMailbo
               <ShieldCheck size={14} /> DNS checks of {focusDomain.name}
             </Link>
           )}
-          <Link to="/domains" className="chip-row" style={{ textDecoration: "none" }}>
+          <Link to="/settings/domains" className="chip-row" style={{ textDecoration: "none" }}>
             <ArrowRight size={14} /> Add another domain
           </Link>
           <Link to="/team" className="chip-row" style={{ textDecoration: "none" }}>

@@ -8,16 +8,11 @@ interface Step {
 }
 
 const STEPS: Step[] = [
-  { title: "A short tour", text: "Where things are, in six steps. It takes under a minute." },
-  {
-    target: "overview",
-    title: "Overview",
-    text: "All your domains together: how much mail passes, what fails, and the action queue with what to fix first.",
-  },
+  { title: "A short tour", text: "Where things are, in five steps. It takes under a minute." },
   {
     target: "domains",
     title: "Domains",
-    text: "One page per domain: its grade, fixes, DNS checks, senders and reports. Protection (preview) shows the steps to a strict policy.",
+    text: "All your domains and what to do first for each. A domain opens its own page: grade, fixes, DNS checks, senders and reports. Protection (preview) shows the steps to a strict policy.",
   },
   { target: "team", title: "Team", text: "Invite colleagues and choose who is an admin." },
   { target: "settings", title: "Settings", text: "The report mailbox, how domains are rated, sign-in, and your own account." },

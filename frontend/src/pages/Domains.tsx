@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import {
@@ -28,11 +28,10 @@ import { useOverviewActionQueue } from "../hooks/useOverviewResources";
 
 const NEEDS_YOU = new Set(["warning", "serious", "critical"]);
 
-export default function Domains() {
+// `children` sit between the heading and the list: the figures over all domains.
+export default function Domains({ children }: { children?: ReactNode }) {
   const { user } = useAuth();
   const { data: domains, isLoading } = useDomains();
-  // Same query key DomainsNeedingAttention already uses on Overview — React
-  // Query dedupes the fetch if that page was visited this session.
   const { data: ranked } = useRankedDomains();
   const rankedById = new Map((ranked ?? []).map((r) => [r.domain_id, r]));
 
@@ -77,6 +76,8 @@ export default function Domains() {
         )}
       </div>
 
+      {children}
+
       {isLoading && <p className="muted">Loading…</p>}
       {!isLoading && apexDomains.length === 0 && (
         <p className="empty-state">
@@ -96,7 +97,7 @@ export default function Domains() {
       )}
 
       {!isLoading && apexDomains.length > 0 && (
-        <div className="table-wrap">
+        <div className="table-wrap" style={{ marginBottom: "2rem" }}>
           <table className="table">
             <thead>
               <tr>

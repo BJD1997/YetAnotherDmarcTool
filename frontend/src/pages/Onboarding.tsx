@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Check, RefreshCw, CheckCircle2, Globe, KeyRound, ShieldCheck, Users } from "lucide-react";
@@ -67,9 +68,32 @@ export default function Onboarding() {
   const byNewest = [...apexDomains].sort((a, b) => b.created_at.localeCompare(a.created_at));
   const focusDomain = byNewest.find((d) => d.verification_status === "verified") ?? byNewest[0];
 
+  // During first setup the menu has room for the steps; on a phone, and when
+  // the wizard is opened again later, they are a line above it.
+  const [menuSlot, setMenuSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => setMenuSlot(document.getElementById("setup-steps")), [status?.wizard_completed]);
+
   if (!status || step === null) {
     return <p className="muted" style={{ padding: "2rem" }}>Loading…</p>;
   }
+
+  const steps = (testIds: boolean) =>
+    STEP_LABELS.map((label, i) => {
+      const n = i + 1;
+      const done = n < step;
+      return (
+        <span
+          key={label}
+          data-testid={testIds ? `step-chip-${n}` : undefined}
+          className={`step${n === step ? " step--current" : ""}`}
+          aria-current={n === step ? "step" : undefined}
+        >
+          <span className="step-number">{done ? <Check size={12} aria-hidden="true" /> : `0${n}`}</span>
+          {label}
+          {done && <span style={VISUALLY_HIDDEN}> (done)</span>}
+        </span>
+      );
+    });
 
   return (
     <section>
@@ -83,24 +107,8 @@ export default function Onboarding() {
         </div>
       </div>
 
-      <div className="steps">
-        {STEP_LABELS.map((label, i) => {
-          const n = i + 1;
-          const done = n < step;
-          return (
-            <span
-              key={label}
-              data-testid={`step-chip-${n}`}
-              className={`step${n === step ? " step--current" : ""}`}
-              aria-current={n === step ? "step" : undefined}
-            >
-              <span className="step-number">{done ? <Check size={12} aria-hidden="true" /> : `0${n}`}</span>
-              {label}
-              {done && <span style={VISUALLY_HIDDEN}> (done)</span>}
-            </span>
-          );
-        })}
-      </div>
+      {menuSlot && createPortal(<div className="steps steps--menu">{steps(false)}</div>, menuSlot)}
+      <div className={menuSlot ? "steps steps--phone" : "steps"}>{steps(true)}</div>
 
       <div className="card">
         {step === 1 && <DomainStep domain={focusDomain} onNext={() => setStep(2)} />}

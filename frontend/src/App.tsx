@@ -1,4 +1,4 @@
-import { Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
 import AdminAccounts from "./pages/admin/AdminAccounts";
 import AdminOrganizations from "./pages/admin/AdminOrganizations";
 import AdminJobRuns from "./pages/admin/AdminJobRuns";
@@ -8,7 +8,6 @@ import AdminUpdates from "./pages/admin/AdminUpdates";
 import AdminSignIns from "./pages/admin/AdminSignIns";
 import Overview from "./pages/Overview";
 import Onboarding from "./pages/Onboarding";
-import Domains from "./pages/Domains";
 import DomainReports from "./pages/domain-detail/DomainReports";
 import DomainTlsReports from "./pages/domain-detail/DomainTlsReports";
 import DomainDetailLayout from "./pages/domain-detail/DomainDetailLayout";
@@ -108,13 +107,7 @@ export default function App() {
       />
       <Route
         path="/"
-        element={
-          <RequireAuth>
-            <Shell>
-              <Overview />
-            </Shell>
-          </RequireAuth>
-        }
+        element={<Navigate to="/domains" replace />}
       />
       <Route
         path="/onboarding"
@@ -131,7 +124,7 @@ export default function App() {
         element={
           <RequireAuth>
             <Shell>
-              <Domains />
+              <Overview />
             </Shell>
           </RequireAuth>
         }

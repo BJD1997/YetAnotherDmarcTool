@@ -9,14 +9,14 @@ describe("Tour", () => {
     const onClose = vi.fn();
     render(
       <>
-        <a data-tour="overview" href="/">Overview</a>
+        <a data-tour="domains" href="/domains">Domains</a>
         <Tour userId="u1" onClose={onClose} />
       </>,
     );
     expect(tourSeen("u1")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Show me around" }));
-    expect(screen.getByRole("heading", { name: "Overview" })).toBeInTheDocument();
-    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("heading", { name: "Domains" })).toBeInTheDocument();
+    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalled();
     expect(tourSeen("u1")).toBe(true);
