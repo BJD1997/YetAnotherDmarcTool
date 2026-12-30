@@ -296,6 +296,13 @@
   border-bottom: 2px solid transparent;
   white-space: nowrap;
 }
+button.detail-tab {
+  background: none;
+  border-width: 0 0 2px;
+  border-style: solid;
+  font-family: inherit;
+  cursor: pointer;
+}
 .detail-tab:hover {
   color: var(--ink-primary);
   text-decoration: none;
