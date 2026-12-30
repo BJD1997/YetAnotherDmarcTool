@@ -199,8 +199,8 @@ class Settings(BaseSettings):
 
     # DNS resolver to send checker queries through (the `resolver` container) (Phase 3)
     dns_resolver_host: str = "resolver"
-    # The resolver container listens on 5335, which needs no privilege.
-    dns_resolver_port: int = Field(5335, ge=1, le=65535)
+    # Not set: 5335, where our resolver image listens, else 53.
+    dns_resolver_port: int | None = Field(None, ge=1, le=65535)
 
     # RFC 9116 security.txt contact — deliberately per-deployment, not
     # hardcoded, since anyone self-hosting this project needs their own

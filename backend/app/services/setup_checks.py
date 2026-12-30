@@ -294,7 +294,7 @@ async def dns_problem() -> str | None:
     except (DnsLookupError, TimeoutError, OSError) as exc:
         return (
             f"DNS lookups through the resolver at DNS_RESOLVER_HOST={settings.dns_resolver_host}, "
-            f"DNS_RESOLVER_PORT={settings.dns_resolver_port} fail ({exc}). "
+            f"DNS_RESOLVER_PORT={settings.dns_resolver_port or 'not set'} fail ({exc}). "
             "Every DNS check will fail until it works: check that the resolver container is running and "
             "reachable from the api and worker."
         )
