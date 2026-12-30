@@ -83,7 +83,7 @@ export default function Onboarding() {
         </div>
       </div>
 
-      <div className="chip-row" style={{ marginBottom: "1.5rem" }}>
+      <div className="steps">
         {STEP_LABELS.map((label, i) => {
           const n = i + 1;
           const done = n < step;
@@ -91,11 +91,11 @@ export default function Onboarding() {
             <span
               key={label}
               data-testid={`step-chip-${n}`}
-              className={`badge ${n === step ? "badge--good" : "badge--neutral"}`}
-              style={{ textTransform: "none", ...(n > step ? { opacity: 0.5 } : {}) }}
+              className={`step${n === step ? " step--current" : ""}`}
+              aria-current={n === step ? "step" : undefined}
             >
-              {done && <Check size={12} aria-hidden="true" />}
-              {n}. {label}
+              <span className="step-number">{done ? <Check size={12} aria-hidden="true" /> : `0${n}`}</span>
+              {label}
               {done && <span style={VISUALLY_HIDDEN}> (done)</span>}
             </span>
           );

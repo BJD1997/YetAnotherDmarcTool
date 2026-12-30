@@ -34,11 +34,11 @@ export default function AdminSetup() {
         </div>
         <button className="btn btn--ghost btn--sm" onClick={finish}>Skip setup</button>
       </div>
-      <div className="chip-row" style={{ marginBottom: "1.5rem" }}>
+      <div className="steps">
         {[...settings.sections.map((s) => SECTION_TEXT[s.id].title), "Done"].map((label, i) => (
-          <span key={label} className={`badge ${i === step ? "badge--good" : "badge--neutral"}`} style={{ textTransform: "none", ...(i > step ? { opacity: 0.5 } : {}) }}>
-            {isSet(i) && <Check size={12} aria-label="set up" />}
-            {i + 1}. {label}
+          <span key={label} className={`step${i === step ? " step--current" : ""}`} aria-current={i === step ? "step" : undefined}>
+            <span className="step-number">{isSet(i) ? <Check size={12} aria-label="set up" /> : String(i + 1).padStart(2, "0")}</span>
+            {label}
           </span>
         ))}
       </div>

@@ -76,28 +76,14 @@ export function riskScore(row: { volume: number; dmarc_pass_pct: number | null }
 
 /** Bold + tinted-background treatment for a low DMARC pass-rate value, so
  * it stands out in a scan rather than relying on text color alone. */
-export function passRateStyle(pct: number | null): { color: string; background: string; fontWeight: number; borderRadius: string; padding: string } | undefined {
+export function passRateStyle(pct: number | null): { color: string; fontWeight: number } | undefined {
   if (pct === null) return undefined;
-  if (pct < 50) {
-    return { color: "var(--critical-text)", background: "var(--critical-wash)", fontWeight: 700, borderRadius: "4px", padding: "0.1rem 0.4rem" };
-  }
-  if (pct < 80) {
-    return { color: "var(--warning-text)", background: "var(--warning-wash)", fontWeight: 700, borderRadius: "4px", padding: "0.1rem 0.4rem" };
-  }
+  if (pct < 50) return { color: "var(--critical-text)", fontWeight: 600 };
+  if (pct < 80) return { color: "var(--warning-text)", fontWeight: 600 };
   return undefined;
 }
 
-/** Zero-dependency stand-in for a per-service/per-provider logo — this repo
- * has no icon library or asset pipeline, so a colored initial letter is used
- * instead of a real brand icon. Colors are the dataviz skill's validated
- * 8-hue categorical sequence (tokens.css --cat-1..8), assigned by a stable
- * hash so the same service always gets the same color. */
-function catSlotForLabel(label: string): number {
-  let hash = 0;
-  for (let i = 0; i < label.length; i++) hash = (hash * 31 + label.charCodeAt(i)) >>> 0;
-  return (hash % 8) + 1;
-}
-
+/** A service's first letter in a small box, in place of a logo. */
 export function ServiceBadge({ label }: { label: string }) {
   const initial = label.trim().charAt(0).toUpperCase() || "?";
   return (
@@ -106,14 +92,13 @@ export function ServiceBadge({ label }: { label: string }) {
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        width: "1.4rem",
-        height: "1.4rem",
-        borderRadius: "50%",
-        background: `var(--cat-${catSlotForLabel(label)})`,
-        color: "#fff",
+        width: "1.35rem",
+        height: "1.35rem",
+        border: "1px solid var(--border-strong)",
+        color: "var(--ink-secondary)",
+        fontFamily: "var(--font-mono)",
         fontSize: "0.7rem",
-        fontWeight: 700,
-        marginRight: "0.5rem",
+        marginRight: "0.55rem",
         flexShrink: 0,
       }}
     >

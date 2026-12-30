@@ -36,7 +36,7 @@ export default function RecoveryCodesStep({
       </p>
       <div
         style={{
-          fontFamily: "monospace",
+          fontFamily: "var(--font-mono)",
           fontSize: "0.9rem",
           background: "var(--plane)",
           border: "1px solid var(--border)",

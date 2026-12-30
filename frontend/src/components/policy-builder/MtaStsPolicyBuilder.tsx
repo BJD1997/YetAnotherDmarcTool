@@ -173,7 +173,7 @@ export default function MtaStsPolicyBuilder({
               </p>
               <textarea
                 className="input"
-                style={{ width: "100%", minHeight: "80px", fontFamily: "monospace", fontSize: "0.82rem" }}
+                style={{ width: "100%", minHeight: "80px", fontFamily: "var(--font-mono)", fontSize: "0.82rem" }}
                 value={mxPatternsText}
                 onChange={(e) => setMxPatternsText(e.target.value)}
               />
@@ -185,7 +185,7 @@ export default function MtaStsPolicyBuilder({
               </div>
               <div
                 style={{
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "0.82rem",
                   background: "var(--plane)",
                   border: "1px solid var(--border)",
@@ -213,7 +213,7 @@ export default function MtaStsPolicyBuilder({
               </div>
               <div
                 style={{
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "0.82rem",
                   background: "var(--plane)",
                   border: "1px solid var(--border)",

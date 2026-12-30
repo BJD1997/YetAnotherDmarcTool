@@ -463,7 +463,7 @@ function DomainRow({
                   background: "var(--plane)",
                   border: "1px solid var(--border)",
                   borderRadius: "var(--radius-sm)",
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "0.83rem",
                 }}
               >
