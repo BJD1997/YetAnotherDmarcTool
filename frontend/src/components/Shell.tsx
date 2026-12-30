@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { LayoutDashboard, Globe, Users, Building2, Handshake, LogOut, Menu, X, Settings } from "lucide-react";
@@ -10,6 +10,7 @@ import { useOnboardingStatus } from "../hooks/useOnboarding";
 import AskAiInvite from "./AskAiInvite";
 import NotificationsBell from "./NotificationsBell";
 import ThemeToggle from "./ThemeToggle";
+import Tour, { tourSeen } from "./Tour";
 import UpdatedBanner from "./UpdatedBanner";
 import VisitBanner from "./VisitBanner";
 
@@ -28,6 +29,14 @@ export default function Shell({ children }: { children: ReactNode }) {
   // The first org admin finishes setup before the other pages open.
   const { data: onboarding } = useOnboardingStatus();
   const setupFirst = user?.role === "org_admin" && !user.visiting && !!onboarding && !onboarding.wizard_completed;
+
+  // Once per user, after setup and not on top of the wizard's last step.
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourDue =
+    !!user && !user.visiting && !!onboarding && !setupFirst && location.pathname !== "/onboarding" && !tourSeen(user.id);
+  useEffect(() => {
+    if (tourDue) setTourOpen(true);
+  }, [tourDue]);
 
   // Shown to every user, not just admins — /api/health needs no auth.
   const { data: health } = useHealth();
@@ -83,19 +92,19 @@ export default function Shell({ children }: { children: ReactNode }) {
             </Link>
           ) : (
             <>
-              <Link to="/" onClick={closeMobile} className={`nav-link ${isActive("/") ? "active" : ""}`}>
+              <Link to="/" data-tour="overview" onClick={closeMobile} className={`nav-link ${isActive("/") ? "active" : ""}`}>
                 <LayoutDashboard />
                 Overview
               </Link>
-              <Link to="/domains" onClick={closeMobile} className={`nav-link ${isActive("/domains") ? "active" : ""}`}>
+              <Link to="/domains" data-tour="domains" onClick={closeMobile} className={`nav-link ${isActive("/domains") ? "active" : ""}`}>
                 <Globe />
                 Domains
               </Link>
-              <Link to="/team" onClick={closeMobile} className={`nav-link ${isActive("/team") ? "active" : ""}`}>
+              <Link to="/team" data-tour="team" onClick={closeMobile} className={`nav-link ${isActive("/team") ? "active" : ""}`}>
                 <Users />
                 Team
               </Link>
-              <Link to="/settings" onClick={closeMobile} className={`nav-link ${isActive("/settings") ? "active" : ""}`}>
+              <Link to="/settings" data-tour="settings" onClick={closeMobile} className={`nav-link ${isActive("/settings") ? "active" : ""}`}>
                 <Settings />
                 Settings
               </Link>
@@ -129,6 +138,15 @@ export default function Shell({ children }: { children: ReactNode }) {
           </div>
           <div className="sidebar-legal" style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem" }}>
             <span title="Running version">{health?.version ?? "…"}</span>
+            {!setupFirst && (
+              <button
+                type="button"
+                onClick={() => { closeMobile(); setTourOpen(true); }}
+                style={{ background: "none", border: "none", padding: 0, color: "inherit", font: "inherit", cursor: "pointer" }}
+              >
+                Tour
+              </button>
+            )}
             <a href="https://github.com/BJD1997/YetAnotherDmarcTool" target="_blank" rel="noopener noreferrer">
               GitHub
             </a>
@@ -143,6 +161,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         </div>
       </main>
       <AskAiInvite />
+      {tourOpen && user && <Tour userId={user.id} onClose={() => setTourOpen(false)} />}
     </div>
   );
 }

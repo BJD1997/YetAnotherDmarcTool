@@ -1507,3 +1507,43 @@ select.input {
     flex-direction: column;
   }
 }
+
+/* ---------- Tour ---------- */
+
+.tour-card {
+  position: fixed;
+  z-index: 60;
+  width: min(21rem, calc(100vw - 1.5rem));
+  padding: 0.9rem 1rem;
+  background: var(--surface, var(--card, #fff));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
+}
+.tour-card--center {
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+}
+.tour-step {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+.tour-title {
+  margin: 0.15rem 0 0.3rem;
+  font-size: 1rem;
+}
+.tour-text {
+  margin: 0 0 0.8rem;
+  font-size: 0.88rem;
+  color: var(--ink-secondary);
+}
+.tour-actions {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+.tour-target {
+  outline: 2px solid var(--accent, #2878d8);
+  outline-offset: 2px;
+}
