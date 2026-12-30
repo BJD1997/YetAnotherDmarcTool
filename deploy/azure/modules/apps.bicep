@@ -203,20 +203,11 @@ var mailSourceSecrets = concat(deployHostedImapSecret ? [
 var apiFqdn = '${namePrefix}-api.${envDefaultDomain}'
 var publicBaseUrl = empty(publicBaseUrlOverride) ? 'https://${apiFqdn}' : publicBaseUrlOverride
 
-// resolver sidecar shared by both apps. Port 5335: a container that isn't
-// root can't count on port 53 here. The image has a config and a binary for it.
+// resolver sidecar shared by both apps, on the image's own port 5335.
 var resolverPort = 5335
 var resolverContainer = {
   name: 'resolver'
   image: resolverImage
-  command: [
-    'unbound-plain'
-  ]
-  args: [
-    '-d'
-    '-c'
-    '/etc/unbound/unbound-${resolverPort}.conf'
-  ]
   resources: {
     cpu: json('0.25')
     memory: '0.5Gi'

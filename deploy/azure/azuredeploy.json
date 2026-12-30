@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "17629514509690513958"
+      "templateHash": "7885848730063994365"
     }
   },
   "parameters": {
@@ -1647,7 +1647,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "7587069514873351998"
+              "templateHash": "10461551186218407905"
             }
           },
           "parameters": {
@@ -1876,14 +1876,6 @@
             "resolverContainer": {
               "name": "resolver",
               "image": "[parameters('resolverImage')]",
-              "command": [
-                "unbound-plain"
-              ],
-              "args": [
-                "-d",
-                "-c",
-                "[format('/etc/unbound/unbound-{0}.conf', variables('resolverPort'))]"
-              ],
               "resources": {
                 "cpu": "[json('0.25')]",
                 "memory": "0.5Gi"

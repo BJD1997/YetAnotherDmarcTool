@@ -187,7 +187,7 @@ def test_retag_keeps_the_resolver_port_as_the_template_set_it():
     assert new["containers"][0]["env"] == [port]
     assert new["containers"][1] == {"name": "resolver", "image": f"{resolver}@sha256:new", **start}
 
-    # From a template before port 5335: both sides stay on 53.
+    # From a template before port 5335: nothing is added.
     old = retag_template({"containers": [
         {"name": "api", "image": "ghcr.io/bjd1997/yetanotherdmarctool:v0.3.2", "env": []},
         {"name": "resolver", "image": f"{resolver}:v0.3.2"},

@@ -37,9 +37,9 @@ async def test_sender_identification_falls_back_to_the_ip(unreachable_resolver, 
 def test_the_resolver_is_asked_on_the_configured_port(monkeypatch):
     monkeypatch.setattr(settings, "dns_resolver_host", "127.0.0.1")
     monkeypatch.setattr(resolver, "_resolver", None)
-    assert resolver._get_resolver().port == 53
-
-    monkeypatch.setattr(settings, "dns_resolver_port", 5335)
-    monkeypatch.setattr(resolver, "_resolver", None)
     assert resolver._get_resolver().port == 5335
+
+    monkeypatch.setattr(settings, "dns_resolver_port", 53)
+    monkeypatch.setattr(resolver, "_resolver", None)
+    assert resolver._get_resolver().port == 53
     monkeypatch.setattr(resolver, "_resolver", None)

@@ -172,14 +172,10 @@ the identity off the api. Then delete that identity and the custom role
 "YetAnotherDmarcTool update trigger (<resource group>)": Azure keeps them
 after a redeploy.
 
-Deployed with a template from before v0.4.0-beta12? From v0.3.1 the resolver
-sidecar no longer runs as root, and on port 53 it then stops as soon as it
-starts, so the api and worker don't run. Redeploy the template once, with
-`imageTag` v0.4.0-beta12 or later, instead of **Update now**: the sidecar then
-listens on port 5335 and both apps get `DNS_RESOLVER_PORT=5335`. **Update
-now** only changes the images and keeps each container's command and
-settings, so it leaves the sidecar on port 53. After the redeploy it works as
-before. This template needs `imageTag` v0.4.0-beta12 or later.
+Resolver sidecar stops as soon as it starts (exit code 1), on v0.3.1 up to
+v0.4.0-beta12? It could not listen on port 53 without being root. From
+v0.4.0-beta13 the resolver listens on port 5335 and the apps ask there, so
+**Update now** or a redeploy with that `imageTag` fixes it.
 
 A failed update is reported in the updater job's run history (Azure Portal →
 `<namePrefix>-updater` → Execution history → logs). Migrations run first, so
