@@ -322,7 +322,7 @@ export function useAdminUpdateActions() {
   return {
     setPrereleases,
     checkNow: async () => { await api.post("/admin/updates/check-now"); await invalidate(); },
-    triggerUpdate: () => api.post("/admin/updates/trigger"),
+    triggerUpdate: () => api.post<{ target_version?: string }>("/admin/updates/trigger"),
     rehearse: () => api.post("/admin/updates/rehearse"),
   };
 }
