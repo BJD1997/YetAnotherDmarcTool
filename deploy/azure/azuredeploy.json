@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "9438542314730656425"
+      "templateHash": "16137532714767181607"
     }
   },
   "parameters": {
@@ -226,7 +226,7 @@
     },
     "fixedOutboundIp": {
       "type": "bool",
-      "defaultValue": true,
+      "defaultValue": false,
       "metadata": {
         "description": "One fixed public IP address for everything the apps send out, through a NAT gateway. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. A NAT gateway and a public IP address are billed per hour. On an existing deployment, turning this on changes the outgoing address."
       }

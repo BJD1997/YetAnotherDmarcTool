@@ -125,7 +125,7 @@ param enableTestUpdate bool = false
 @description('Lets the updater job read the running version from the app. Leave as is: every deployment makes a new one.')
 param updaterToken string = newGuid()
 @description('One fixed public IP address for everything the apps send out, through a NAT gateway. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. A NAT gateway and a public IP address are billed per hour. On an existing deployment, turning this on changes the outgoing address.')
-param fixedOutboundIp bool = true
+param fixedOutboundIp bool = false
 
 @description('How often, in minutes, the updater job looks for an update request from the admin console.')
 @allowed([5, 15, 30, 60])
