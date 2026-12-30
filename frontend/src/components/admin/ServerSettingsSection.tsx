@@ -95,7 +95,7 @@ function OutboundAddresses() {
             {lookup.data.addresses.map((address) => <CopyValue key={address} value={address} />)}
             <div className="section-hint" style={{ margin: "0.25rem 0 0" }}>
               Allow these on the token if you limit it to IP addresses. Asked from Cloudflare just now.
-              {lookup.data.may_change && " Azure can change them; a NAT gateway on the subnet gives a fixed one."}
+              {lookup.data.may_change && " Azure can change them; redeploy the template with fixedOutboundIp for a fixed one."}
             </div>
           </>
         ) : (

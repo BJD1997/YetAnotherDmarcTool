@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "7885848730063994365"
+      "templateHash": "9438542314730656425"
     }
   },
   "parameters": {
@@ -222,6 +222,13 @@
       "defaultValue": "[newGuid()]",
       "metadata": {
         "description": "Lets the updater job read the running version from the app. Leave as is: every deployment makes a new one."
+      }
+    },
+    "fixedOutboundIp": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "One fixed public IP address for everything the apps send out, through a NAT gateway. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. A NAT gateway and a public IP address are billed per hour. On an existing deployment, turning this on changes the outgoing address."
       }
     },
     "updateCheckMinutes": {
@@ -466,6 +473,9 @@
           },
           "keyVaultSubnetPrefix": {
             "value": "[variables('tier').keyVaultSubnetPrefix]"
+          },
+          "fixedOutboundIp": {
+            "value": "[parameters('fixedOutboundIp')]"
           }
         },
         "template": {
@@ -475,7 +485,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "14234562939404125973"
+              "templateHash": "7419805082257854064"
             }
           },
           "parameters": {
@@ -514,9 +524,50 @@
               "metadata": {
                 "description": "Non-delegated subnet for the Key Vault private endpoint."
               }
+            },
+            "fixedOutboundIp": {
+              "type": "bool",
+              "metadata": {
+                "description": "One fixed public IP address for everything the apps send out, through a NAT gateway."
+              }
             }
           },
           "resources": [
+            {
+              "condition": "[parameters('fixedOutboundIp')]",
+              "type": "Microsoft.Network/publicIPAddresses",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}-outbound-ip', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard"
+              },
+              "properties": {
+                "publicIPAllocationMethod": "Static",
+                "publicIPAddressVersion": "IPv4"
+              }
+            },
+            {
+              "condition": "[parameters('fixedOutboundIp')]",
+              "type": "Microsoft.Network/natGateways",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}-nat', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard"
+              },
+              "properties": {
+                "idleTimeoutInMinutes": 4,
+                "publicIpAddresses": [
+                  {
+                    "id": "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-outbound-ip', parameters('namePrefix')))]"
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-outbound-ip', parameters('namePrefix')))]"
+              ]
+            },
             {
               "type": "Microsoft.Network/virtualNetworks",
               "apiVersion": "2023-11-01",
@@ -533,6 +584,7 @@
                     "name": "aca",
                     "properties": {
                       "addressPrefix": "[parameters('acaSubnetPrefix')]",
+                      "natGateway": "[if(parameters('fixedOutboundIp'), createObject('id', resourceId('Microsoft.Network/natGateways', format('{0}-nat', parameters('namePrefix')))), null())]",
                       "delegations": [
                         {
                           "name": "aca-delegation",
@@ -565,7 +617,10 @@
                     }
                   }
                 ]
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/natGateways', format('{0}-nat', parameters('namePrefix')))]"
+              ]
             },
             {
               "type": "Microsoft.Network/privateDnsZones",
@@ -613,6 +668,10 @@
             }
           ],
           "outputs": {
+            "outboundIp": {
+              "type": "string",
+              "value": "[if(parameters('fixedOutboundIp'), reference(resourceId('Microsoft.Network/publicIPAddresses', format('{0}-outbound-ip', parameters('namePrefix'))), '2023-11-01').ipAddress, '')]"
+            },
             "acaSubnetId": {
               "type": "string",
               "value": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix'))), '2023-11-01').subnets[0].id]"
@@ -1632,6 +1691,9 @@
           "enableTestUpdate": {
             "value": "[parameters('enableTestUpdate')]"
           },
+          "fixedOutboundIp": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.outboundIp.value]"
+          },
           "updateCheckMinutes": {
             "value": "[parameters('updateCheckMinutes')]"
           },
@@ -1647,7 +1709,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "10461551186218407905"
+              "templateHash": "5850459266634737309"
             }
           },
           "parameters": {
@@ -1823,6 +1885,13 @@
                 "description": "Show \"Run test update\" in the admin console."
               }
             },
+            "fixedOutboundIp": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "The NAT gateway's public IP address, empty without one."
+              }
+            },
             "updateCheckMinutes": {
               "type": "int",
               "defaultValue": 15
@@ -1901,7 +1970,7 @@
               ]
             },
             "apiSecrets": "[concat(variables('fernetSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'updater-token', 'value', parameters('updaterToken'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), variables('cloudflareSecrets'))]",
-            "apiEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'DNS_RESOLVER_PORT', 'value', string(variables('resolverPort'))), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATER_SHARED_SECRET', 'secretRef', 'updater-token'), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSso'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId'))), createArray()), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), variables('cloudflareEnv'))]",
+            "apiEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'DNS_RESOLVER_PORT', 'value', string(variables('resolverPort'))), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATER_SHARED_SECRET', 'secretRef', 'updater-token'), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'FIXED_OUTBOUND_IP', 'value', parameters('fixedOutboundIp')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSso'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId'))), createArray()), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), variables('cloudflareEnv'))]",
             "workerSecrets": "[concat(variables('fernetSecrets'), variables('mailSourceSecrets'), variables('cloudflareSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'keda-pg-connection', 'keyVaultUrl', format('{0}secrets/keda-pg-connection', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'entra-mail-client-secret', 'keyVaultUrl', format('{0}secrets/entra-mail-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
             "workerEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'DNS_RESOLVER_PORT', 'value', string(variables('resolverPort'))), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres')), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_SECRET', 'secretRef', 'entra-mail-client-secret')), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), variables('cloudflareEnv'))]"
           },
@@ -2075,6 +2144,7 @@
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'environment')]",
         "[resourceId('Microsoft.Resources/deployments', 'keyvault')]",
+        "[resourceId('Microsoft.Resources/deployments', 'network')]",
         "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-run-migrate', variables('namePrefixLower')))]"
       ]
     },
@@ -2346,6 +2416,13 @@
     "apiFqdn": {
       "type": "string",
       "value": "[reference(resourceId('Microsoft.Resources/deployments', 'apps'), '2025-04-01').outputs.apiFqdn.value]"
+    },
+    "outboundIp": {
+      "type": "string",
+      "metadata": {
+        "description": "The fixed outgoing IP address, empty without fixedOutboundIp."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.outboundIp.value]"
     },
     "identityPrincipalId": {
       "type": "string",

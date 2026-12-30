@@ -69,6 +69,8 @@ param hostedDmarcDomain string = ''
 // updater.bicep); the job's resource id is fixed by naming.
 @description('Show "Run test update" in the admin console.')
 param enableTestUpdate bool = false
+@description('The NAT gateway\'s public IP address, empty without one.')
+param fixedOutboundIp string = ''
 param updateCheckMinutes int = 15
 @secure()
 @description('Shared with the updater job: lets it read the version and the request.')
@@ -320,6 +322,10 @@ var apiEnv = concat(
     {
       name: 'UPDATE_REHEARSAL_ENABLED'
       value: enableTestUpdate ? 'true' : 'false'
+    }
+    {
+      name: 'FIXED_OUTBOUND_IP'
+      value: fixedOutboundIp
     }
     {
       name: 'UPDATE_CHECK_MINUTES'

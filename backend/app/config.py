@@ -243,6 +243,8 @@ class Settings(BaseSettings):
     # when there's no updater sidecar (Azure Container Apps has no Docker
     # socket to give one). Set by the Azure template; unset = Docker Compose.
     deployment_platform: str | None = None  # "azure-container-apps"
+    # Set by the Azure template when it deploys a NAT gateway.
+    fixed_outbound_ip: str | None = None
     azure_resource_group: str | None = None
     # In-app updates on Azure: the updater job (full resource id), which
     # picks up requests on a schedule. azure_update_client_id is only set by

@@ -124,6 +124,9 @@ param enableTestUpdate bool = false
 @secure()
 @description('Lets the updater job read the running version from the app. Leave as is: every deployment makes a new one.')
 param updaterToken string = newGuid()
+@description('One fixed public IP address for everything the apps send out, through a NAT gateway. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. A NAT gateway and a public IP address are billed per hour. On an existing deployment, turning this on changes the outgoing address.')
+param fixedOutboundIp bool = true
+
 @description('How often, in minutes, the updater job looks for an update request from the admin console.')
 @allowed([5, 15, 30, 60])
 param updateCheckMinutes int = 15
@@ -257,6 +260,7 @@ module network 'modules/network.bicep' = {
     acaSubnetPrefix: tier.acaSubnetPrefix
     pgSubnetPrefix: tier.pgSubnetPrefix
     keyVaultSubnetPrefix: tier.keyVaultSubnetPrefix
+    fixedOutboundIp: fixedOutboundIp
   }
 }
 
@@ -453,6 +457,7 @@ module apps 'modules/apps.bicep' = {
     deployCloudflareSecret: deployCloudflareSecret
     hostedDmarcDomain: hostedDmarcDomain
     enableTestUpdate: enableTestUpdate
+    fixedOutboundIp: network.outputs.outboundIp
     updateCheckMinutes: updateCheckMinutes
     updaterToken: updaterToken
     starttlsCheckMode: enableStarttlsCheck ? 'probe' : starttlsCheckMode
@@ -480,6 +485,8 @@ module updater 'modules/updater.bicep' = {
 
 output apiUrl string = apps.outputs.apiUrl
 output apiFqdn string = apps.outputs.apiFqdn
+@description('The fixed outgoing IP address, empty without fixedOutboundIp.')
+output outboundIp string = network.outputs.outboundIp
 @description('Subject for a federated credential on the Microsoft app registrations.')
 output identityPrincipalId string = keyvault.outputs.identityPrincipalId
 output keyVaultName string = keyVaultName
