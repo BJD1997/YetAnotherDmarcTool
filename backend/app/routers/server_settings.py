@@ -52,6 +52,7 @@ async def _out(request: Request, db: AsyncSession, admin: AdminPrincipal) -> dic
         # Only while FERNET_KEY has an older key next to the new one.
         "key_rotation": keys and {"remaining": keys.remaining, "unreadable": keys.unreadable},
         "redirect_uris": {
+            "entra_mail": f"{settings.public_base_url}/api/admin/entra/consent-callback",
             "entra_sso": settings.entra_sso_redirect_uri,
             "google_sso": settings.google_sso_redirect_uri,
         },

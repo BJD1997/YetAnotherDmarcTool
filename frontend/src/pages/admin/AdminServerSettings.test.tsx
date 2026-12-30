@@ -15,7 +15,7 @@ function field(key: string, over: Partial<ServerSettingField> = {}): ServerSetti
 function settings(over: Partial<ServerSettings> = {}): ServerSettings {
   return {
     locked: false, unlock_with: { password: true, passkey: false }, unlocked_until: "2099-01-01T00:00:00+00:00", wizard_done: false,
-    redirect_uris: { entra_sso: "https://x/api/auth/callback", google_sso: "https://x/api/auth/google/callback" },
+    redirect_uris: { entra_mail: "https://x/api/admin/entra/consent-callback", entra_sso: "https://x/api/auth/callback", google_sso: "https://x/api/auth/google/callback" },
     sections: [
       { id: "cloudflare", testable: true, fields: [
         field("cloudflare_zone_id", { value: "zone", is_set: true, source: "environment" }),

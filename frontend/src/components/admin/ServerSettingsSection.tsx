@@ -32,8 +32,9 @@ export default function ServerSettingsSection({ settings, section }: { settings:
         {text.hint}{" "}
         <a href={text.docs} target="_blank" rel="noopener noreferrer">How to set this up</a>
       </p>
-      {section.id === "microsoft" && <RedirectUri value={settings.redirect_uris.entra_sso} />}
-      {section.id === "google" && <RedirectUri value={settings.redirect_uris.google_sso} />}
+      {section.id === "microsoft" && <RedirectUri app="mail access" value={settings.redirect_uris.entra_mail} />}
+      {section.id === "microsoft" && <RedirectUri app="sign-in" value={settings.redirect_uris.entra_sso} />}
+      {section.id === "google" && <RedirectUri app="sign-in" value={settings.redirect_uris.google_sso} />}
 
       {section.fields.filter((f) => fieldApplies(f.key, source)).map((field) => (
         <SettingField
@@ -80,10 +81,10 @@ function Problem({ error, fallback }: { error: Error; fallback: string }) {
   );
 }
 
-function RedirectUri({ value }: { value: string }) {
+function RedirectUri({ app, value }: { app: string; value: string }) {
   return (
     <div style={{ marginBottom: "0.9rem" }}>
-      <div className="field-label">Redirect URI for the sign-in app</div>
+      <div className="field-label">Redirect URI for the {app} app</div>
       <CopyValue value={value} />
     </div>
   );
