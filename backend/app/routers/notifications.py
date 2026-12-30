@@ -12,12 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.middleware.tenant_context import get_current_user, require_org_admin
-from app.models.enums import SenderReviewStatus
+from app.models.enums import SenderReviewStatus, UserRole
 from app.models.notification import Notification
 from app.models.sender_review import SenderReview
 from app.models.user import User
 from app.repositories.notifications import count_open, get_notification, open_notifications, recently_resolved, resolve
-from app.services.notifications.refresh import DOMAIN_DETECTED, MAX_OPEN_NOTIFICATIONS, resolve_handled
+from app.services import msp
+from app.services.notifications.kinds import PROTECTION_KINDS
+from app.services.notifications.refresh import DOMAIN_DETECTED, MAX_OPEN_NOTIFICATIONS, MSP_REQUEST, resolve_handled
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
@@ -31,9 +33,21 @@ async def _approved_senders(db: AsyncSession, organization_id: uuid.UUID) -> set
     return {(domain_id, label) for domain_id, label in rows.all()}
 
 
+def _hidden_from(user: User | msp.Visitor) -> str | None:
+    """Visit requests are for the organization's own admins, who can answer them."""
+    return MSP_REQUEST if isinstance(user, msp.Visitor) or user.role != UserRole.org_admin else None
+
+
 def _out(n: Notification, approved: set[tuple[uuid.UUID, str]]) -> dict:
     payload = n.payload or {}
-    if n.kind == DOMAIN_DETECTED:
+    if n.kind in PROTECTION_KINDS:
+        title, detail = payload.get("title") or "Protection", payload.get("detail") or ""
+        link = f"/domains/{n.domain_id}/protection"
+    elif n.kind == MSP_REQUEST:
+        title = f"{payload.get('email')} asks to open your organization"
+        detail = f"{payload.get('msp_name')} · approve or refuse"
+        link = "/settings/provider-access"
+    elif n.kind == DOMAIN_DETECTED:
         volume = payload.get("message_volume") or 0
         title = f"New domain in your reports: {n.subject_key}"
         detail = f"{volume:,} messages · add it or dismiss it"
@@ -65,8 +79,8 @@ async def list_notifications(db: AsyncSession = Depends(get_db), user: User = De
     await resolve_handled(db, user.organization_id)
     approved = await _approved_senders(db, user.organization_id)
     rows = [
-        *await open_notifications(db, user.organization_id, limit=MAX_OPEN_NOTIFICATIONS),
-        *await recently_resolved(db, user.organization_id),
+        *await open_notifications(db, user.organization_id, limit=MAX_OPEN_NOTIFICATIONS, without=_hidden_from(user)),
+        *await recently_resolved(db, user.organization_id, without=_hidden_from(user)),
     ]
     out = [_out(n, approved) for n in rows]
     # Last: committing ends the transaction-local RLS context.
@@ -77,7 +91,7 @@ async def list_notifications(db: AsyncSession = Depends(get_db), user: User = De
 @router.get("/count")
 async def count_notifications(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
     await resolve_handled(db, user.organization_id)
-    count = await count_open(db, user.organization_id)
+    count = await count_open(db, user.organization_id, without=_hidden_from(user))
     await db.commit()
     return {"open": count}
 

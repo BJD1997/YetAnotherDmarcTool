@@ -103,6 +103,12 @@
             "options": {
               "hideConfirmation": true
             }
+          },
+          {
+            "name": "wrapSecretsWithKeyVault",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Let Key Vault protect the key for stored secrets",
+            "toolTip": "The server makes its own key and only stores it wrapped by a Key Vault key, so a copy of the database and the settings can't read the secrets. Can't be turned off again, and restoring a database backup elsewhere needs this Key Vault."
           }
         ]
       },
@@ -185,6 +191,12 @@
               ],
               "required": true
             }
+          },
+          {
+            "name": "fixedOutboundIp",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Fixed outgoing IP address (NAT gateway)",
+            "toolTip": "Everything the apps send out comes from one public IP address that stays the same. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. Adds a NAT gateway and a public IP address, billed per hour. The address is under admin console \u2192 Server settings \u2192 Cloudflare. On an existing deployment this changes the outgoing address."
           }
         ]
       },
@@ -547,10 +559,12 @@
       "imageTag": "[basics('imageTag')]",
       "deploymentSize": "[steps('sizing').deploymentSize]",
       "postgresHighAvailability": "[if(coalesce(steps('sizing').postgresHighAvailability, false), 'ZoneRedundant', 'Disabled')]",
+      "fixedOutboundIp": "[coalesce(steps('sizing').fixedOutboundIp, false)]",
       "administratorLogin": "[steps('secrets').administratorLogin]",
       "administratorPassword": "[steps('secrets').administratorPassword]",
       "dmarcAppDbPassword": "[steps('secrets').dmarcAppDbPassword]",
       "fernetKey": "[steps('secrets').fernetKey]",
+      "wrapSecretsWithKeyVault": "[steps('secrets').wrapSecretsWithKeyVault]",
       "platformAdminBootstrapEmail": "[steps('admin').platformAdminBootstrapEmail]",
       "platformAdminBootstrapPassword": "[steps('admin').platformAdminBootstrapPassword]",
       "entraSsoClientId": "[steps('entra').entraSsoClientId]",

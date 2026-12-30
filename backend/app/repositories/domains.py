@@ -3,7 +3,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
@@ -87,12 +87,16 @@ def take_turns(items, key) -> list:
     return ordered
 
 
+def _unproven():
+    return or_(Domain.verification_status == DomainVerificationStatus.pending, Domain.added_without_verification)
+
+
 async def list_pending_domains(db: AsyncSession, changed_since: datetime | None = None) -> Sequence[Domain]:
-    """Pending domains in active organizations."""
+    """Domains nobody proved control of yet, in active organizations."""
     query = (
         select(Domain)
         .join(Organization, Organization.id == Domain.organization_id)
-        .where(Domain.verification_status == DomainVerificationStatus.pending, Organization.status == OrganizationStatus.active)
+        .where(_unproven(), Organization.status == OrganizationStatus.active)
     )
     if changed_since is not None:
         query = query.where(Domain.updated_at >= changed_since)
@@ -101,21 +105,39 @@ async def list_pending_domains(db: AsyncSession, changed_since: datetime | None 
 
 
 async def mark_pending_subdomains_verified(db: AsyncSession, parent_domain_id: UUID, verified_at: datetime) -> None:
-    """Propagates verification to any still-pending subdomains of an apex
+    """Propagates verification to any not yet proven subdomains of an apex
     that just got verified — see apply_domain_verification in
     app/services/dns_checks/domain_verification.py."""
     await db.execute(
         Domain.__table__.update()
-        .where(Domain.parent_domain_id == parent_domain_id, Domain.verification_status == DomainVerificationStatus.pending)
-        .values(verification_status=DomainVerificationStatus.verified, verified_at=verified_at)
+        .where(Domain.parent_domain_id == parent_domain_id, _unproven())
+        .values(
+            verification_status=DomainVerificationStatus.verified, verified_at=verified_at,
+            added_without_verification=False,
+        )
     )
+
+
+async def accept_pending_domains(db: AsyncSession, organization_id: UUID) -> int:
+    """Lets the organization's waiting domains in without the DNS record."""
+    result = await db.execute(
+        Domain.__table__.update()
+        .where(
+            Domain.organization_id == organization_id,
+            Domain.verification_status == DomainVerificationStatus.pending,
+        )
+        .values(verification_status=DomainVerificationStatus.verified, added_without_verification=True)
+    )
+    return result.rowcount
 
 
 async def mark_subdomains_pending(db: AsyncSession, parent_domain_id: UUID) -> None:
     await db.execute(
         Domain.__table__.update()
         .where(Domain.parent_domain_id == parent_domain_id, Domain.verification_status == DomainVerificationStatus.verified)
-        .values(verification_status=DomainVerificationStatus.pending, verified_at=None)
+        .values(
+            verification_status=DomainVerificationStatus.pending, verified_at=None, added_without_verification=False
+        )
     )
 
 
@@ -127,10 +149,12 @@ async def list_hosted_domain_names_for_org(db: AsyncSession, organization_id: UU
 
 
 async def verified_domain_names(db: AsyncSession, organization_id: UUID) -> list[str]:
+    """Domains the organization proved it controls."""
     result = await db.execute(
         select(Domain.name).where(
             Domain.organization_id == organization_id,
             Domain.verification_status == DomainVerificationStatus.verified,
+            Domain.added_without_verification.is_(False),
         )
     )
     return [name.lower() for name in result.scalars()]

@@ -5,6 +5,11 @@ import { DateRangeFilter, EMPTY_DATE_RANGE, setDateRangeParams } from "../shared
 
 const ACCOUNT_CHANGES: Record<string, string> = {
   password_changed: "Changed their password",
+  passkey_added: "Added a passkey",
+  passkey_removed: "Removed a passkey",
+  admin_added: "Platform admin added",
+  admin_reset: "Platform admin sign-in reset",
+  admin_removed: "Platform admin removed",
   authenticator_replaced: "Replaced their authenticator",
   password_reset_by_admin: "Password reset",
   mfa_reset_by_admin: "Two-factor authentication reset",
@@ -13,6 +18,13 @@ const ACCOUNT_CHANGES: Record<string, string> = {
   account_removed_by_platform_admin: "Account removed by platform admin",
   mfa_reset_by_platform_admin: "Two-factor authentication reset by platform admin",
   made_org_admin_by_platform_admin: "Made org admin by platform admin",
+  msp_role_engineer: "MSP role set to engineer",
+  msp_role_viewer: "MSP role set to viewer",
+  msp_role_none: "MSP role removed",
+  msp_access_always: "Provider access set to always",
+  msp_access_ask: "Provider access set to approve each visit",
+  msp_access_on: "Provider access turned on",
+  msp_access_off: "Provider access turned off",
 };
 
 function reasonText(event: SignInEvent): string {

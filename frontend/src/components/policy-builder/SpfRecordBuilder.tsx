@@ -290,7 +290,7 @@ export default function SpfRecordBuilder({ domainId, domainName, onClose }: { do
               </div>
               <div
                 style={{
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "0.82rem",
                   background: "var(--plane)",
                   border: "1px solid var(--border)",
@@ -368,7 +368,7 @@ export default function SpfRecordBuilder({ domainId, domainName, onClose }: { do
                 <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
                   Current record
                 </div>
-                <div className="muted" style={{ fontFamily: "monospace", fontSize: "0.78rem", overflowWrap: "anywhere" }}>
+                <div className="muted" style={{ fontFamily: "var(--font-mono)", fontSize: "0.78rem", overflowWrap: "anywhere" }}>
                   {data.current_record}
                 </div>
               </div>

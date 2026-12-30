@@ -23,6 +23,9 @@ param imageRepos string
 param apiUrl string
 @description('Name of the updater job\'s identity (created early in main.bicep).')
 param updaterIdentityName string
+@secure()
+@description('Shared with the api: what the job shows to read the version and the request.')
+param updaterToken string
 @description('How often the job looks for an update request, in minutes.')
 param updateCheckMinutes int = 15
 
@@ -88,6 +91,9 @@ resource updaterJob 'Microsoft.App/jobs@2024-03-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       triggerType: 'Schedule'
+      secrets: [
+        { name: 'updater-token', value: updaterToken }
+      ]
       // Migrations can take a while on a big database; the job waits for them.
       replicaTimeout: 3600
       // A failed update is reported, not retried behind the admin's back.
@@ -112,6 +118,7 @@ resource updaterJob 'Microsoft.App/jobs@2024-03-01' = {
           env: [
             { name: 'APP_HEALTH_URL', value: '${apiUrl}/api/health' }
             { name: 'UPDATE_REQUEST_URL', value: '${apiUrl}/api/update-request' }
+            { name: 'UPDATER_SHARED_SECRET', secretRef: 'updater-token' }
             { name: 'IMAGE_REPOS', value: imageRepos }
             { name: 'API_APP', value: '${namePrefix}-api' }
             { name: 'WORKER_APP', value: '${namePrefix}-worker' }

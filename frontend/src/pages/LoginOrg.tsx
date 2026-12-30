@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
+import GoTo from "../components/GoTo";
 import { useAuth } from "../auth/AuthContext";
 
 // /login/<slug>: that organization's sign-in provider, after one click. The
@@ -18,7 +19,7 @@ export default function LoginOrg() {
       .catch(() => setMissing(true));
   }, [slug]);
 
-  if (!isLoading && user) return <Navigate to="/" replace />;
+  if (!isLoading && user) return <GoTo path="/" />;
   if (missing) return <Navigate to="/login?error=organization_not_provisioned" replace />;
   return (
     <div style={{ padding: "2rem", textAlign: "center" }}>

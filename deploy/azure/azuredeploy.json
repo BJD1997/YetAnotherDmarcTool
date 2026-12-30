@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "8526485183416508185"
+      "templateHash": "16137532714767181607"
     }
   },
   "parameters": {
@@ -77,8 +77,23 @@
     },
     "fernetKey": {
       "type": "securestring",
+      "defaultValue": "",
       "metadata": {
         "description": "Fernet key for encrypting TOTP secrets/credentials at rest. Generate: openssl rand -base64 32 | tr \"+/\" \"-_\""
+      }
+    },
+    "wrapSecretsWithKeyVault": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Encrypt stored secrets with a key that only this deployment's Key Vault can unwrap. The database alone, or a copy of the settings, then isn't enough to read them. Can't be turned off again, and a database backup needs this Key Vault to be readable."
+      }
+    },
+    "entraFederatedCredential": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "The Microsoft apps trust this deployment's managed identity (federated credential) instead of a client secret. Add the credential to the app registrations first, see the README."
       }
     },
     "platformAdminBootstrapEmail": {
@@ -191,11 +206,29 @@
       "type": "string",
       "defaultValue": ""
     },
+    "hostedDmarcDomain": {
+      "type": "string",
+      "defaultValue": ""
+    },
     "enableTestUpdate": {
       "type": "bool",
       "defaultValue": false,
       "metadata": {
         "description": "Show \"Run test update\" under admin console → Updates. Off by default; turn on to check the updater after a redeploy or a permission change."
+      }
+    },
+    "updaterToken": {
+      "type": "securestring",
+      "defaultValue": "[newGuid()]",
+      "metadata": {
+        "description": "Lets the updater job read the running version from the app. Leave as is: every deployment makes a new one."
+      }
+    },
+    "fixedOutboundIp": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "One fixed public IP address for everything the apps send out, through a NAT gateway. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. A NAT gateway and a public IP address are billed per hour. On an existing deployment, turning this on changes the outgoing address."
       }
     },
     "updateCheckMinutes": {
@@ -340,13 +373,16 @@
     "updaterImage": "[format('ghcr.io/bjd1997/yetanotherdmarctool-updater:{0}', parameters('imageTag'))]",
     "imageRepos": "ghcr.io/bjd1997/yetanotherdmarctool,ghcr.io/bjd1997/yetanotherdmarctool-resolver,ghcr.io/bjd1997/yetanotherdmarctool-updater",
     "deployBootstrapSecret": "[not(empty(parameters('platformAdminBootstrapPassword')))]",
-    "deployEntraSsoSecret": "[and(not(empty(parameters('entraSsoClientId'))), not(empty(parameters('entraSsoClientSecret'))))]",
+    "deployFernetSecret": "[not(empty(parameters('fernetKey')))]",
+    "deployEntraSso": "[and(not(empty(parameters('entraSsoClientId'))), or(parameters('entraFederatedCredential'), not(empty(parameters('entraSsoClientSecret')))))]",
+    "deployEntraMail": "[and(not(empty(parameters('entraMailClientId'))), or(parameters('entraFederatedCredential'), not(empty(parameters('entraMailClientSecret')))))]",
+    "deployEntraSsoSecret": "[and(variables('deployEntraSso'), not(parameters('entraFederatedCredential')))]",
     "deployGoogleSsoSecret": "[and(not(empty(parameters('googleSsoClientId'))), not(empty(parameters('googleSsoClientSecret'))))]",
-    "deployEntraMailSecret": "[and(not(empty(parameters('entraMailClientId'))), not(empty(parameters('entraMailClientSecret'))))]",
+    "deployEntraMailSecret": "[and(variables('deployEntraMail'), not(parameters('entraFederatedCredential')))]",
     "deployGoogleMailSecret": "[not(empty(parameters('googleMailServiceAccountJson')))]",
     "deployHostedReports": "[and(not(empty(parameters('hostedReportsMailboxAddress'))), if(equals(parameters('hostedReportsSource'), 'imap'), and(and(not(empty(parameters('hostedReportsImapHost'))), not(empty(parameters('hostedReportsImapUsername')))), not(empty(parameters('hostedReportsImapPassword')))), if(equals(parameters('hostedReportsSource'), 'google'), variables('deployGoogleMailSecret'), not(empty(parameters('hostedReportsTenantId'))))))]",
     "deployHostedImapSecret": "[and(variables('deployHostedReports'), equals(parameters('hostedReportsSource'), 'imap'))]",
-    "deployCloudflareSecret": "[and(and(variables('deployHostedReports'), not(empty(parameters('cloudflareApiToken')))), not(empty(parameters('cloudflareZoneId'))))]",
+    "deployCloudflareSecret": "[and(and(or(variables('deployHostedReports'), not(empty(parameters('hostedDmarcDomain')))), not(empty(parameters('cloudflareApiToken')))), not(empty(parameters('cloudflareZoneId'))))]",
     "contributorRoleId": "b24988ac-6180-42a0-ab88-20f7382dd24c"
   },
   "resources": [
@@ -437,6 +473,9 @@
           },
           "keyVaultSubnetPrefix": {
             "value": "[variables('tier').keyVaultSubnetPrefix]"
+          },
+          "fixedOutboundIp": {
+            "value": "[parameters('fixedOutboundIp')]"
           }
         },
         "template": {
@@ -446,7 +485,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "14234562939404125973"
+              "templateHash": "7419805082257854064"
             }
           },
           "parameters": {
@@ -485,9 +524,50 @@
               "metadata": {
                 "description": "Non-delegated subnet for the Key Vault private endpoint."
               }
+            },
+            "fixedOutboundIp": {
+              "type": "bool",
+              "metadata": {
+                "description": "One fixed public IP address for everything the apps send out, through a NAT gateway."
+              }
             }
           },
           "resources": [
+            {
+              "condition": "[parameters('fixedOutboundIp')]",
+              "type": "Microsoft.Network/publicIPAddresses",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}-outbound-ip', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard"
+              },
+              "properties": {
+                "publicIPAllocationMethod": "Static",
+                "publicIPAddressVersion": "IPv4"
+              }
+            },
+            {
+              "condition": "[parameters('fixedOutboundIp')]",
+              "type": "Microsoft.Network/natGateways",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}-nat', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard"
+              },
+              "properties": {
+                "idleTimeoutInMinutes": 4,
+                "publicIpAddresses": [
+                  {
+                    "id": "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-outbound-ip', parameters('namePrefix')))]"
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-outbound-ip', parameters('namePrefix')))]"
+              ]
+            },
             {
               "type": "Microsoft.Network/virtualNetworks",
               "apiVersion": "2023-11-01",
@@ -504,6 +584,7 @@
                     "name": "aca",
                     "properties": {
                       "addressPrefix": "[parameters('acaSubnetPrefix')]",
+                      "natGateway": "[if(parameters('fixedOutboundIp'), createObject('id', resourceId('Microsoft.Network/natGateways', format('{0}-nat', parameters('namePrefix')))), null())]",
                       "delegations": [
                         {
                           "name": "aca-delegation",
@@ -536,7 +617,10 @@
                     }
                   }
                 ]
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/natGateways', format('{0}-nat', parameters('namePrefix')))]"
+              ]
             },
             {
               "type": "Microsoft.Network/privateDnsZones",
@@ -584,6 +668,10 @@
             }
           ],
           "outputs": {
+            "outboundIp": {
+              "type": "string",
+              "value": "[if(parameters('fixedOutboundIp'), reference(resourceId('Microsoft.Network/publicIPAddresses', format('{0}-outbound-ip', parameters('namePrefix'))), '2023-11-01').ipAddress, '')]"
+            },
             "acaSubnetId": {
               "type": "string",
               "value": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix'))), '2023-11-01').subnets[0].id]"
@@ -837,16 +925,15 @@
           "fernetKey": {
             "value": "[parameters('fernetKey')]"
           },
+          "wrapSecrets": {
+            "value": "[parameters('wrapSecretsWithKeyVault')]"
+          },
           "platformAdminBootstrapPassword": {
             "value": "[parameters('platformAdminBootstrapPassword')]"
           },
-          "entraMailClientSecret": {
-            "value": "[parameters('entraMailClientSecret')]"
-          },
+          "entraMailClientSecret": "[if(variables('deployEntraMailSecret'), createObject('value', parameters('entraMailClientSecret')), createObject('value', ''))]",
           "cloudflareApiToken": "[if(variables('deployCloudflareSecret'), createObject('value', parameters('cloudflareApiToken')), createObject('value', ''))]",
-          "entraSsoClientSecret": {
-            "value": "[parameters('entraSsoClientSecret')]"
-          },
+          "entraSsoClientSecret": "[if(variables('deployEntraSsoSecret'), createObject('value', parameters('entraSsoClientSecret')), createObject('value', ''))]",
           "googleSsoClientSecret": "[if(variables('deployGoogleSsoSecret'), createObject('value', parameters('googleSsoClientSecret')), createObject('value', ''))]",
           "googleMailServiceAccountJson": {
             "value": "[parameters('googleMailServiceAccountJson')]"
@@ -860,7 +947,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "5358986132345885389"
+              "templateHash": "9460023916423951140"
             }
           },
           "parameters": {
@@ -908,7 +995,15 @@
               "type": "securestring"
             },
             "fernetKey": {
-              "type": "securestring"
+              "type": "securestring",
+              "defaultValue": ""
+            },
+            "wrapSecrets": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Makes the key that wraps the key for stored secrets."
+              }
             },
             "platformAdminBootstrapPassword": {
               "type": "securestring",
@@ -940,7 +1035,8 @@
             }
           },
           "variables": {
-            "kvSecretsUserRoleId": "4633458b-17de-408a-b874-0445c86b69e6"
+            "kvSecretsUserRoleId": "4633458b-17de-408a-b874-0445c86b69e6",
+            "kvCryptoUserRoleId": "e147488a-f6f5-4113-8e2d-b22465e65bf6"
           },
           "resources": [
             {
@@ -963,6 +1059,7 @@
                 "enableRbacAuthorization": true,
                 "enableSoftDelete": true,
                 "softDeleteRetentionInDays": 7,
+                "enablePurgeProtection": "[if(parameters('wrapSecrets'), true(), null())]",
                 "publicNetworkAccess": "Disabled",
                 "networkAcls": {
                   "defaultAction": "Deny",
@@ -1029,6 +1126,40 @@
               ]
             },
             {
+              "condition": "[parameters('wrapSecrets')]",
+              "type": "Microsoft.KeyVault/vaults/keys",
+              "apiVersion": "2023-07-01",
+              "name": "[format('{0}/{1}', parameters('keyVaultName'), 'yadt-secrets')]",
+              "properties": {
+                "kty": "RSA",
+                "keySize": 3072,
+                "keyOps": [
+                  "wrapKey",
+                  "unwrapKey"
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('wrapSecrets')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults/keys', parameters('keyVaultName'), 'yadt-secrets')]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), variables('kvCryptoUserRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('kvCryptoUserRoleId'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName'))]",
+                "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]",
+                "[resourceId('Microsoft.KeyVault/vaults/keys', parameters('keyVaultName'), 'yadt-secrets')]"
+              ]
+            },
+            {
               "type": "Microsoft.KeyVault/vaults/secrets",
               "apiVersion": "2023-07-01",
               "name": "[format('{0}/{1}', parameters('keyVaultName'), 'app-database-url')]",
@@ -1062,6 +1193,7 @@
               ]
             },
             {
+              "condition": "[not(empty(parameters('fernetKey')))]",
               "type": "Microsoft.KeyVault/vaults/secrets",
               "apiVersion": "2023-07-01",
               "name": "[format('{0}/{1}', parameters('keyVaultName'), 'fernet-key')]",
@@ -1169,6 +1301,10 @@
             }
           ],
           "outputs": {
+            "wrappingKeyUrl": {
+              "type": "string",
+              "value": "[format('{0}keys/yadt-secrets', reference(resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName')), '2023-07-01').vaultUri)]"
+            },
             "identityId": {
               "type": "string",
               "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName'))]"
@@ -1231,6 +1367,12 @@
           "deployBootstrapSecret": {
             "value": "[variables('deployBootstrapSecret')]"
           },
+          "deployFernetSecret": {
+            "value": "[variables('deployFernetSecret')]"
+          },
+          "identityEnv": {
+            "value": "[concat(if(or(parameters('wrapSecretsWithKeyVault'), parameters('entraFederatedCredential')), createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.identityClientId.value)), createArray()), if(parameters('wrapSecretsWithKeyVault'), createArray(createObject('name', 'AZURE_KEY_VAULT_KEY_URL', 'value', reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.wrappingKeyUrl.value)), createArray()), if(parameters('entraFederatedCredential'), createArray(createObject('name', 'ENTRA_FEDERATED_CREDENTIAL', 'value', 'true')), createArray()))]"
+          },
           "logRetentionDays": {
             "value": "[variables('tier').logRetentionDays]"
           }
@@ -1242,7 +1384,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "13633566004178771048"
+              "templateHash": "17346215324294616671"
             }
           },
           "parameters": {
@@ -1292,11 +1434,25 @@
               "metadata": {
                 "description": "Tier-resolved by the caller (main.bicep) from deploymentSize."
               }
+            },
+            "deployFernetSecret": {
+              "type": "bool",
+              "metadata": {
+                "description": "Whether a FERNET_KEY was given (optional once Key Vault wraps the key)."
+              }
+            },
+            "identityEnv": {
+              "type": "array",
+              "metadata": {
+                "description": "Settings for using the managed identity itself."
+              }
             }
           },
           "variables": {
-            "migrateSecrets": "[concat(createArray(createObject('name', 'migrate-database-url', 'keyVaultUrl', format('{0}secrets/migrate-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'dmarc-app-db-password', 'keyVaultUrl', format('{0}secrets/dmarc-app-db-password', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployBootstrapSecret'), createArray(createObject('name', 'platform-admin-bootstrap-password', 'keyVaultUrl', format('{0}secrets/platform-admin-bootstrap-password', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
-            "migrateEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'migrate-database-url'), createObject('name', 'DMARC_APP_DB_PASSWORD', 'secretRef', 'dmarc-app-db-password'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'UPDATE_CHECK_ENABLED', 'value', 'false'), createObject('name', 'PLATFORM_ADMIN_BOOTSTRAP_EMAIL', 'value', parameters('platformAdminBootstrapEmail'))), if(parameters('deployBootstrapSecret'), createArray(createObject('name', 'PLATFORM_ADMIN_BOOTSTRAP_PASSWORD', 'secretRef', 'platform-admin-bootstrap-password')), createArray()))]"
+            "fernetSecrets": "[if(parameters('deployFernetSecret'), createArray(createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray())]",
+            "fernetEnv": "[if(parameters('deployFernetSecret'), createArray(createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key')), createArray())]",
+            "migrateSecrets": "[concat(variables('fernetSecrets'), createArray(createObject('name', 'migrate-database-url', 'keyVaultUrl', format('{0}secrets/migrate-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'dmarc-app-db-password', 'keyVaultUrl', format('{0}secrets/dmarc-app-db-password', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployBootstrapSecret'), createArray(createObject('name', 'platform-admin-bootstrap-password', 'keyVaultUrl', format('{0}secrets/platform-admin-bootstrap-password', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
+            "migrateEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'migrate-database-url'), createObject('name', 'DMARC_APP_DB_PASSWORD', 'secretRef', 'dmarc-app-db-password'), createObject('name', 'UPDATE_CHECK_ENABLED', 'value', 'false'), createObject('name', 'PLATFORM_ADMIN_BOOTSTRAP_EMAIL', 'value', parameters('platformAdminBootstrapEmail'))), if(parameters('deployBootstrapSecret'), createArray(createObject('name', 'PLATFORM_ADMIN_BOOTSTRAP_PASSWORD', 'secretRef', 'platform-admin-bootstrap-password')), createArray()))]"
           },
           "resources": [
             {
@@ -1463,6 +1619,15 @@
           "entraSsoClientId": {
             "value": "[parameters('entraSsoClientId')]"
           },
+          "deployFernetSecret": {
+            "value": "[variables('deployFernetSecret')]"
+          },
+          "identityEnv": {
+            "value": "[concat(if(or(parameters('wrapSecretsWithKeyVault'), parameters('entraFederatedCredential')), createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.identityClientId.value)), createArray()), if(parameters('wrapSecretsWithKeyVault'), createArray(createObject('name', 'AZURE_KEY_VAULT_KEY_URL', 'value', reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.wrappingKeyUrl.value)), createArray()), if(parameters('entraFederatedCredential'), createArray(createObject('name', 'ENTRA_FEDERATED_CREDENTIAL', 'value', 'true')), createArray()))]"
+          },
+          "deployEntraSso": {
+            "value": "[variables('deployEntraSso')]"
+          },
           "deployEntraSsoSecret": {
             "value": "[variables('deployEntraSsoSecret')]"
           },
@@ -1477,6 +1642,9 @@
           },
           "entraMailClientId": {
             "value": "[parameters('entraMailClientId')]"
+          },
+          "deployEntraMail": {
+            "value": "[variables('deployEntraMail')]"
           },
           "deployEntraMailSecret": {
             "value": "[variables('deployEntraMailSecret')]"
@@ -1517,11 +1685,20 @@
           "deployCloudflareSecret": {
             "value": "[variables('deployCloudflareSecret')]"
           },
+          "hostedDmarcDomain": {
+            "value": "[parameters('hostedDmarcDomain')]"
+          },
           "enableTestUpdate": {
             "value": "[parameters('enableTestUpdate')]"
           },
+          "fixedOutboundIp": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.outboundIp.value]"
+          },
           "updateCheckMinutes": {
             "value": "[parameters('updateCheckMinutes')]"
+          },
+          "updaterToken": {
+            "value": "[parameters('updaterToken')]"
           },
           "starttlsCheckMode": "[if(parameters('enableStarttlsCheck'), createObject('value', 'probe'), createObject('value', parameters('starttlsCheckMode')))]"
         },
@@ -1532,7 +1709,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "6858853259976973325"
+              "templateHash": "5850459266634737309"
             }
           },
           "parameters": {
@@ -1609,6 +1786,10 @@
               "type": "string",
               "defaultValue": ""
             },
+            "deployEntraSso": {
+              "type": "bool",
+              "defaultValue": false
+            },
             "deployEntraSsoSecret": {
               "type": "bool",
               "defaultValue": false
@@ -1628,6 +1809,10 @@
             "entraMailClientId": {
               "type": "string",
               "defaultValue": ""
+            },
+            "deployEntraMail": {
+              "type": "bool",
+              "defaultValue": false
             },
             "deployEntraMailSecret": {
               "type": "bool",
@@ -1689,6 +1874,10 @@
               "type": "bool",
               "defaultValue": false
             },
+            "hostedDmarcDomain": {
+              "type": "string",
+              "defaultValue": ""
+            },
             "enableTestUpdate": {
               "type": "bool",
               "defaultValue": false,
@@ -1696,9 +1885,22 @@
                 "description": "Show \"Run test update\" in the admin console."
               }
             },
+            "fixedOutboundIp": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "The NAT gateway's public IP address, empty without one."
+              }
+            },
             "updateCheckMinutes": {
               "type": "int",
               "defaultValue": 15
+            },
+            "updaterToken": {
+              "type": "securestring",
+              "metadata": {
+                "description": "Shared with the updater job: lets it read the version and the request."
+              }
             },
             "starttlsCheckMode": {
               "type": "string",
@@ -1706,9 +1908,23 @@
               "metadata": {
                 "description": "Where the STARTTLS result comes from: tls_rpt, probe (needs outbound port 25) or off."
               }
+            },
+            "deployFernetSecret": {
+              "type": "bool",
+              "metadata": {
+                "description": "Whether a FERNET_KEY was given (optional once Key Vault wraps the key)."
+              }
+            },
+            "identityEnv": {
+              "type": "array",
+              "metadata": {
+                "description": "Settings for using the managed identity itself."
+              }
             }
           },
           "variables": {
+            "fernetSecrets": "[if(parameters('deployFernetSecret'), createArray(createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray())]",
+            "fernetEnv": "[if(parameters('deployFernetSecret'), createArray(createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key')), createArray())]",
             "starttlsEnv": [
               {
                 "name": "STARTTLS_CHECK_MODE",
@@ -1719,22 +1935,44 @@
                 "value": "true"
               }
             ],
+            "cloudflareSecrets": "[if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'cloudflare-api-token', 'keyVaultUrl', format('{0}secrets/cloudflare-api-token', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray())]",
+            "cloudflareEnv": "[concat(if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()), if(empty(parameters('hostedDmarcDomain')), createArray(), createArray(createObject('name', 'HOSTED_DMARC_DOMAIN', 'value', parameters('hostedDmarcDomain')))))]",
             "hostedReportsEnv": "[concat(if(empty(parameters('hostedReportsMailboxAddress')), createArray(), createArray(createObject('name', 'HOSTED_REPORTS_TENANT_ID', 'value', parameters('hostedReportsTenantId')), createObject('name', 'HOSTED_REPORTS_MAILBOX_ADDRESS', 'value', parameters('hostedReportsMailboxAddress')), createObject('name', 'HOSTED_REPORTS_SOURCE', 'value', parameters('hostedReportsSource')))), if(parameters('deployHostedImapSecret'), createArray(createObject('name', 'HOSTED_REPORTS_IMAP_HOST', 'value', parameters('hostedReportsImapHost')), createObject('name', 'HOSTED_REPORTS_IMAP_PORT', 'value', parameters('hostedReportsImapPort')), createObject('name', 'HOSTED_REPORTS_IMAP_SECURITY', 'value', parameters('hostedReportsImapSecurity')), createObject('name', 'HOSTED_REPORTS_IMAP_USERNAME', 'value', parameters('hostedReportsImapUsername')), createObject('name', 'HOSTED_REPORTS_IMAP_PASSWORD', 'secretRef', 'hosted-imap-password'), createObject('name', 'HOSTED_REPORTS_IMAP_FOLDER', 'value', parameters('hostedReportsImapFolder')), createObject('name', 'HOSTED_REPORTS_IMAP_PROCESSED_FOLDER', 'value', parameters('hostedReportsImapProcessedFolder')), createObject('name', 'HOSTED_REPORTS_IMAP_AUTHSERV_ID', 'value', parameters('hostedReportsImapAuthservId'))), createArray()), if(parameters('deployGoogleMailSecret'), createArray(createObject('name', 'GOOGLE_MAIL_SERVICE_ACCOUNT_JSON', 'secretRef', 'google-mail-service-account')), createArray()))]",
             "mailSourceSecrets": "[concat(if(parameters('deployHostedImapSecret'), createArray(createObject('name', 'hosted-imap-password', 'keyVaultUrl', format('{0}secrets/hosted-imap-password', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleMailSecret'), createArray(createObject('name', 'google-mail-service-account', 'keyVaultUrl', format('{0}secrets/google-mail-service-account', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
             "apiFqdn": "[format('{0}-api.{1}', parameters('namePrefix'), parameters('envDefaultDomain'))]",
             "publicBaseUrl": "[if(empty(parameters('publicBaseUrlOverride')), format('https://{0}', variables('apiFqdn')), parameters('publicBaseUrlOverride'))]",
+            "resolverPort": 5335,
             "resolverContainer": {
               "name": "resolver",
               "image": "[parameters('resolverImage')]",
               "resources": {
                 "cpu": "[json('0.25')]",
                 "memory": "0.5Gi"
-              }
+              },
+              "probes": [
+                {
+                  "type": "Liveness",
+                  "tcpSocket": {
+                    "port": "[variables('resolverPort')]"
+                  },
+                  "initialDelaySeconds": 10,
+                  "periodSeconds": 30
+                },
+                {
+                  "type": "Startup",
+                  "tcpSocket": {
+                    "port": "[variables('resolverPort')]"
+                  },
+                  "initialDelaySeconds": 1,
+                  "periodSeconds": 2,
+                  "failureThreshold": 30
+                }
+              ]
             },
-            "apiSecrets": "[concat(createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'cloudflare-api-token', 'keyVaultUrl', format('{0}secrets/cloudflare-api-token', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
-            "apiEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId')), createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), if(parameters('deployCloudflareSecret'), createArray(createObject('name', 'CLOUDFLARE_API_TOKEN', 'secretRef', 'cloudflare-api-token'), createObject('name', 'CLOUDFLARE_ZONE_ID', 'value', parameters('cloudflareZoneId'))), createArray()))]",
-            "workerSecrets": "[concat(variables('mailSourceSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'fernet-key', 'keyVaultUrl', format('{0}secrets/fernet-key', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'keda-pg-connection', 'keyVaultUrl', format('{0}secrets/keda-pg-connection', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'entra-mail-client-secret', 'keyVaultUrl', format('{0}secrets/entra-mail-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
-            "workerEnv": "[concat(createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'FERNET_KEY', 'secretRef', 'fernet-key'), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres')), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId')), createObject('name', 'ENTRA_MAIL_CLIENT_SECRET', 'secretRef', 'entra-mail-client-secret')), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'))]"
+            "apiSecrets": "[concat(variables('fernetSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'updater-token', 'value', parameters('updaterToken'))), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'entra-sso-client-secret', 'keyVaultUrl', format('{0}secrets/entra-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'google-sso-client-secret', 'keyVaultUrl', format('{0}secrets/google-sso-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()), variables('mailSourceSecrets'), variables('cloudflareSecrets'))]",
+            "apiEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'PUBLIC_BASE_URL', 'value', variables('publicBaseUrl')), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'DNS_RESOLVER_PORT', 'value', string(variables('resolverPort'))), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres'), createObject('name', 'FORWARDED_ALLOW_IPS', 'value', format('100.100.0.0/16,{0}', parameters('acaSubnetPrefix'))), createObject('name', 'DEPLOYMENT_PLATFORM', 'value', 'azure-container-apps'), createObject('name', 'AZURE_RESOURCE_GROUP', 'value', resourceGroup().name), createObject('name', 'AZURE_UPDATER_JOB_ID', 'value', resourceId('Microsoft.App/jobs', format('{0}-updater', parameters('namePrefix')))), createObject('name', 'UPDATER_SHARED_SECRET', 'secretRef', 'updater-token'), createObject('name', 'UPDATE_REHEARSAL_ENABLED', 'value', if(parameters('enableTestUpdate'), 'true', 'false')), createObject('name', 'FIXED_OUTBOUND_IP', 'value', parameters('fixedOutboundIp')), createObject('name', 'UPDATE_CHECK_MINUTES', 'value', string(parameters('updateCheckMinutes')))), if(parameters('deployEntraSso'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_ID', 'value', parameters('entraSsoClientId'))), createArray()), if(parameters('deployEntraSsoSecret'), createArray(createObject('name', 'ENTRA_SSO_CLIENT_SECRET', 'secretRef', 'entra-sso-client-secret')), createArray()), if(parameters('deployGoogleSsoSecret'), createArray(createObject('name', 'GOOGLE_SSO_CLIENT_ID', 'value', parameters('googleSsoClientId')), createObject('name', 'GOOGLE_SSO_CLIENT_SECRET', 'secretRef', 'google-sso-client-secret')), createArray()), createArray(createObject('name', 'OIDC_ALLOW_PRIVATE_ISSUERS', 'value', if(parameters('oidcAllowPrivateIssuers'), 'true', 'false'))), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), variables('cloudflareEnv'))]",
+            "workerSecrets": "[concat(variables('fernetSecrets'), variables('mailSourceSecrets'), variables('cloudflareSecrets'), createArray(createObject('name', 'app-database-url', 'keyVaultUrl', format('{0}secrets/app-database-url', parameters('vaultUri')), 'identity', parameters('identityId')), createObject('name', 'keda-pg-connection', 'keyVaultUrl', format('{0}secrets/keda-pg-connection', parameters('vaultUri')), 'identity', parameters('identityId'))), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'entra-mail-client-secret', 'keyVaultUrl', format('{0}secrets/entra-mail-client-secret', parameters('vaultUri')), 'identity', parameters('identityId'))), createArray()))]",
+            "workerEnv": "[concat(variables('fernetEnv'), parameters('identityEnv'), createArray(createObject('name', 'DATABASE_URL', 'secretRef', 'app-database-url'), createObject('name', 'DNS_RESOLVER_HOST', 'value', '127.0.0.1'), createObject('name', 'DNS_RESOLVER_PORT', 'value', string(variables('resolverPort'))), createObject('name', 'RATE_LIMIT_BACKEND', 'value', 'postgres')), if(parameters('deployEntraMail'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_ID', 'value', parameters('entraMailClientId'))), createArray()), if(parameters('deployEntraMailSecret'), createArray(createObject('name', 'ENTRA_MAIL_CLIENT_SECRET', 'secretRef', 'entra-mail-client-secret')), createArray()), variables('hostedReportsEnv'), variables('starttlsEnv'), variables('cloudflareEnv'))]"
           },
           "resources": [
             {
@@ -1906,6 +2144,7 @@
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'environment')]",
         "[resourceId('Microsoft.Resources/deployments', 'keyvault')]",
+        "[resourceId('Microsoft.Resources/deployments', 'network')]",
         "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-run-migrate', variables('namePrefixLower')))]"
       ]
     },
@@ -1919,6 +2158,9 @@
         },
         "mode": "Incremental",
         "parameters": {
+          "updaterToken": {
+            "value": "[parameters('updaterToken')]"
+          },
           "location": {
             "value": "[parameters('location')]"
           },
@@ -1951,7 +2193,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "12817194738808687078"
+              "templateHash": "5963851741134096125"
             }
           },
           "parameters": {
@@ -1986,6 +2228,12 @@
               "type": "string",
               "metadata": {
                 "description": "Name of the updater job's identity (created early in main.bicep)."
+              }
+            },
+            "updaterToken": {
+              "type": "securestring",
+              "metadata": {
+                "description": "Shared with the api: what the job shows to read the version and the request."
               }
             },
             "updateCheckMinutes": {
@@ -2059,6 +2307,12 @@
                 "workloadProfileName": "Consumption",
                 "configuration": {
                   "triggerType": "Schedule",
+                  "secrets": [
+                    {
+                      "name": "updater-token",
+                      "value": "[parameters('updaterToken')]"
+                    }
+                  ],
                   "replicaTimeout": 3600,
                   "replicaRetryLimit": 0,
                   "scheduleTriggerConfig": {
@@ -2088,6 +2342,10 @@
                         {
                           "name": "UPDATE_REQUEST_URL",
                           "value": "[format('{0}/api/update-request', parameters('apiUrl'))]"
+                        },
+                        {
+                          "name": "UPDATER_SHARED_SECRET",
+                          "secretRef": "updater-token"
                         },
                         {
                           "name": "IMAGE_REPOS",
@@ -2158,6 +2416,20 @@
     "apiFqdn": {
       "type": "string",
       "value": "[reference(resourceId('Microsoft.Resources/deployments', 'apps'), '2025-04-01').outputs.apiFqdn.value]"
+    },
+    "outboundIp": {
+      "type": "string",
+      "metadata": {
+        "description": "The fixed outgoing IP address, empty without fixedOutboundIp."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.outboundIp.value]"
+    },
+    "identityPrincipalId": {
+      "type": "string",
+      "metadata": {
+        "description": "Subject for a federated credential on the Microsoft app registrations."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.identityPrincipalId.value]"
     },
     "keyVaultName": {
       "type": "string",

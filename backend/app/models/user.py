@@ -71,6 +71,10 @@ class User(UUIDPkMixin, TimestampMixin, Base):
         pg_enum(UserStatus, "user_status"), nullable=False, default=UserStatus.active
     )
 
+    # In an operator organization, with MSP mode on: engineer or viewer. Its
+    # org admins are MSP admins without it.
+    msp_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
     # Why the account is disabled: DISABLED_BY_ADMIN or DISABLED_BY_SWITCH;
     # None for active accounts and ones disabled before 0052.
     disabled_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

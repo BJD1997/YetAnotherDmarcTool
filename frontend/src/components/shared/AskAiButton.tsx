@@ -18,7 +18,7 @@ function stop(e: MouseEvent) {
 }
 
 /** "Ask AI" for one issue, when the organization has turned it on
- *  (Settings → General). Shows the exact prompt first; nothing is sent
+ *  (Settings → Rating & advice). Shows the exact prompt first; nothing is sent
  *  anywhere until the user opens it in their own AI account. */
 /** `issue` is the issue as shown to the user (a title and hint), so the
  *  question says what it's about. */

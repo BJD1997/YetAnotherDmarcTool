@@ -1,45 +1,70 @@
-/* Design tokens — colors sourced from the dataviz skill's validated
-   reference palette (references/palette.md): pre-checked for WCAG contrast
-   and colorblind-safe adjacent-pair separation, not picked by eye.
+/* Design tokens. One green accent; status colors only where something has a
+   state. Chart colors (--cat-*) come from the dataviz reference palette. */
 
-   Badge text colors are darker/lighter derivatives of the skill's raw
-   status hues, not the raw hues themselves — palette.md notes warning/
-   serious fall under 3:1 on the light surface at their raw value, so text
-   needs its own step (the skill does the same for "good", giving a
-   separate #006300 success-text distinct from the #0ca30c status fill). */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-weight: 500;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+}
 
 :root {
   color-scheme: light;
 
-  --plane: #f9f9f7;
-  --surface: #fcfcfb;
+  --plane: #fbfbfa;
+  --surface: #fbfbfa;
   --surface-raised: #ffffff;
+  --fill: #f1f2f1;
 
-  --ink-primary: #0b0b0b;
-  --ink-secondary: #52514e;
-  --ink-muted: #898781;
+  --ink-primary: #16181d;
+  --ink-secondary: #3d424a;
+  --ink-muted: #5b616b;
 
-  --border: #e1e0d9;
-  --border-strong: #c3c2b7;
-  --ring: rgba(11, 11, 11, 0.1);
+  --border: #e4e5e7;
+  --border-strong: #c5c8cd;
+  --ring: rgba(22, 24, 29, 0.1);
 
-  --accent: #2a78d6;
-  --accent-hover: #1c5cab;
+  --accent: #0b6e4f;
+  --accent-hover: #084c37;
   --accent-ink: #ffffff;
-  --accent-wash: #eaf2fc;
+  --accent-wash: #e7f1ed;
 
-  --good: #0ca30c;
-  --good-wash: #e3f7e3;
-  --good-text: #006300;
-  --warning: #fab219;
-  --warning-wash: #fff3d9;
-  --warning-text: #92400e;
-  --serious: #ec835a;
-  --serious-wash: #fdeae1;
-  --serious-text: #9a3412;
-  --critical: #d03b3b;
-  --critical-wash: #fbe4e4;
-  --critical-text: #991b1b;
+  --good: #0b6e4f;
+  --good-wash: #e7f1ed;
+  --good-text: #0b6e4f;
+  --warning: #c98a00;
+  --warning-wash: #fbf3dc;
+  --warning-text: #7a5200;
+  --serious: #c2571f;
+  --serious-wash: #fbeadf;
+  --serious-text: #94400f;
+  --critical: #b42318;
+  --critical-wash: #fbe6e3;
+  --critical-text: #b42318;
 
   --cat-1: #2a78d6;
   --cat-2: #eb6834;
@@ -50,13 +75,14 @@
   --cat-7: #4a3aa7;
   --cat-8: #e34948;
 
-  --radius-sm: 6px;
-  --radius: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 2px;
+  --radius: 3px;
+  --radius-lg: 4px;
   --shadow-sm: 0 1px 2px rgba(11, 11, 11, 0.04), 0 1px 1px rgba(11, 11, 11, 0.03);
   --shadow: 0 4px 16px rgba(11, 11, 11, 0.07), 0 1px 2px rgba(11, 11, 11, 0.04);
 
-  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --sidebar-width: 232px;
 }
 
@@ -64,35 +90,36 @@
   :root:where(:not([data-theme="light"])) {
     color-scheme: dark;
 
-    --plane: #0d0d0d;
-    --surface: #1a1a19;
-    --surface-raised: #221f1e;
+    --plane: #111315;
+    --surface: #111315;
+    --surface-raised: #1a1d21;
+    --fill: #1a1d21;
 
-    --ink-primary: #ffffff;
-    --ink-secondary: #c3c2b7;
-    --ink-muted: #898781;
+    --ink-primary: #ecedee;
+    --ink-secondary: #b9bdc4;
+    --ink-muted: #8d939c;
 
-    --border: #2c2c2a;
-    --border-strong: #383835;
+    --border: #272b30;
+    --border-strong: #3a3f46;
     --ring: rgba(255, 255, 255, 0.1);
 
-    --accent: #3987e5;
-    --accent-hover: #5a9fec;
-    --accent-ink: #ffffff;
-    --accent-wash: #16233a;
+    --accent: #4cbf98;
+    --accent-hover: #6fd0ad;
+    --accent-ink: #0b1512;
+    --accent-wash: #12261f;
 
-    --good: #0ca30c;
-    --good-wash: #10291a;
-    --good-text: #4ade80;
-    --warning: #fab219;
-    --warning-wash: #382b10;
-    --warning-text: #fbbf24;
-    --serious: #ec835a;
-    --serious-wash: #3a2013;
-    --serious-text: #fb923c;
-    --critical: #e66767;
-    --critical-wash: #3a1414;
-    --critical-text: #f87171;
+    --good: #4cbf98;
+    --good-wash: #12261f;
+    --good-text: #4cbf98;
+    --warning: #e0a526;
+    --warning-wash: #2c2410;
+    --warning-text: #e8b84a;
+    --serious: #e07a45;
+    --serious-wash: #2e1c12;
+    --serious-text: #f0935f;
+    --critical: #f0736a;
+    --critical-wash: #321513;
+    --critical-text: #f58b83;
 
     --cat-1: #3987e5;
     --cat-2: #d95926;
@@ -111,35 +138,36 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --plane: #0d0d0d;
-  --surface: #1a1a19;
-  --surface-raised: #221f1e;
+  --plane: #111315;
+  --surface: #111315;
+  --surface-raised: #1a1d21;
+  --fill: #1a1d21;
 
-  --ink-primary: #ffffff;
-  --ink-secondary: #c3c2b7;
-  --ink-muted: #898781;
+  --ink-primary: #ecedee;
+  --ink-secondary: #b9bdc4;
+  --ink-muted: #8d939c;
 
-  --border: #2c2c2a;
-  --border-strong: #383835;
+  --border: #272b30;
+  --border-strong: #3a3f46;
   --ring: rgba(255, 255, 255, 0.1);
 
-  --accent: #3987e5;
-  --accent-hover: #5a9fec;
-  --accent-ink: #ffffff;
-  --accent-wash: #16233a;
+  --accent: #4cbf98;
+  --accent-hover: #6fd0ad;
+  --accent-ink: #0b1512;
+  --accent-wash: #12261f;
 
-  --good: #0ca30c;
-  --good-wash: #10291a;
-  --good-text: #4ade80;
-  --warning: #fab219;
-  --warning-wash: #382b10;
-  --warning-text: #fbbf24;
-  --serious: #ec835a;
-  --serious-wash: #3a2013;
-  --serious-text: #fb923c;
-  --critical: #e66767;
-  --critical-wash: #3a1414;
-  --critical-text: #f87171;
+  --good: #4cbf98;
+  --good-wash: #12261f;
+  --good-text: #4cbf98;
+  --warning: #e0a526;
+  --warning-wash: #2c2410;
+  --warning-text: #e8b84a;
+  --serious: #e07a45;
+  --serious-wash: #2e1c12;
+  --serious-text: #f0935f;
+  --critical: #f0736a;
+  --critical-wash: #321513;
+  --critical-text: #f58b83;
 
   --cat-1: #3987e5;
   --cat-2: #d95926;

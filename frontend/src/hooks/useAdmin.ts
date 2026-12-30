@@ -5,6 +5,7 @@ import { queryKeys } from "./queryKeys";
 import { useCursorPage } from "./useCursorPage";
 
 export interface AdminOrganization {
+  verification_off_until?: string | null;
   id: string;
   name: string;
   entra_tenant_id: string | null;
@@ -17,6 +18,8 @@ export interface AdminOrganization {
   oidc_secret_set: boolean;
   status: "active" | "suspended";
   is_operator: boolean;
+  // YADT may change this organization's DMARC records. Not sent by older servers.
+  dns_changes_enabled?: boolean;
   // Becomes org admin on first sign-in; everyone else becomes a member.
   expected_admin_email: string | null;
   has_org_admin: boolean;
@@ -223,7 +226,7 @@ export function useCreateAdminOrganization(
 export type AdminOrganizationUpdate = Partial<
   Pick<
     AdminOrganization,
-    "entra_tenant_id" | "status" | "is_operator" | "expected_admin_email" | "slug" | "google_workspace_domain" | "oidc_issuer" | "oidc_client_id"
+    "entra_tenant_id" | "status" | "is_operator" | "dns_changes_enabled" | "expected_admin_email" | "slug" | "google_workspace_domain" | "oidc_issuer" | "oidc_client_id"
   > & { oidc_client_secret: string | null; max_domains: number | null; max_pending_domains: number | null; sweep_budget_minutes: number | null }
 >;
 
@@ -319,7 +322,7 @@ export function useAdminUpdateActions() {
   return {
     setPrereleases,
     checkNow: async () => { await api.post("/admin/updates/check-now"); await invalidate(); },
-    triggerUpdate: () => api.post("/admin/updates/trigger"),
+    triggerUpdate: () => api.post<{ target_version?: string }>("/admin/updates/trigger"),
     rehearse: () => api.post("/admin/updates/rehearse"),
   };
 }

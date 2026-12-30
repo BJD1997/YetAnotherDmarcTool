@@ -46,7 +46,7 @@ button uses.
   app — internal, autoscales on the background-job queue depth (KEDA Postgres
   scaler, min 1 so a leader always exists). Both replica ceilings come from the
   sizing tier. Each runs a **DNSSEC Unbound resolver sidecar** (ACA has no UDP
-  ingress, so DNS is over `127.0.0.1`).
+  ingress, so DNS is over `127.0.0.1`, on port 5335).
 - **migrate job** — creates or updates the non-owner `dmarc_app` role (its
   password included), runs Alembic, bootstraps the platform admin. A
   `deploymentScript` runs it during deployment, before the apps start; the
@@ -71,12 +71,16 @@ button uses.
 | `postgresHighAvailability` | optional (default `Disabled`) | `Disabled` / `ZoneRedundant`. Independent of `deploymentSize` — roughly doubles Postgres compute cost when enabled. Not offered (hidden) in the wizard for `test`/`small`: Azure's Burstable Postgres SKU (both tiers) doesn't support zone-redundant HA at all — only General Purpose/Memory Optimized (`medium`/`large`) do. Also requires a region with Availability Zone support; an incompatible region surfaces as an Azure deployment-time validation error, not a wizard warning. |
 | `administratorLogin` / `administratorPassword` | password required (login defaults to `dmarcadmin`) | Postgres admin, used only by the migrate job. Azure's Postgres admin is not a superuser; the migrate job is written for that. |
 | `dmarcAppDbPassword` | yes | Password for the non-owner `dmarc_app` role the app connects as. To change it, redeploy with a new value: the migrate job updates the role and the apps get the new connection string. |
-| `fernetKey` | yes | Encrypts TOTP secrets/credentials at rest. |
+| `fernetKey` | yes, except with `wrapSecretsWithKeyVault` | Encrypts TOTP secrets/credentials at rest. |
+| `wrapSecretsWithKeyVault` | optional (default `false`) | Stored secrets get a key that only this Key Vault can unwrap. See [Without secrets in the settings](#without-secrets-in-the-settings). |
+| `entraFederatedCredential` | optional (default `false`) | The Microsoft apps trust the deployment's managed identity instead of a client secret. Not in the portal wizard. See the same section. |
 | `platformAdminBootstrapEmail` / `…Password` | recommended | First platform-admin login, created if none exists. |
 | `entra*` | optional | Entra SSO (api) and/or Graph mailbox ingestion (worker). Leave blank for local auth + DNS-checks-only. |
 | `hostedReportsTenantId` / `hostedReportsMailboxAddress` | optional | One mailbox in your own Microsoft 365 tenant that gives each domain its own `mailbox+tag@<mailbox's domain>` reporting address. Needs the Entra Mail client. Both or neither. |
-| `cloudflareZoneId` / `cloudflareApiToken` | optional | Needs the hosted mailbox. Creates and removes the DMARC authorization record for each hosted address in that domain's Cloudflare zone. Without it, you add those records by hand. Use a token limited to DNS edit on that zone. |
+| `cloudflareZoneId` / `cloudflareApiToken` | optional | Needs the hosted mailbox or `hostedDmarcDomain`. Creates and removes the DMARC authorization record for each hosted address in that domain's Cloudflare zone. Without it, you add those records by hand. Use a token limited to DNS edit on that zone. Also writes the hosted DMARC records of Protection. |
+| `hostedDmarcDomain` | optional | For Protection: a customer's `_dmarc` name is a CNAME to `<customer-domain>._dmarc.<this domain>`, which must be in the Cloudflare zone above. Empty: the hosted mailbox's domain. Not in the portal wizard. |
 | `updateCheckMinutes` | optional (default `15`) | How often the updater job looks for an update request: 5, 15, 30 or 60 minutes. |
+| `fixedOutboundIp` | optional (default `false`) | A NAT gateway with one public IP address: everything the apps send out comes from that address, and it stays the same. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. Billed per hour (NAT gateway and public IP address) plus per GB. The address is the `outboundIp` output and under admin console → Server settings → Cloudflare. On an existing deployment, turning it on changes the outgoing address. |
 | `enableTestUpdate` | optional (default `false`) | Shows **Run test update** in the admin console (see [Updating](#updating)). Not in the portal wizard; set it in a parameters file, or set `UPDATE_REHEARSAL_ENABLED` on the api app. |
 | `starttlsCheckMode` | optional (default `tls_rpt`) | Where the STARTTLS result comes from. `tls_rpt`: the TLS-RPT reports senders like Google and Microsoft send. `probe`: connect to each MX host on port 25, which Azure blocks for every subscription type except Enterprise Agreement. `off`: no STARTTLS check. Not in the portal wizard. See [Notes & trade-offs](#notes--trade-offs). |
 | `enableStarttlsCheck` | deprecated | From v0.1.7. `true` still means `starttlsCheckMode=probe`; otherwise ignored. |
@@ -95,6 +99,41 @@ The button deploys on the default `*.azurecontainerapps.io` domain with automati
 2. `az containerapp hostname add` then `az containerapp hostname bind --environment <env> --validation-method CNAME` (issues a free **ACA managed certificate**).
 3. Redeploy with `publicBaseUrlOverride=https://your.domain` (or `az containerapp update --set-env-vars PUBLIC_BASE_URL=…`) so cookies/HSTS use the real URL.
 
+### Without secrets in the settings
+Two options from v0.4.0, both off by default. Test them on a deployment you
+can throw away first.
+
+**Key Vault protects the key for stored secrets**
+(`wrapSecretsWithKeyVault=true`). The migrate job makes a new key, has a Key
+Vault key wrap it, and stores only the wrapped form in the database. The apps
+unwrap it at startup with their managed identity. A copy of the database and
+the settings then isn't enough to read 2FA secrets, mailbox passwords or
+saved server settings.
+
+1. Redeploy with `wrapSecretsWithKeyVault=true` and your current `fernetKey`.
+2. Wait until **Server settings** in the platform admin says every stored
+   secret uses the new key (within a day).
+3. Redeploy without `fernetKey`, and delete the old `fernet-key` secret from
+   the Key Vault.
+
+A new deployment can leave `fernetKey` empty from the start. There is no way
+back: without this Key Vault key the secrets can't be read, also in a restored
+backup. The vault therefore gets purge protection, which Azure can't turn off.
+
+**No client secret for the Microsoft apps** (`entraFederatedCredential=true`).
+The app registrations must be in the same tenant as this deployment;
+customers' tenants keep working.
+
+1. Take the `identityPrincipalId` output of the deployment.
+2. On both app registrations: **Certificates & secrets → Federated
+   credentials → Add credential → Managed identity**, and pick
+   `<namePrefix>-id`. By hand: issuer
+   `https://login.microsoftonline.com/<tenant id>/v2.0`, subject the
+   principal ID, audience `api://AzureADTokenExchange`.
+3. Redeploy with `entraFederatedCredential=true`.
+4. Check it with the **Test** button under Server settings, then remove the
+   client secrets from the app registrations.
+
 ### Updating
 **From the admin console:** Updates → **Update now**, the same as on Docker
 Compose. The `<namePrefix>-updater` job checks for the request every 15
@@ -107,7 +146,10 @@ How it's locked down:
 - The api has no Azure permissions: it only saves the request. Each request
   is handled once, also when it fails.
 - The job reads the requested release from the api and refuses anything
-  that isn't a real release tag newer than what's running.
+  that isn't a real release tag newer than what's running. From v0.4.0 it
+  shows the api a secret for that, which each deployment makes anew.
+- From v0.4.0 it only installs images that this project's release workflow
+  built and signed for that release.
 - The job's identity (`<namePrefix>-updater-id`) has a custom role limited to
   this resource group's container apps and jobs: read, update, start, and read
   job runs. No delete, no exec, no assigning identities.
@@ -131,15 +173,18 @@ the identity off the api. Then delete that identity and the custom role
 "YetAnotherDmarcTool update trigger (<resource group>)": Azure keeps them
 after a redeploy.
 
-Resolver sidecar stops as soon as it starts (exit code 1), on v0.3.1 or
-v0.3.2? It could not listen on port 53 without being root, so the api and
-worker don't run. From v0.3.3 it listens on port 5335. The admin console
-can't be reached in that state: set the image tag of every container of the
-api and the worker to v0.3.3 or later, or redeploy with that `imageTag`.
+Resolver sidecar stops as soon as it starts (exit code 1), on v0.3.1 up to
+v0.4.0-beta12? It could not listen on port 53 without being root. From
+v0.4.0-beta13 the resolver listens on port 5335 and the apps ask there, so
+**Update now** or a redeploy with that `imageTag` fixes it.
 
 A failed update is reported in the updater job's run history (Azure Portal →
 `<namePrefix>-updater` → Execution history → logs). Migrations run first, so
 the app itself is only changed after they succeed.
+
+From v0.4.0-beta10, the updater installs each image by its digest, the exact
+build whose signature it checked. The portal then shows `@sha256:…` instead of
+the version; the admin console shows which version runs.
 
 **By redeploying:** re-run the deployment (button or CLI) with a new
 `imageTag` and the same parameters as before. This also applies template

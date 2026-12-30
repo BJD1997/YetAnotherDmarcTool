@@ -69,6 +69,10 @@ CATEGORY_DNS_BLOCKING = 6
 CATEGORY_POLICY_READY = 7
 
 
+# More likely-spoofed senders than this on one domain become one item.
+SPOOFED_SHOWN_ONE_BY_ONE = 2
+
+
 @dataclasses.dataclass
 class ActionItem:
     severity: str  # "good" | "warning" | "serious" | "critical" | "neutral" — same roles as the badge system
@@ -190,22 +194,32 @@ def likely_spoofed_sender(domain: Domain, services: list[dict], reviewed_labels:
     if not services:
         return []
 
-    items = []
-    for s in services:
-        if s["service_label"] in reviewed_labels or not s.get("likely_spoofed"):
-            continue
-        items.append(
+    spoofed = [s for s in services if s["service_label"] not in reviewed_labels and s.get("likely_spoofed")]
+    if len(spoofed) > SPOOFED_SHOWN_ONE_BY_ONE:
+        # Forged mail comes from many addresses: one line, not one per address.
+        volume = sum(s["volume"] for s in spoofed)
+        return [
             ActionItem(
                 severity="serious",
                 category=CATEGORY_LIKELY_SPOOFED,
-                title=f'{domain.name}: likely spoofed sender "{s["service_label"]}" ({s["volume"]:,} msgs)',
-                action_hint="Likely spoofed: approve if legitimate, or block to confirm",
+                title=f"{domain.name}: {len(spoofed)} likely spoofed senders ({volume:,} msgs)",
+                action_hint="Likely spoofed: see them as one group under Protection",
                 domain_id=str(domain.id),
-                link_path=_sender_link(domain.id, s["service_label"]),
-                ask_ai={"kind": "sender", "subject": s["service_label"]},
+                link_path=f"/domains/{domain.id}/protection",
             )
+        ]
+    return [
+        ActionItem(
+            severity="serious",
+            category=CATEGORY_LIKELY_SPOOFED,
+            title=f'{domain.name}: likely spoofed sender "{s["service_label"]}" ({s["volume"]:,} msgs)',
+            action_hint="Likely spoofed: approve if legitimate, or block to confirm",
+            domain_id=str(domain.id),
+            link_path=_sender_link(domain.id, s["service_label"]),
+            ask_ai={"kind": "sender", "subject": s["service_label"]},
         )
-    return items
+        for s in spoofed
+    ]
 
 
 async def mailbox_stopped_receiving_reports(db: AsyncSession, organization_id: uuid.UUID) -> list[ActionItem]:

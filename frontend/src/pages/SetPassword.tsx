@@ -1,17 +1,15 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
-import { useAuth } from "../auth/AuthContext";
+import { goTo } from "../api/goTo";
 import EnrollOtpStep from "../components/auth/EnrollOtpStep";
 import RecoveryCodesStep from "../components/auth/RecoveryCodesStep";
 
 type Phase = "password" | "otp" | "enroll" | "recovery";
 
-export default function SetPassword() {
+export default function SetPassword({ realm = "/auth" }: { realm?: "/auth" | "/admin" }) {
   const [params] = useSearchParams();
   const token = params.get("token") ?? "";
-  const navigate = useNavigate();
-  const { refetch } = useAuth();
 
   const [phase, setPhase] = useState<Phase>("password");
   const [password, setPassword] = useState("");
@@ -32,7 +30,7 @@ export default function SetPassword() {
     try {
       // After an admin password reset the user keeps their authenticator,
       // so they sign in with a code instead of enrolling a new one.
-      const result = await api.post<{ needs_enrollment: boolean }>("/auth/set-password", { token, new_password: password });
+      const result = await api.post<{ needs_enrollment: boolean }>(`${realm}/set-password`, { token, new_password: password });
       setPhase(result.needs_enrollment ? "enroll" : "otp");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "couldn't set password");
@@ -46,8 +44,8 @@ export default function SetPassword() {
     setSubmitting(true);
     setError(null);
     try {
-      await api.post("/auth/verify-otp", { code });
-      await handleRecoveryContinue();
+      await api.post(`${realm}/verify-otp`, { code });
+      handleRecoveryContinue();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "invalid code");
     } finally {
@@ -60,9 +58,8 @@ export default function SetPassword() {
     setPhase("recovery");
   }
 
-  async function handleRecoveryContinue() {
-    await refetch();
-    navigate("/");
+  function handleRecoveryContinue() {
+    goTo(realm === "/admin" ? "/admin" : "/");
   }
 
   if (!token) {
@@ -152,7 +149,7 @@ export default function SetPassword() {
 
         {phase === "enroll" && (
           <div style={{ marginTop: "1rem" }}>
-            <EnrollOtpStep onComplete={handleEnrollComplete} />
+            <EnrollOtpStep basePath={realm} onComplete={handleEnrollComplete} />
           </div>
         )}
 

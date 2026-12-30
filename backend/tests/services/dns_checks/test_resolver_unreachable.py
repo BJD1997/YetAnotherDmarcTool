@@ -32,3 +32,15 @@ async def test_sender_identification_falls_back_to_the_ip(unreachable_resolver, 
     # identify_many shows the IP itself and tries again later.
     assert ip == "192.0.2.1"
     assert identity is None
+
+
+def test_the_resolver_is_asked_on_the_configured_port(monkeypatch):
+    monkeypatch.setattr(settings, "dns_resolver_host", "127.0.0.1")
+    monkeypatch.setattr(resolver, "_resolver", None)
+    monkeypatch.setattr(resolver, "_port", lambda address: 5335)
+    assert resolver._get_resolver().port == 5335
+
+    monkeypatch.setattr(settings, "dns_resolver_port", 5353)
+    monkeypatch.setattr(resolver, "_resolver", None)
+    assert resolver._get_resolver().port == 5353
+    monkeypatch.setattr(resolver, "_resolver", None)

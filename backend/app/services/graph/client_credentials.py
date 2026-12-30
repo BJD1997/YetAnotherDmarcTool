@@ -11,6 +11,7 @@ import asyncio
 import msal
 
 from app.config import settings
+from app.services import azure_identity
 
 GRAPH_SCOPE = ["https://graph.microsoft.com/.default"]
 
@@ -22,7 +23,11 @@ def _get_app(tenant_id: str) -> msal.ConfidentialClientApplication:
     if app is None:
         app = msal.ConfidentialClientApplication(
             client_id=settings.entra_mail_client_id,
-            client_credential=settings.entra_mail_client_secret,
+            client_credential=(
+                {"client_assertion": azure_identity.client_assertion}
+                if settings.entra_federated_credential
+                else settings.entra_mail_client_secret
+            ),
             authority=f"https://login.microsoftonline.com/{tenant_id}",
         )
         _apps[tenant_id] = app

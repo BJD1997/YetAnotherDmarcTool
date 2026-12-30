@@ -97,14 +97,14 @@ def config_problems() -> list[str]:
             "unencrypted. Put a reverse proxy with HTTPS in front and use its https:// address."
         )
 
-    if not _together(("id", settings.entra_sso_client_id), ("secret", settings.entra_sso_client_secret)):
+    if not _together(("id", settings.entra_sso_client_id), ("secret", settings.entra_sso_client_secret or (settings.entra_federated_credential and settings.entra_sso_client_id))):
         found.append(
             "Microsoft sign-in is half set up: ENTRA_SSO_CLIENT_ID and ENTRA_SSO_CLIENT_SECRET go together. "
             f"Set both, or neither, {_ENV_HINT}."
         )
     # On Azure only the worker gets the mail app's secret (it does the syncs).
     if settings.deployment_platform != "azure-container-apps" and not _together(
-        ("id", settings.entra_mail_client_id), ("secret", settings.entra_mail_client_secret)
+        ("id", settings.entra_mail_client_id), ("secret", settings.entra_mail_client_secret or (settings.entra_federated_credential and settings.entra_mail_client_id))
     ):
         found.append(
             "The mailbox app is half set up: ENTRA_MAIL_CLIENT_ID and ENTRA_MAIL_CLIENT_SECRET go together. "
@@ -152,11 +152,17 @@ def config_problems() -> list[str]:
                 "Cloudflare is half set up: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID go together. "
                 f"Set both, or neither, {_ENV_HINT}."
             )
-        if not settings.hosted_reports_mailbox_address:
+        if not settings.hosted_reports_mailbox_address and not settings.hosted_dmarc_domain:
             found.append(
                 "Cloudflare settings are only used with the hosted reporting mailbox "
-                "(HOSTED_REPORTS_MAILBOX_ADDRESS), which isn't set, so they do nothing."
+                "(HOSTED_REPORTS_MAILBOX_ADDRESS) or hosted records (HOSTED_DMARC_DOMAIN). "
+                "Neither is set, so they do nothing."
             )
+    elif settings.hosted_dmarc_domain:
+        found.append(
+            "HOSTED_DMARC_DOMAIN is set without Cloudflare, so hosted records can't be written. "
+            f"Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID {_ENV_HINT}."
+        )
     if settings.deployment_platform == "azure-container-apps" and settings.effective_starttls_mode == "probe":
         found.append(
             "The STARTTLS check is set to probe port 25, which Azure blocks, so it fails for every domain. "
@@ -287,7 +293,8 @@ async def dns_problem() -> str | None:
         await asyncio.wait_for(resolve_mx("gmail.com"), timeout=10)
     except (DnsLookupError, TimeoutError, OSError) as exc:
         return (
-            f"DNS lookups through the resolver at DNS_RESOLVER_HOST={settings.dns_resolver_host} fail ({exc}). "
+            f"DNS lookups through the resolver at DNS_RESOLVER_HOST={settings.dns_resolver_host}, "
+            f"DNS_RESOLVER_PORT={settings.dns_resolver_port or 'not set'} fail ({exc}). "
             "Every DNS check will fail until it works: check that the resolver container is running and "
             "reachable from the api and worker."
         )

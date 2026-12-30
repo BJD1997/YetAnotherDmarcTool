@@ -1,17 +1,14 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../../api/client";
 import type { LocalLoginResponse } from "../../api/localAuth";
-import { useAdminAuth } from "../../auth/AdminAuthContext";
+import { goTo } from "../../api/goTo";
+import PasskeySignInButton from "../../components/auth/PasskeySignInButton";
 import EnrollOtpStep from "../../components/auth/EnrollOtpStep";
 import RecoveryCodesStep from "../../components/auth/RecoveryCodesStep";
 
 type Phase = "password" | "otp" | "enroll" | "recovery";
 
 export default function AdminLogin() {
-  const { refetch } = useAdminAuth();
-  const navigate = useNavigate();
-
   const [phase, setPhase] = useState<Phase>("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -40,8 +37,7 @@ export default function AdminLogin() {
     setError(null);
     try {
       await api.post("/admin/verify-otp", { code });
-      await refetch();
-      navigate("/admin");
+      goTo("/admin");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "invalid code");
     } finally {
@@ -54,9 +50,8 @@ export default function AdminLogin() {
     setPhase("recovery");
   }
 
-  async function handleRecoveryContinue() {
-    await refetch();
-    navigate("/admin");
+  function handleRecoveryContinue() {
+    goTo("/admin");
   }
 
   return (
@@ -94,6 +89,8 @@ export default function AdminLogin() {
             </button>
           </form>
         )}
+
+        {phase === "password" && <PasskeySignInButton realm="/admin" onSignedIn={handleRecoveryContinue} />}
 
         {phase === "otp" && (
           <form onSubmit={handleOtpSubmit} className="auth-form" style={{ marginTop: "1rem" }}>

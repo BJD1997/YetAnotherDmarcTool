@@ -25,9 +25,11 @@ import time
 import uuid
 
 from app.config import settings
-from app.db.rls import set_platform_admin_context
+from app.db.rls import enforce_signed_context, set_platform_admin_context
 from app.db.session import assert_rls_enforced, async_session_factory
 from app.repositories.mailbox_connections import list_orgs_with_granted_mailbox_connections
+from app.services import server_settings
+from app.services.crypto.rotation import SECRETS_REENCRYPT_INTERVAL_SECONDS, reencrypt_secrets
 from app.services.auth.rate_limit import prune_rate_limit_hits
 from app.services.dns_checks.domain_verification import run_domain_verification_sweep
 from app.services.dns_checks.scheduled_recheck import DNS_CHECK_SWEEP_TICK_SECONDS, run_dns_check_sweep
@@ -35,6 +37,7 @@ from app.services.jobs import queue
 from app.services.jobs.leader import LeaderLock
 from app.services.jobs.queue import prune_finished_jobs
 from app.services.notifications.refresh import NOTIFICATIONS_REFRESH_INTERVAL_SECONDS, run_notifications_refresh
+from app.services.protection.service import PROTECTION_SHADOW_INTERVAL_SECONDS, run_protection_shadow
 from app.services.rating.trend_refresh import TREND_REFRESH_INTERVAL_SECONDS, run_trend_refresh
 from app.services.retention.forensic_purge import run_retention_purge
 from app.services.update_check import run_update_check
@@ -68,7 +71,12 @@ _SINGLETON_INTERVALS = {
     "background_jobs_prune": BACKGROUND_JOBS_PRUNE_INTERVAL_SECONDS,
     "trend_refresh": TREND_REFRESH_INTERVAL_SECONDS,
     "notifications_refresh": NOTIFICATIONS_REFRESH_INTERVAL_SECONDS,
+    "secrets_reencrypt": SECRETS_REENCRYPT_INTERVAL_SECONDS,
+    "protection_shadow": PROTECTION_SHADOW_INTERVAL_SECONDS,
 }
+# secrets_reencrypt doesn't run right after a start: during a rollout, a
+# container that only has the old key may still be running.
+SECRETS_REENCRYPT_DELAY_SECONDS = 10 * 60
 
 
 # --- job handlers: reuse the existing functions unchanged ---
@@ -95,7 +103,9 @@ def _register_handlers() -> None:
     queue.register_handler("rate_limit_prune", _ignoring_payload(prune_rate_limit_hits))
     queue.register_handler("background_jobs_prune", _ignoring_payload(prune_finished_jobs))
     queue.register_handler("trend_refresh", _ignoring_payload(run_trend_refresh))
+    queue.register_handler("secrets_reencrypt", _ignoring_payload(reencrypt_secrets))
     queue.register_handler("notifications_refresh", _ignoring_payload(run_notifications_refresh))
+    queue.register_handler("protection_shadow", _ignoring_payload(run_protection_shadow))
 
 
 # --- leader: enqueue recurring work on a cadence ---
@@ -114,13 +124,20 @@ async def _enqueue_mailbox_polls(db) -> None:
 async def _leadership_loop(leader: LeaderLock) -> None:
     # monotonic timestamp of the last enqueue per key; missing ⇒ due now, so the
     # first tick after (re)election fires everything (idempotent + deduped).
-    last: dict[str, float] = {}
+    last: dict[str, float] = {
+        "secrets_reencrypt": time.monotonic() - SECRETS_REENCRYPT_INTERVAL_SECONDS + SECRETS_REENCRYPT_DELAY_SECONDS
+    }
     last_reap = 0.0
+    signed_only = False
     while True:
         try:
             if await leader.try_acquire():
                 now = time.monotonic()
                 async with async_session_factory() as db:
+                    # Only as leader: then the previous version's worker, which
+                    # doesn't sign, has stopped.
+                    if not signed_only:
+                        signed_only = await enforce_signed_context(db)
                     for job_type, interval in _SINGLETON_INTERVALS.items():
                         if now - last.get(job_type, -1e18) >= interval:
                             await queue.enqueue(db, job_type, dedupe_key=job_type)
@@ -223,7 +240,19 @@ async def _run_until_stopped(stop_event: asyncio.Event, tasks: list[asyncio.Task
 
 
 async def main() -> None:
+    # First, so a stop during startup is a clean one too.
+    stop_event = asyncio.Event()
+
+    def _handle_sigterm() -> None:
+        logger.info("SIGTERM received — cancelling worker tasks for a clean shutdown")
+        stop_event.set()
+
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, _handle_sigterm)
+
     await assert_rls_enforced()
+    async with async_session_factory() as db:
+        await server_settings.load(db)
+        await db.rollback()
     worker_id = f"{socket.gethostname()}:{os.getpid()}"[:64]
     _register_handlers()
     start_health_server(settings.worker_health_port)
@@ -236,22 +265,13 @@ async def main() -> None:
         settings.worker_queue_poll_interval_seconds,
         LEADER_TICK_SECONDS,
     )
-    stop_event = asyncio.Event()
-
     tasks = [
         asyncio.create_task(_heartbeat_loop(leader)),
         asyncio.create_task(_leadership_loop(leader)),
+        asyncio.create_task(server_settings.refresh_loop(async_session_factory)),
     ]
     for _ in range(settings.worker_concurrency):
         tasks.append(asyncio.create_task(_consumer_loop(worker_id, stop_event)))
-
-    loop = asyncio.get_running_loop()
-
-    def _handle_sigterm() -> None:
-        logger.info("SIGTERM received — cancelling worker tasks for a clean shutdown")
-        stop_event.set()
-
-    loop.add_signal_handler(signal.SIGTERM, _handle_sigterm)
 
     try:
         await _run_until_stopped(stop_event, tasks)

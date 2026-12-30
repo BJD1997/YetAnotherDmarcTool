@@ -23,13 +23,14 @@ from app.repositories.dmarc_reports import (
     delete_unverified_reports_older_than,
     purge_forensic_raw_messages_older_than,
 )
+from app.repositories import msp as msp_repo
 from app.repositories.sign_in_events import delete_sign_in_events_older_than
 from app.repositories.source_identification import delete_identities_resolved_before
 
 logger = logging.getLogger(__name__)
 
 RETENTION_DAYS = 30
-# Reports the sender check left out, and the sign-in log.
+# Reports the sender check left out, and the sign-in and MSP logs.
 UNVERIFIED_REPORT_RETENTION_DAYS = 90
 SIGN_IN_EVENT_RETENTION_DAYS = 365
 UNATTRIBUTED_SIGN_IN_EVENT_RETENTION_DAYS = 30
@@ -56,6 +57,7 @@ async def run_retention_purge() -> None:
             now - timedelta(days=SIGN_IN_EVENT_RETENTION_DAYS),
             unattributed_cutoff=now - timedelta(days=UNATTRIBUTED_SIGN_IN_EVENT_RETENTION_DAYS),
         )
+        visits = await msp_repo.delete_older_than(db, now - timedelta(days=SIGN_IN_EVENT_RETENTION_DAYS))
         identities = await delete_identities_resolved_before(db, now - IDENTITY_RETENTION)
         await db.commit()
         if purged:
@@ -64,5 +66,7 @@ async def run_retention_purge() -> None:
             logger.info("deleted %d left-out report(s) older than %d days", unverified, UNVERIFIED_REPORT_RETENTION_DAYS)
         if events:
             logger.info("deleted %d old sign-in event(s)", events)
+        if visits:
+            logger.info("deleted %d old line(s) of the MSP log", visits)
         if identities:
             logger.info("deleted %d sender lookup(s) not refreshed in %d days", identities, IDENTITY_RETENTION.days)

@@ -8,7 +8,7 @@ import { useCurrentOrganization, useUpdateOrganization } from "../hooks/useOrgan
 /** Asks an org admin once whether to turn on Ask AI, while the
  *  organization hasn't answered (ask_ai_enabled is null). Closing it is a
  *  "no" and is saved, so it doesn't come back; the setting stays in
- *  Settings → General either way. Not until setup is done (a mailbox and a
+ *  Settings → Rating & advice either way. Not until setup is done (a mailbox and a
  *  verified domain): the onboarding wizard has its own step for this, and
  *  setup is busy enough without it. */
 export default function AskAiInvite() {
@@ -18,7 +18,7 @@ export default function AskAiInvite() {
   const answer = useUpdateOrganization();
   const { data: onboarding } = useOnboardingStatus();
 
-  if (!org || user?.role !== "org_admin" || org.ask_ai_enabled !== null || org.is_demo_read_only) return null;
+  if (!org || user?.role !== "org_admin" || user.visiting || org.ask_ai_enabled !== null || org.is_demo_read_only) return null;
   // The wizard asks this itself, so only once it's finished.
   const setupDone = !!onboarding && onboarding.has_mailbox && onboarding.has_verified_domain && onboarding.wizard_completed;
   if (!setupDone || location.pathname.startsWith("/onboarding")) return null;

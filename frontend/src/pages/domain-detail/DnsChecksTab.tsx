@@ -439,7 +439,7 @@ function SuggestedRecord({
       <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
         Recommended DNS
       </div>
-      <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
+      <div style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
         Host: <strong>{host}</strong>
         <br />
         Type: <strong>TXT</strong>
@@ -460,7 +460,7 @@ function SuggestedRecord({
   );
 }
 
-function DkimSelectors({ domainId, canManage, focus = false }: { domainId: string; canManage: boolean; focus?: boolean }) {
+export function DkimSelectors({ domainId, canManage, focus = false }: { domainId: string; canManage: boolean; focus?: boolean }) {
   const blockRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focus) blockRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });

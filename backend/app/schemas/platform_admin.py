@@ -13,6 +13,20 @@ class AdminLoginRequest(BaseModel):
     password: str = Field(max_length=1024)
 
 
+class StepUpRequest(BaseModel):
+    password: str = Field(max_length=1024)
+    code: str = Field(max_length=16)
+
+
+class AdminAccountCreateRequest(BaseModel):
+    email: EmailStr = Field(max_length=320)
+
+
+class AdminSetPasswordRequest(BaseModel):
+    token: str = Field(max_length=200)
+    new_password: str = Field(max_length=1024)
+
+
 class AdminVerifyOtpRequest(BaseModel):
     code: str
 
@@ -70,6 +84,7 @@ class OrganizationUpdateRequest(_SignInFields):
     max_domains: int | None = Field(default=None, ge=1, le=10_000)
     max_pending_domains: int | None = Field(default=None, ge=1, le=1_000)
     sweep_budget_minutes: int | None = Field(default=None, ge=1, le=720)
+    dns_changes_enabled: bool | None = None
 
 
 class MailboxConsentRequest(BaseModel):

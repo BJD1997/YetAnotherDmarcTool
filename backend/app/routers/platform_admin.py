@@ -13,6 +13,7 @@ from app.db.rls import set_platform_admin_context
 from app.db.session import get_db
 from app.middleware.tenant_context import (
     AdminPrincipal,
+    admin_needs_passkey,
     admin_sign_in_candidates,
     get_current_platform_admin,
     get_current_platform_admin_local,
@@ -28,6 +29,7 @@ from app.repositories.auth import get_organization_by_google_domain, get_organiz
 from app.repositories.domains import list_hosted_domain_names_for_org
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
+from app.repositories.protection import live_to_shadow
 from app.repositories.platform_admin import (
     dns_sweep_seconds_since,
     get_admin_mfa_pending_challenge,
@@ -53,7 +55,8 @@ from app.schemas.platform_admin import (
     OrganizationCreateRequest,
     OrganizationUpdateRequest,
 )
-from app.services.auth import account_reset, known_browser, oidc, session_manager, single_use, totp
+from app.services import msp
+from app.services.auth import account_reset, known_browser, oidc, passkeys, session_manager, single_use, totp
 from app.services.auth.sign_in_flow import unlink_oidc_accounts
 from app.services.auth.account_removal import removal_blocker
 from app.services.auth.rate_limit import (
@@ -110,6 +113,8 @@ async def _org_out(db: AsyncSession, org: Organization, aggregates: dict | None 
         "oidc_secret_set": bool(org.oidc_client_secret),
         "status": org.status.value,
         "is_operator": org.is_operator,
+        "dns_changes_enabled": org.dns_changes_enabled,
+        "verification_off_until": msp.verification_off_until(org),
         "expected_admin_email": org.expected_admin_email,
         "has_org_admin": await count_org_admins(db, org.id) > 0,
         "has_break_glass": await get_break_glass_user(db, org.id) is not None,
@@ -213,14 +218,15 @@ async def _set_admin_mfa_pending(db: AsyncSession, response: Response, platform_
 
 
 async def _log_admin_sign_in(
-    db: AsyncSession, request: Request, result: SignInResult, email: str | None, reason: str | None = None
+    db: AsyncSession, request: Request, result: SignInResult, email: str | None, reason: str | None = None,
+    actor_email: str | None = None,
 ) -> None:
     """Break-glass sign-ins and account changes go in the sign-in log with no
     organization attached — visible in the admin console, never to an org."""
     ip_address, user_agent = client_network_info(request)
     await record_sign_in_event(
         db, result=result, auth_method=AuthMethod.platform_admin, attempted_email=email,
-        failure_reason=reason, ip_address=ip_address, user_agent=user_agent,
+        failure_reason=reason, actor_email=actor_email, ip_address=ip_address, user_agent=user_agent,
     )
 
 
@@ -304,7 +310,9 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
         )
 
     code = body.code.strip()
-    step = totp.accept_code(admin.otp_secret, code, admin.otp_last_used_step)
+    # A code can be phished, so it doesn't stand in for a required passkey.
+    passkey_only = settings.require_admin_passkey and passkeys.available() and await passkeys.has_passkey(db, admin)
+    step = None if passkey_only else totp.accept_code(admin.otp_secret, code, admin.otp_last_used_step)
     if step is not None:
         accepted = await single_use.claim_totp_step(db, PlatformAdmin, admin.id, step)
     else:
@@ -314,7 +322,9 @@ async def admin_verify_otp(body: AdminVerifyOtpRequest, request: Request, db: As
     if not accepted:
         await _log_admin_sign_in(db, request, SignInResult.failure, admin.email, "invalid_totp_or_recovery_code")
         await db.commit()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "sign in with your passkey, or use a recovery code" if passkey_only else "invalid code"
+        )
 
     _, raw_token = await session_manager.create_platform_admin_session(
         db,
@@ -401,13 +411,17 @@ async def admin_logout(request: Request, db: AsyncSession = Depends(get_db)) -> 
 
 
 @router.get("/me")
-async def admin_me(admin: AdminPrincipal = Depends(get_current_platform_admin)) -> dict:
+async def admin_me(
+    db: AsyncSession = Depends(get_db), admin: AdminPrincipal = Depends(get_current_platform_admin)
+) -> dict:
+    account = await db.get(PlatformAdmin, admin.id) if admin.auth_type == "local" else None
     return {
         "id": str(admin.id),
         "email": admin.email,
         "auth_type": admin.auth_type,
         "organization_name": admin.organization_name,
         "can_switch": admin.can_switch,
+        "needs_passkey": account is not None and await admin_needs_passkey(db, account),
     }
 
 
@@ -565,6 +579,7 @@ async def create_organization(
         name=body.name,
         expected_admin_email=str(body.expected_admin_email).lower() if body.expected_admin_email else None,
         status=OrganizationStatus.active,
+        msp_access="always" if settings.msp_mode else "off",
     )
     await _apply_sign_in_fields(db, org, body, creating=True)
     db.add(org)
@@ -641,6 +656,10 @@ async def update_organization(
     for field in ("max_domains", "max_pending_domains", "sweep_budget_minutes"):
         if field in body.model_fields_set:
             setattr(org, field, getattr(body, field))
+    if body.dns_changes_enabled is not None and body.dns_changes_enabled != org.dns_changes_enabled:
+        org.dns_changes_enabled = body.dns_changes_enabled
+        if not body.dns_changes_enabled:
+            await live_to_shadow(db, org.id)
     await _commit_org(db)
     await db.refresh(org)
     return await _org_out(db, org)

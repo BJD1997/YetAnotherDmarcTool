@@ -63,6 +63,8 @@ function server({
         },
       };
     if (url === "/mailbox-connection") throw new ApiError(404, "no mailbox connection configured for your organization yet");
+    if (url === "/domains/d1/dkim-selectors" || url === "/domains/d1/dkim-selectors/detected") return [];
+    if (url === "/domains/d1/dmarc/rua-check") return { status: "missing", org_mailbox_address: null };
     if (url === "/domains")
       return verified || unverifiedDomain
         ? [{
@@ -94,19 +96,14 @@ const base = {
 };
 
 describe("deriveStep", () => {
-  it("starts at Welcome for an org that has done nothing", () => expect(deriveStep(base)).toBe(1));
-  it("resumes at Domain while no domain is verified", () =>
-    expect(deriveStep({ ...base, has_domain: true })).toBe(2));
-  it("still starts at Welcome when only a sign-in provider was provisioned", () =>
-    expect(deriveStep({ ...base, has_sign_in_provider: true })).toBe(1));
-  it("goes to Sign-in after the domain is verified", () =>
-    expect(deriveStep({ ...base, has_domain: true, has_verified_domain: true })).toBe(3));
-  it("goes to Mailbox once a provider is set", () =>
-    expect(deriveStep({ ...base, has_domain: true, has_verified_domain: true, has_sign_in_provider: true })).toBe(4));
-  it("treats sign-in as skipped once a report destination exists (Settings done first)", () =>
-    expect(deriveStep({ ...base, has_domain: true, has_verified_domain: true, has_mailbox: true })).toBe(5));
-  it("goes to Reporting after the baseline", () =>
-    expect(deriveStep({ ...base, has_domain: true, has_verified_domain: true, has_mailbox: true, has_dns_baseline: true })).toBe(6));
+  it("starts at Domain for an org that has done nothing", () => expect(deriveStep(base)).toBe(1));
+  it("stays at Domain while no domain is verified", () => expect(deriveStep({ ...base, has_domain: true })).toBe(1));
+  it("goes to Reports after the domain is verified", () =>
+    expect(deriveStep({ ...base, has_domain: true, has_verified_domain: true })).toBe(2));
+  it("goes to the DMARC record once a report destination exists", () =>
+    expect(deriveStep({ ...base, has_domain: true, has_verified_domain: true, has_mailbox: true })).toBe(3));
+  it("goes to the DNS check after the baseline", () =>
+    expect(deriveStep({ ...base, has_domain: true, has_verified_domain: true, has_mailbox: true, has_dns_baseline: true })).toBe(4));
 });
 
 describe("Step chips", () => {
@@ -114,9 +111,9 @@ describe("Step chips", () => {
     server({ verified: true, hostedAddress: "reports+abc@hosted.example" });
     renderWithAppProviders(<Onboarding />);
 
-    expect(await screen.findByRole("button", { name: /Run baseline check/ })).toBeInTheDocument();
-    for (const n of [1, 2, 3, 4]) expect(screen.getByTestId(`step-chip-${n}`)).toHaveTextContent("(done)");
-    for (const n of [5, 6, 7, 8]) expect(screen.getByTestId(`step-chip-${n}`)).not.toHaveTextContent("(done)");
+    expect(await screen.findByRole("button", { name: /Build DMARC record/ })).toBeInTheDocument();
+    for (const n of [1, 2]) expect(screen.getByTestId(`step-chip-${n}`)).toHaveTextContent("(done)");
+    for (const n of [3, 4, 5]) expect(screen.getByTestId(`step-chip-${n}`)).not.toHaveTextContent("(done)");
   });
 });
 
@@ -131,43 +128,45 @@ describe("Domain step", () => {
     expect(screen.getByRole("button", { name: "Copy Value" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Continue/ })).not.toBeInTheDocument();
   });
-});
 
-describe("Sign-in step", () => {
-  it("can be skipped with local accounts only", async () => {
-    server({ verified: true });
+  it("lets a mistyped domain be removed", async () => {
+    server({ unverifiedDomain: true });
+    const del = vi.fn().mockResolvedValue(undefined);
+    (api as unknown as { delete: typeof del }).delete = del;
     renderWithAppProviders(<Onboarding />);
-    fireEvent.click(await screen.findByRole("button", { name: /Only local accounts for now/ }));
-    expect(await screen.findByRole("button", { name: /Use my own mailbox/ })).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Use another domain/ }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("/domains/d1"));
   });
 });
 
-describe("Report mailbox step", () => {
-  it("creates nothing until a choice is made, and offers both choices", async () => {
-    server({ verified: true, signInProvider: true });
+describe("Reports step", () => {
+  it("creates nothing until a choice is made, and offers both choices and a skip", async () => {
+    server({ verified: true });
     renderWithAppProviders(<Onboarding />);
 
     expect(await screen.findByRole("button", { name: /Use my own mailbox/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Use a YetAnotherDmarcTool-hosted address/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Use a hosted address/ })).toBeInTheDocument();
     expect(vi.mocked(api.post)).not.toHaveBeenCalledWith("/domains/d1/hosted-report-address");
     expect(screen.queryByRole("button", { name: /Continue/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Skip, only DNS checks for now/ })).toBeInTheDocument();
   });
 
   it("creates the hosted address only when clicked", async () => {
-    server({ verified: true, signInProvider: true });
+    server({ verified: true });
     vi.mocked(api.post).mockResolvedValueOnce({ hosted_report_address: "reports+abc@hosted.example" });
     renderWithAppProviders(<Onboarding />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Use a YetAnotherDmarcTool-hosted address/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Use a hosted address/ }));
     await waitFor(() => expect(vi.mocked(api.post)).toHaveBeenCalledWith("/domains/d1/hosted-report-address"));
     expect(await screen.findByText("reports+abc@hosted.example")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Continue/ })).toBeInTheDocument();
   });
 
   it("focuses the verified domain, not a newer pending one, and a hosted address unlocks Continue", async () => {
-    server({ verified: true, signInProvider: true, hostedAddress: "reports+abc@hosted.example", newerPendingDomain: true });
+    server({ verified: true, hostedAddress: "reports+abc@hosted.example", newerPendingDomain: true });
     renderWithAppProviders(<Onboarding />);
-    // has_mailbox is set, so the wizard resumes at the baseline; go back one step.
+    // has_mailbox is set, so the wizard resumes at the DMARC record; go back one step.
     fireEvent.click(await screen.findByRole("button", { name: /Back/ }));
     expect(await screen.findByText("reports+abc@hosted.example")).toBeInTheDocument();
     expect(screen.getByText(/Hosted address for example\.com/)).toBeInTheDocument();
@@ -175,51 +174,52 @@ describe("Report mailbox step", () => {
   });
 
   it("unlocks Continue when the org has its own mailbox", async () => {
-    server({ verified: true, signInProvider: true, imapConnected: true });
+    server({ verified: true, imapConnected: true });
     renderWithAppProviders(<Onboarding />);
     fireEvent.click(await screen.findByRole("button", { name: /Back/ }));
     expect(await screen.findByRole("button", { name: /Continue/ })).toBeInTheDocument();
   });
 
-  it("hides the hosted choice when the server has none", async () => {
-    server({ verified: true, signInProvider: true, hostedMailboxReady: false });
+  it("hides the hosted choice when the server has none, and can still go on", async () => {
+    server({ verified: true, hostedMailboxReady: false });
     renderWithAppProviders(<Onboarding />);
     expect(await screen.findByRole("button", { name: /Use my own mailbox/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /hosted address/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Skip, only DNS checks for now/ }));
+    expect(await screen.findByText(/You chose no report address/)).toBeInTheDocument();
   });
 });
 
 describe("Onboarding after leaving it halfway", () => {
-  it("resumes after the DNS baseline and is finished on reaching the waiting room", async () => {
+  it("resumes at the DNS check after the baseline and is finished on reaching Done", async () => {
     server({ baselineDone: true, hostedAddress: "reports+abc@hosted.example" });
+    vi.mocked(api.post).mockResolvedValueOnce([]);
     renderWithAppProviders(<Onboarding />);
 
-    expect(await screen.findByRole("heading", { name: /Make sure reports reach this dashboard/ })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /Run the check/ }));
     expect(vi.mocked(api.post)).not.toHaveBeenCalledWith("/onboarding/complete");
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(await screen.findByRole("heading", { name: /AI assistant/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-
-    expect(await screen.findByRole("heading", { name: /Waiting for your first report/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Setup is done/ })).toBeInTheDocument();
     await waitFor(() => expect(vi.mocked(api.post)).toHaveBeenCalledWith("/onboarding/complete"));
   });
 });
 
-describe("Onboarding DNS baseline", () => {
-  it("shows the results in the wizard, problems first, without a link out of it", async () => {
-    server({ verified: true, hostedAddress: "reports+abc@hosted.example" });
+describe("Onboarding DNS check", () => {
+  it("shows the results in the wizard, problems first, with the DKIM selectors", async () => {
+    server({ baselineDone: true, hostedAddress: "reports+abc@hosted.example" });
     vi.mocked(api.post).mockResolvedValueOnce([
       { id: "c1", check_type: "spf", subject: null, status: "pass", summary: "SPF record is valid", details: {}, rule_version: null, checked_at: "" },
       { id: "c2", check_type: "mta_sts", subject: null, status: "warn", summary: "No MTA-STS policy", details: {}, rule_version: null, checked_at: "" },
     ]);
     renderWithAppProviders(<Onboarding />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Run baseline check/ }));
+    expect(await screen.findByText("Selectors")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Run the check/ }));
 
     const items = await screen.findAllByRole("listitem");
     expect(items[0]).toHaveTextContent("MTA-STS");
     expect(items[1]).toHaveTextContent("SPF");
-    expect(screen.queryByRole("link", { name: /full breakdown/ })).not.toBeInTheDocument();
   });
 });

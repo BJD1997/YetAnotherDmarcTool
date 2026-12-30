@@ -106,7 +106,7 @@ export default function DomainRatingCard({ rating }: { rating: DomainRating | un
     <div className="card rating-card">
       <div
         className="rating-card__overall"
-        style={{ background: role ? `var(--${role}-wash)` : "var(--plane)", color: role ? `var(--${role}-text)` : "var(--ink-muted)" }}
+        style={{ border: "1px solid", color: role ? `var(--${role}-text)` : "var(--ink-muted)" }}
         title="Overall: setup and delivery together"
       >
         <div style={{ fontSize: "1.5rem", fontWeight: 700, lineHeight: 1 }}>{rated ? rating.grade : "–"}</div>

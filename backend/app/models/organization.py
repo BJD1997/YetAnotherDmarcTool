@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import Boolean, DateTime, Integer, String
+from sqlalchemy import Boolean, DateTime, Integer, String, false
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -63,6 +63,17 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
     # login (see PlatformAdmin) stays available as a break-glass fallback.
     is_operator: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
+    # The organization lets MSP staff in (MSP mode, app/services/msp.py).
+    # always | ask (approve each visit) | off
+    msp_access: Mapped[str] = mapped_column(String(8), nullable=False, default="off", server_default="off")
+
+    # Until then domains need no DNS record (MSP mode, see msp.verification_off).
+    verification_off_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Protection may change this organization's DNS records. Only the
+    # platform admin sets it.
+    dns_changes_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+
     # Set in the admin console; None means the default in domain_setup.py.
     max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_pending_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -87,8 +98,8 @@ class Organization(UUIDPkMixin, TimestampMixin, Base):
         default=ReportSenderCheck.standard,
     )
 
-    # Unused since v0.3.0-beta21 (hosted addresses are open to every organization); dropped in v0.4.0.
-    hosted_mailbox_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Local accounts need a passkey (app/services/auth/passkeys.py).
+    require_passkey: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     # How far back each domain's grade, failing-message count, readiness and
     # the Senders list's default look (Settings, org admins): 30/60/90/180.

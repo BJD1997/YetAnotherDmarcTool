@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db.rls import set_org_context, set_platform_admin_context
 from app.db.session import get_db
-from app.middleware.tenant_context import get_current_user
+from app.middleware.tenant_context import get_current_user, user_needs_passkey
 from app.models.enums import AuthMethod, OrganizationStatus, SignInResult, UserStatus
 from app.models.mfa_pending_challenge import MfaPendingChallenge
 from app.models.organization import Organization
@@ -25,6 +25,7 @@ from app.repositories.auth import (
     get_password_setup_token,
     get_unused_recovery_code,
 )
+from app.repositories.msp import end_visit
 from app.repositories.organizations import get_organization
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -35,7 +36,8 @@ from app.schemas.auth import (
     SetPasswordRequest,
     VerifyOtpRequest,
 )
-from app.services.auth import account_reset, entra_oidc, known_browser, oauth_cookies, pkce, session_manager, single_use, totp
+from app.services import msp
+from app.services.auth import account_reset, entra_oidc, known_browser, oauth_cookies, passkeys, pkce, session_manager, single_use, totp
 from app.services.auth.password import dummy_verify_async, hash_password_async, verify_password_async
 from app.services.auth.rate_limit import (
     check_account_otp,
@@ -76,10 +78,14 @@ async def auth_config(db: AsyncSession = Depends(get_db)) -> dict:
             .limit(1)
         )
     ).first()
+    any_organization = (await db.execute(select(Organization.id).limit(1))).first()
     return {
+        # Nothing to sign in to yet: the login page points at the admin console.
+        "new_install": any_organization is None,
         "entra_sso_enabled": bool(settings.entra_sso_client_id),
         "google_sso_enabled": bool(settings.google_sso_client_id),
         "company_sign_in_enabled": company is not None,
+        "passkeys_enabled": passkeys.available(),
     }
 
 
@@ -193,6 +199,7 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)) -> Respon
     if raw_token:
         session = await session_manager.get_active_user_session(db, raw_token)
         if session is not None:
+            await end_visit(db, session, client_network_info(request)[0])
             session_manager.revoke_session(session)
             await db.commit()
     response = Response(status_code=204)
@@ -201,8 +208,13 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)) -> Respon
 
 
 @router.get("/me")
-async def me(user: User = Depends(get_current_user)) -> dict:
+async def me(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
+    org = await get_organization(db, user.organization_id)
+    visiting = isinstance(user, msp.Visitor)
     return {
+        # Set during a visit to a customer's organization.
+        "visiting": {"name": org.name, "role": user.msp_role} if visiting else None,
+        "msp_role": user.msp_role if visiting else msp.role_of(user, org),
         "id": str(user.id),
         "email": user.email,
         "display_name": user.display_name,
@@ -210,6 +222,7 @@ async def me(user: User = Depends(get_current_user)) -> dict:
         "auth_method": user.auth_method.value,
         "is_break_glass": user.is_break_glass,
         "organization_id": str(user.organization_id),
+        "needs_passkey": not visiting and await user_needs_passkey(db, user, org),
     }
 
 
@@ -404,7 +417,10 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
         )
 
     code = body.code.strip()
-    step = totp.accept_code(user.otp_secret, code, user.otp_last_used_step)
+    # A code can be phished, so it doesn't stand in for a required passkey.
+    org = await get_organization(db, user.organization_id)
+    passkey_only = org is not None and org.require_passkey and passkeys.available() and await passkeys.has_passkey(db, user)
+    step = None if passkey_only else totp.accept_code(user.otp_secret, code, user.otp_last_used_step)
     if step is not None:
         accepted = await single_use.claim_totp_step(db, User, user.id, step)
     else:
@@ -418,7 +434,9 @@ async def verify_otp(body: VerifyOtpRequest, request: Request, db: AsyncSession 
             failure_reason="invalid_totp_or_recovery_code", ip_address=ip_address, user_agent=user_agent,
         )
         await db.commit()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "sign in with your passkey, or use a recovery code" if passkey_only else "invalid code"
+        )
 
     _, raw_session_token = await session_manager.create_user_session(
         db,

@@ -7,9 +7,10 @@ type UpdatePhase = "idle" | "checking" | "updating" | "success" | "error";
 export default function AdminUpdates() {
   const [reviewed, setReviewed] = useState(false);
   const [phase, setPhase] = useState<UpdatePhase>("idle");
+  const [target, setTarget] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const { data: status, isLoading } = useAdminUpdates();
+  const { data: status, isLoading, refetch } = useAdminUpdates();
   const { setPrereleases, checkNow: requestCheckNow, triggerUpdate } = useAdminUpdateActions();
 
   async function checkNow() {
@@ -27,8 +28,11 @@ export default function AdminUpdates() {
   async function updateNow() {
     setPhase("updating");
     setError(null);
+    // The version asked for now: a newer release may be found while this runs.
+    setTarget(status?.latest_version ?? null);
     try {
-      await triggerUpdate();
+      const started = await triggerUpdate();
+      if (started?.target_version) setTarget(started.target_version);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "failed to trigger update");
       setPhase("error");
@@ -40,12 +44,15 @@ export default function AdminUpdates() {
   }
 
   useEffect(() => {
-    if (phase !== "updating" || !status?.latest_version) return;
+    if (phase !== "updating" || !target) return;
     const interval = setInterval(async () => {
       try {
         const health = await api.get<{ version: string }>("/health");
-        if (health.version === status.latest_version) {
+        if (health.version === target) {
           setPhase("success");
+          setReviewed(false);
+          // A newer release may have come out meanwhile.
+          void refetch?.();
           clearInterval(interval);
         }
       } catch {
@@ -53,7 +60,7 @@ export default function AdminUpdates() {
       }
     }, 5000);
     return () => clearInterval(interval);
-  }, [phase, status?.latest_version]);
+  }, [phase, target]);
 
   if (isLoading || !status) {
     return (
@@ -83,6 +90,11 @@ export default function AdminUpdates() {
             <div className="stat-tile-value">{status.latest_version ?? "—"}</div>
           </div>
         </div>
+        {!status.is_dev_build && !status.update_available && status.latest_version && status.latest_version !== status.running_version && (
+          <p className="section-hint" style={{ marginTop: "0.75rem" }}>
+            This server runs a newer version than the latest one on its release channel, for example a pre-release.
+          </p>
+        )}
         {status.is_dev_build && (
           <p className="section-hint" style={{ marginTop: "0.75rem" }}>
             <span className="badge badge--neutral">development build</span>{" "}
@@ -113,7 +125,11 @@ export default function AdminUpdates() {
 
       {status.rehearsal_available && <TestUpdateSection resourceGroup={status.azure_resource_group} checkMinutes={status.update_check_minutes} />}
 
-      {status.update_available && (
+      {phase === "success" && (
+        <div className="alert alert--good" style={{ marginTop: "1rem" }}>Updated successfully to {target}.</div>
+      )}
+
+      {status.update_available && !(phase === "success" && status.latest_version === target) && (
         <div className="card" style={{ marginTop: "1rem" }}>
           <h3 className="section-title">
             Update available: {status.latest_version}
@@ -137,9 +153,7 @@ export default function AdminUpdates() {
             {status.latest_release_notes || "(no release notes provided)"}
           </pre>
 
-          {phase === "success" ? (
-            <div className="alert alert--good" style={{ marginTop: "0.75rem" }}>Updated successfully to {status.latest_version}.</div>
-          ) : phase === "updating" ? (
+          {phase === "updating" ? (
             <div className="alert alert--neutral" style={{ marginTop: "0.75rem" }}>
               {status.deployment_platform === "azure-container-apps"
                 ? `Update requested. The updater checks every ${status.update_check_minutes} minutes, then the app restarts. This page will update automatically once it's back.`

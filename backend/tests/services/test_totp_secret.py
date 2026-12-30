@@ -31,14 +31,11 @@ def test_encrypted_secret_roundtrip(fernet_key):
     assert col.process_result_value(None, None) is None
 
 
-def test_encrypted_secret_reads_legacy_plaintext(fernet_key):
-    """A pre-migration plaintext base32 secret must still verify (it isn't a
-    valid Fernet token, so decrypt falls back to returning it unchanged)."""
+def test_a_plaintext_value_is_not_accepted(fernet_key):
+    """Whoever can write to the database can't plant a 2FA secret of their own."""
     from app.services.auth.totp_secret import EncryptedSecret
 
-    col = EncryptedSecret()
-    legacy_plaintext = "JBSWY3DPEHPK3PXP"
-    assert col.process_result_value(legacy_plaintext, None) == legacy_plaintext
+    assert EncryptedSecret().process_result_value("JBSWY3DPEHPK3PXP", None) is None
 
 
 def test_rotated_key_still_decrypts_secrets_written_with_the_old_key(fernet_key, monkeypatch):

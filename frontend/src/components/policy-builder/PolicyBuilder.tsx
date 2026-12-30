@@ -355,7 +355,7 @@ export default function PolicyBuilder({ domainId, domainName, onClose }: { domai
               <div
                 data-testid="generated-record"
                 style={{
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "0.82rem",
                   background: "var(--plane)",
                   border: "1px solid var(--border)",
@@ -390,7 +390,7 @@ export default function PolicyBuilder({ domainId, domainName, onClose }: { domai
                 <div
                   className="muted"
                   style={{
-                    fontFamily: "monospace",
+                    fontFamily: "var(--font-mono)",
                     fontSize: "0.78rem",
                     wordBreak: "break-all",
                   }}

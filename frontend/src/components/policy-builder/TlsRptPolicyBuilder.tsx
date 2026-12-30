@@ -164,7 +164,7 @@ export default function TlsRptPolicyBuilder({ domainId, domainName, onClose }: {
               </div>
               <div
                 style={{
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "0.82rem",
                   background: "var(--plane)",
                   border: "1px solid var(--border)",
@@ -196,7 +196,7 @@ export default function TlsRptPolicyBuilder({ domainId, domainName, onClose }: {
                 <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
                   Current record
                 </div>
-                <div className="muted" style={{ fontFamily: "monospace", fontSize: "0.78rem", wordBreak: "break-all" }}>
+                <div className="muted" style={{ fontFamily: "var(--font-mono)", fontSize: "0.78rem", wordBreak: "break-all" }}>
                   {data.current_record.raw}
                 </div>
               </div>

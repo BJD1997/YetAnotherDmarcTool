@@ -22,6 +22,8 @@ as. (Chosen over testcontainers-python to avoid adding a Python dependency; the
 trade-off is that local DB-test runs need a Postgres you start yourself.)
 """
 
+import time
+import pyotp
 import asyncio
 import os
 import subprocess
@@ -42,6 +44,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
+from app.db import rls
 from app.db.session import get_db
 from app.main import app
 from app.models.enums import AuthMethod, OrganizationStatus, UserRole, UserStatus
@@ -53,6 +56,11 @@ from app.services.auth.rate_limit import ALL_LIMITERS
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 _APP_ROLE = "dmarc_app"
 _APP_PASSWORD = "dmarc_app_test"  # test-only; never a real credential
+# Signs the tenant context. Cached here, before tests swap settings.fernet_key.
+RLS_FERNET_KEY = "eWFkdC10ZXN0LW9ubHktZmVybmV0LWtleS0wMTIzNDU="
+_original_fernet_key, settings.fernet_key = settings.fernet_key, RLS_FERNET_KEY
+rls._signing_key()
+settings.fernet_key = _original_fernet_key
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -89,6 +97,13 @@ async def _prepare_app_role() -> None:
         await engine.dispose()
 
 
+async def _enforce_signed_context() -> None:
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE rls_context_state SET enforced = true"))
+    await engine.dispose()
+
+
 @pytest.fixture(scope="session")
 def migrated_db() -> str:
     """Non-owner role + full Alembic schema, once per session. Uses asyncio.run
@@ -101,9 +116,10 @@ def migrated_db() -> str:
     subprocess.run(
         ["alembic", "upgrade", "head"],
         cwd=_BACKEND_DIR,
-        env={**os.environ, "DATABASE_URL": TEST_DATABASE_URL},
+        env={**os.environ, "DATABASE_URL": TEST_DATABASE_URL, "FERNET_KEY": RLS_FERNET_KEY},
         check=True,
     )
+    asyncio.run(_enforce_signed_context())
     return TEST_DATABASE_URL
 
 
@@ -320,3 +336,12 @@ async def seed_platform_admin_with_totp(owner_factory) -> tuple:
         await db.refresh(admin)
         await db.commit()
         return admin, secret
+
+
+def previous_code(secret: str) -> str:
+    """The code before the current one, so the current one stays unused. Not
+    just before the clock ticks over: it would be too old on arrival."""
+    left = 30 - time.time() % 30
+    if left < 3:
+        time.sleep(left)
+    return pyotp.TOTP(secret).at(time.time() - 30)

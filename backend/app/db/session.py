@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
+from app.db.rls import set_platform_admin_context
 from app.db import report_trust  # noqa: F401 — registers the unverified-report filter on every session
 
 engine = create_async_engine(
@@ -48,6 +49,10 @@ async def assert_rls_enforced() -> None:
     show every tenant's data to every other tenant. (Table owners are fine —
     the migrations FORCE ROW LEVEL SECURITY — only superusers and BYPASSRLS
     roles skip it.)"""
+    from app.services.crypto.wrapped_key import use_wrapped_key
+
+    async with engine.connect() as connection:
+        await connection.run_sync(use_wrapped_key)
     engines = {"DATABASE_URL": engine}
     if _read_engine is not None:
         engines["DATABASE_READ_URL"] = _read_engine
@@ -62,6 +67,16 @@ async def assert_rls_enforced() -> None:
             raise RuntimeError(
                 f"{setting_name} connects as '{role.name}', which bypasses row-level security — tenant isolation "
                 "would be silently off. Connect as the non-owner dmarc_app role instead."
+            )
+        async with AsyncSession(eng) as db:
+            await set_platform_admin_context(db, is_admin=True)
+            accepted = (await db.execute(text("SELECT rls_is_admin()"))).scalar_one()
+            await db.rollback()
+        if not accepted:
+            raise RuntimeError(
+                f"the database behind {setting_name} doesn't accept this FERNET_KEY, so every organization would look "
+                "empty. Use the same FERNET_KEY for the migrate step and the app, and run the migrate step again "
+                "after changing it. If the key is right, check that the server's clock is."
             )
 
 

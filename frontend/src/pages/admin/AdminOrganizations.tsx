@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, Trash2, UserPlus } from "lucide-react";
 import { ApiError } from "../../api/client";
-import { useAdminAuth } from "../../auth/AdminAuthContext";
 import { LoadMoreButton } from "../../components/shared/LoadMoreButton";
 import { ReportFreshnessValue } from "../../components/overview/widgets";
 import { Stat } from "../../components/domain/shared";
 import {
-  useAdminOrganizations, useAdminOrgUsers, useAdminResetUser, useChangeAdminPassword, useCreateAdminOrganization,
+  useAdminOrganizations, useAdminOrgUsers, useAdminResetUser, useCreateAdminOrganization,
   useCreateAdminUser, useDeleteAdminOrganization, useSetAdminMailboxConsent, useUpdateAdminOrganization,
   type AdminOrganization, type AdminOrganizationUpdate, type AdminOrganizationsPage, type AdminOrgUser,
 } from "../../hooks/useAdmin";
@@ -19,7 +18,6 @@ const STATUS_ROLE: Record<AdminOrganization["status"], "good" | "serious"> = {
 };
 
 export default function AdminOrganizations() {
-  const { admin } = useAdminAuth();
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   // Debounce: the input itself always reflects every keystroke immediately
@@ -60,8 +58,6 @@ export default function AdminOrganizations() {
       <div className="page-header">
         <h1>Organizations</h1>
       </div>
-
-      {admin?.auth_type === "local" && <ChangePassword />}
 
       <div className="card">
         <form
@@ -125,7 +121,11 @@ export default function AdminOrganizations() {
       </div>
 
       {query.isLoading && <p className="muted">Loading…</p>}
-      {query.isSuccess && orgs.length === 0 && <p className="empty-state">No organizations match your search.</p>}
+      {query.isSuccess && orgs.length === 0 && (
+        <p className="empty-state">
+          {searchInput.trim() ? "No organizations match your search." : "No organizations yet. Create the first one above."}
+        </p>
+      )}
 
       {orgs.length > 0 && (
         <div className="card" style={{ padding: 0 }}>
@@ -180,6 +180,11 @@ function OrgRow({ org, expanded, onToggle }: { org: AdminOrganization; expanded:
           <strong style={{ fontSize: "0.92rem" }}>{org.name}</strong>
           <span className={`badge badge--${STATUS_ROLE[org.status]}`}>{org.status}</span>
           {org.is_operator && <span className="badge badge--neutral">operator</span>}
+          {org.verification_off_until && (
+            <span className="badge badge--warning">
+              DNS verification off until {new Date(org.verification_off_until).toLocaleDateString()}
+            </span>
+          )}
           {!org.has_org_admin && org.status === "active" && (
             <span className="badge badge--warning" title="Nobody in this organization is org admin yet">
               no org admin
@@ -310,6 +315,8 @@ function OrgDetail({ org }: { org: AdminOrganization }) {
       <OrgUsersSection orgId={org.id} />
 
       <LimitsSection org={org} />
+
+      <DnsChangesSection org={org} />
 
       <OperatorAccessSection org={org} />
 
@@ -696,6 +703,48 @@ function OrgUsersSection({ orgId }: { orgId: string }) {
   );
 }
 
+function DnsChangesSection({ org }: { org: AdminOrganization }) {
+  const [error, setError] = useState<string | null>(null);
+  const updateOrg = useUpdateAdminOrganization(org.id);
+  const on = !!org.dns_changes_enabled;
+
+  function toggle() {
+    const message = on
+      ? `Switch Protection off for ${org.name}? Its domains in Live mode go back to Shadow. Records already published stay as they are.`
+      : `Let YADT change the DMARC records of ${org.name}'s domains?`;
+    if (!window.confirm(message)) return;
+    setError(null);
+    updateOrg.mutate(
+      { dns_changes_enabled: !on },
+      { onError: (err) => setError(err instanceof ApiError ? err.message : "Could not change this. Try again.") },
+    );
+  }
+
+  return (
+    <div style={{ marginTop: "1rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
+      <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
+        Protection
+        <span className="badge badge--neutral" style={{ marginLeft: "0.4rem" }}>Preview</span>
+        <span className={`badge badge--${on ? "good" : "neutral"}`} style={{ marginLeft: "0.4rem" }}>
+          {on ? "On" : "Off"}
+        </span>
+      </div>
+      <p className="section-hint">
+        Lets YADT publish and take back DMARC records for this organization's domains through the hosted record. Off by
+        default; without it the Protection tab only gives advice.
+      </p>
+      <button className="btn btn--secondary btn--sm" onClick={toggle} disabled={updateOrg.isPending}>
+        {on ? "Switch Protection off" : "Switch Protection on"}
+      </button>
+      {error && (
+        <div className="alert alert--critical" style={{ marginTop: "0.6rem", marginBottom: 0 }}>
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OperatorAccessSection({ org }: { org: AdminOrganization }) {
   const [error, setError] = useState<string | null>(null);
   const updateOrg = useUpdateAdminOrganization(org.id);
@@ -715,15 +764,15 @@ function OperatorAccessSection({ org }: { org: AdminOrganization }) {
   return (
     <div style={{ marginTop: "1rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
       <div className="stat-tile-label" style={{ marginBottom: "0.3rem" }}>
-        Platform admin access
+        Operator organization
       </div>
       <p className="section-hint">
         {org.is_operator
-          ? "This organization's org admins can use this admin console with their normal sign-in."
-          : "Let this organization's org admins use this admin console with their normal sign-in."}
+          ? "This is the operator organization: its org admins use this admin console with their normal sign-in."
+          : "The operator organization is your own: its org admins use this admin console with their normal sign-in."}
       </p>
       <button className="btn btn--secondary btn--sm" onClick={toggle} disabled={updateOrg.isPending}>
-        {org.is_operator ? "Remove platform admin access" : "Make platform admin organization"}
+        {org.is_operator ? "Remove operator access" : "Make this the operator organization"}
       </button>
       {error && (
         <div className="alert alert--critical" style={{ marginTop: "0.6rem", marginBottom: 0 }}>
@@ -866,76 +915,5 @@ function DeleteOrgSection({ org }: { org: AdminOrganization }) {
         </div>
       )}
     </div>
-  );
-}
-
-function ChangePassword() {
-  const [open, setOpen] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
-
-  const change = useChangeAdminPassword(
-    () => {
-      setError(null);
-      setSuccess(true);
-      setCurrentPassword("");
-      setNewPassword("");
-    },
-    (err) => {
-      setSuccess(false);
-      setError(err instanceof ApiError ? err.message : "failed to change password");
-    },
-  );
-
-  if (!open) {
-    return (
-      <p>
-        {/* Only shown for the break-glass login (auth_type "local"), which
-            can share an email address with a Microsoft account — say which
-            password this is. */}
-        <button className="btn btn--ghost btn--sm" onClick={() => setOpen(true)}>
-          Change break-glass admin password
-        </button>
-      </p>
-    );
-  }
-
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        change.mutate({ current_password: currentPassword, new_password: newPassword });
-      }}
-      className="field-row"
-      style={{ margin: "0.5rem 0 1.25rem" }}
-    >
-      <input
-        className="input"
-        type="password"
-        placeholder="current password"
-        value={currentPassword}
-        onChange={(e) => setCurrentPassword(e.target.value)}
-        required
-      />
-      <input
-        className="input"
-        type="password"
-        placeholder="new password (12+ chars)"
-        value={newPassword}
-        onChange={(e) => setNewPassword(e.target.value)}
-        required
-        minLength={12}
-      />
-      <button type="submit" className="btn btn--primary btn--sm" disabled={change.isPending}>
-        Save
-      </button>
-      <button type="button" className="btn btn--ghost btn--sm" onClick={() => setOpen(false)}>
-        Cancel
-      </button>
-      {error && <span style={{ color: "var(--critical-text)" }}>{error}</span>}
-      {success && <span style={{ color: "var(--good-text)" }}>Password changed.</span>}
-    </form>
   );
 }

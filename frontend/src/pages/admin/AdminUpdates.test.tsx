@@ -1,17 +1,20 @@
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderWithAppProviders } from "../../test/render";
 import AdminUpdates from "./AdminUpdates";
 
 const status = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
-const actions = vi.hoisted(() => ({ rehearse: vi.fn() }));
+const actions = vi.hoisted(() => ({ rehearse: vi.fn(), triggerUpdate: vi.fn(), health: vi.fn() }));
+vi.mock("../../api/client", async (original) => ({
+  ...(await original<typeof import("../../api/client")>()), api: { get: actions.health },
+}));
 vi.mock("../../hooks/useAdmin", () => ({
   useAdminUpdates: () => ({ data: status.value, isLoading: false }),
   useAdminUpdateActions: () => ({
     setPrereleases: { mutate: vi.fn() },
     checkNow: { mutate: vi.fn(), mutateAsync: vi.fn() },
-    triggerUpdate: { mutate: vi.fn(), mutateAsync: vi.fn() },
+    triggerUpdate: actions.triggerUpdate,
     rehearse: actions.rehearse,
   }),
 }));
@@ -56,6 +59,26 @@ describe("AdminUpdates", () => {
     renderWithAppProviders(<AdminUpdates />);
 
     expect(screen.getByRole("button", { name: "Update now" })).toBeInTheDocument();
+  });
+
+  it("reports the version it asked for when a newer one comes out meanwhile", async () => {
+    vi.useFakeTimers();
+    try {
+      status.value = { ...BASE, self_update_available: true };
+      actions.triggerUpdate.mockResolvedValue({ target_version: "v0.1.5-rc1" });
+      actions.health.mockResolvedValue({ version: "v0.1.5-rc1" });
+      const { rerender } = renderWithAppProviders(<AdminUpdates />);
+      fireEvent.click(screen.getByRole("checkbox", { name: /reviewed the release notes/ }));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update now" })); });
+      status.value = { ...BASE, self_update_available: true, running_version: "v0.1.5-rc1", latest_version: "v0.1.5-rc2" };
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      rerender(<AdminUpdates />);
+      expect(screen.getByText("Updated successfully to v0.1.5-rc1.")).toBeInTheDocument();
+      expect(screen.getByText(/Update available: v0.1.5-rc2/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Update now" })).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers a test update on Azure and says where to see the result", async () => {

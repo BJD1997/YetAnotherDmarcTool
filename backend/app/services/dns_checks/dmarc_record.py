@@ -5,11 +5,21 @@ Pulled out into its own module so both sides call one implementation."""
 
 import dataclasses
 import re
+from datetime import datetime, timezone
 
 from app.services.dns_checks.resolver import DnsLookupError, resolve_txt_strict
 from app.services.report_destination import ReportDestination
 
 DMARC_PREFIX_RE = re.compile(r"(?i)^v=DMARC1(;|\s|$)")
+
+
+def remember_record(domain, record: str | None) -> None:
+    """Keeps a DMARC record that was just read for the domain, at
+    _dmarc.<domain> or at its hosted target, on the domain row
+    (last_dmarc_record). Anything else is left out."""
+    if record and DMARC_PREFIX_RE.match(record.strip()):
+        domain.last_dmarc_record = record.strip().replace("\x00", "")
+        domain.last_dmarc_record_at = datetime.now(timezone.utc)
 
 
 def parse_dmarc_tags(record: str) -> dict[str, str]:

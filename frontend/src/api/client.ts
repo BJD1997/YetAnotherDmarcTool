@@ -25,6 +25,32 @@ function errorText(detail: unknown): string | undefined {
   return undefined;
 }
 
+// The organization this page shows. The server refuses a request when another
+// tab has opened or left a customer since (MSP mode).
+let shownOrganization: string | null = null;
+
+export function setShownOrganization(id: string | null) {
+  if (id && shownOrganization && id !== shownOrganization) {
+    window.location.assign("/");
+    return;
+  }
+  shownOrganization = id;
+}
+
+// The server's words for both, in app/middleware/tenant_context.py.
+async function followOrganization(detail: string) {
+  if (detail.startsWith("this page shows another organization")) {
+    window.location.assign("/");
+  } else if (detail === "your visit to this organization has ended") {
+    await request("/msp/leave", { method: "POST" });
+    window.location.assign("/customers?ended=1");
+  } else {
+    return;
+  }
+  // The page is on its way out: no error flashes by.
+  await new Promise(() => {});
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
@@ -33,6 +59,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
+  }
+
+  if (shownOrganization && path !== "/auth/me") {
+    headers.set("X-Organization", shownOrganization);
   }
 
   // Refuse . and .. segments, plain or encoded.
@@ -49,6 +79,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       // ignore non-JSON error bodies
     }
+    if (res.status === 409) await followOrganization(detail);
     throw new ApiError(res.status, detail);
   }
 

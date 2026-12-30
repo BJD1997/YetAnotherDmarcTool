@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Copy, Check } from "lucide-react";
 import { useClipboardFeedback } from "../../hooks/useClipboardFeedback";
 
@@ -16,6 +16,14 @@ export default function RecoveryCodesStep({
   const { copied, copy } = useClipboardFeedback();
   const [acknowledged, setAcknowledged] = useState(false);
 
+  // The codes are shown once: ask before the page is closed without saving them.
+  useEffect(() => {
+    if (acknowledged) return;
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [acknowledged]);
+
   function copyAll() {
     void copy(codes.join("\n"));
   }
@@ -28,7 +36,7 @@ export default function RecoveryCodesStep({
       </p>
       <div
         style={{
-          fontFamily: "monospace",
+          fontFamily: "var(--font-mono)",
           fontSize: "0.9rem",
           background: "var(--plane)",
           border: "1px solid var(--border)",

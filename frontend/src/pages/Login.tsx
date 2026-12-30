@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
+import { goTo } from "../api/goTo";
 import type { LocalLoginResponse } from "../api/localAuth";
-import { useAuth } from "../auth/AuthContext";
+import PasskeySignInButton from "../components/auth/PasskeySignInButton";
 import EnrollOtpStep from "../components/auth/EnrollOtpStep";
 import RecoveryCodesStep from "../components/auth/RecoveryCodesStep";
 
@@ -44,6 +45,7 @@ function GoogleMark() {
 }
 
 interface AuthConfig {
+  new_install?: boolean;
   entra_sso_enabled: boolean;
   google_sso_enabled: boolean;
   company_sign_in_enabled: boolean;
@@ -56,8 +58,6 @@ type Phase = "start" | "password" | "otp" | "enroll" | "recovery";
 export default function Login() {
   const [params] = useSearchParams();
   const error = params.get("error");
-  const navigate = useNavigate();
-  const { refetch } = useAuth();
 
   const [phase, setPhase] = useState<Phase>("start");
   const [config, setConfig] = useState<AuthConfig | null>(null);
@@ -98,8 +98,7 @@ export default function Login() {
       if (result === undefined) {
         // Read-only demo login — the backend skips the MFA dance entirely
         // and the session is already live (204, no body).
-        await refetch();
-        navigate("/");
+        goTo("/");
         return;
       }
       setPhase(result.needs_enrollment ? "enroll" : "otp");
@@ -131,8 +130,7 @@ export default function Login() {
     setFormError(null);
     try {
       await api.post("/auth/verify-otp", { code });
-      await refetch();
-      navigate("/");
+      goTo("/");
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : "invalid code");
     } finally {
@@ -145,9 +143,8 @@ export default function Login() {
     setPhase("recovery");
   }
 
-  async function handleRecoveryContinue() {
-    await refetch();
-    navigate("/");
+  function handleRecoveryContinue() {
+    goTo("/");
   }
 
   return (
@@ -163,6 +160,12 @@ export default function Login() {
         {error && (phase === "start" || phase === "password") && (
           <div className="alert alert--critical" style={{ marginTop: "1.25rem", marginBottom: 0 }}>
             {ERROR_MESSAGES[error] ?? "Sign-in failed. Please try again."}
+          </div>
+        )}
+
+        {(phase === "start" || phase === "password") && config?.new_install && (
+          <div className="alert alert--neutral" style={{ marginTop: "1.25rem", marginBottom: 0 }}>
+            New install? There is no organization yet. <a href="/admin">Start in the admin console</a>.
           </div>
         )}
 
@@ -213,6 +216,7 @@ export default function Login() {
               </form>
             )}
 
+            <PasskeySignInButton realm="/auth" onSignedIn={handleRecoveryContinue} />
             <button
               className="btn btn--ghost btn--sm"
               onClick={() => setPhase("password")}
@@ -257,6 +261,8 @@ export default function Login() {
             )}
           </form>
         )}
+
+        {phase === "password" && <PasskeySignInButton realm="/auth" onSignedIn={handleRecoveryContinue} />}
 
         {phase === "otp" && (
           <form onSubmit={handleOtpSubmit} className="auth-form" style={{ marginTop: "1rem" }}>

@@ -21,6 +21,38 @@ param pgSubnetPrefix string
 @description('Non-delegated subnet for the Key Vault private endpoint.')
 param keyVaultSubnetPrefix string
 
+@description('One fixed public IP address for everything the apps send out, through a NAT gateway.')
+param fixedOutboundIp bool
+
+resource outboundIp 'Microsoft.Network/publicIPAddresses@2023-11-01' = if (fixedOutboundIp) {
+  name: '${namePrefix}-outbound-ip'
+  location: location
+  sku: {
+    name: 'Standard'
+  }
+  properties: {
+    publicIPAllocationMethod: 'Static'
+    publicIPAddressVersion: 'IPv4'
+  }
+}
+
+// Standard: Container Apps doesn't support StandardV2.
+resource natGateway 'Microsoft.Network/natGateways@2023-11-01' = if (fixedOutboundIp) {
+  name: '${namePrefix}-nat'
+  location: location
+  sku: {
+    name: 'Standard'
+  }
+  properties: {
+    idleTimeoutInMinutes: 4
+    publicIpAddresses: [
+      {
+        id: outboundIp.id
+      }
+    ]
+  }
+}
+
 resource vnet 'Microsoft.Network/virtualNetworks@2023-11-01' = {
   name: '${namePrefix}-vnet'
   location: location
@@ -33,6 +65,9 @@ resource vnet 'Microsoft.Network/virtualNetworks@2023-11-01' = {
         name: 'aca'
         properties: {
           addressPrefix: acaSubnetPrefix
+          natGateway: fixedOutboundIp ? {
+            id: natGateway.id
+          } : null
           delegations: [
             {
               name: 'aca-delegation'
@@ -104,6 +139,7 @@ resource kvDnsVnetLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@20
   }
 }
 
+output outboundIp string = fixedOutboundIp ? outboundIp!.properties.ipAddress : ''
 output acaSubnetId string = vnet.properties.subnets[0].id
 output pgSubnetId string = vnet.properties.subnets[1].id
 output keyVaultSubnetId string = vnet.properties.subnets[2].id

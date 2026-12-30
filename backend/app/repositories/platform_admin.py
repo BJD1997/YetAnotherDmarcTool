@@ -26,8 +26,8 @@ JOB_ERROR_WINDOW_DAYS = 7
 
 
 async def get_platform_admin_by_email(db: AsyncSession, email: str) -> PlatformAdmin | None:
-    result = await db.execute(select(PlatformAdmin).where(PlatformAdmin.email == email))
-    return result.scalar_one_or_none()
+    result = await db.execute(select(PlatformAdmin).where(func.lower(PlatformAdmin.email) == email.strip().lower()))
+    return result.scalars().first()
 
 
 async def get_admin_mfa_pending_challenge(db: AsyncSession, token_hash: str) -> PlatformAdminMfaPendingChallenge | None:

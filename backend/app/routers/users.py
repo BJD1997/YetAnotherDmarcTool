@@ -12,6 +12,7 @@ from app.models.user import DISABLED_BY_ADMIN, User
 from app.repositories.organizations import get_organization
 from app.repositories.users import get_user_in_org, list_users_for_org
 from app.schemas.users import LocalUserCreateRequest, UserUpdateRequest
+from app.services import msp
 from app.services.auth import account_reset, session_manager
 from app.services.auth.account_removal import removal_blocker
 from app.services.auth.rate_limit import enforce, teammate_add_limiter
@@ -28,6 +29,7 @@ def _user_out(user: User, org: Organization) -> dict:
         "status": user.status.value,
         "auth_method": user.auth_method.value,
         "is_break_glass": user.is_break_glass,
+        "msp_role": msp.role_of(user, org),
         "mfa_enrolled": user.otp_enrolled_at is not None,
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "removable": removal_blocker(org, user) is None,

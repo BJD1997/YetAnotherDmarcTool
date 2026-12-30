@@ -94,6 +94,8 @@ export function useCreateDomain(onSuccess?: (domain: Domain & { reattributed_rep
 }
 
 export interface DomainUsage {
+  // Set while the MSP turned DNS verification off (MSP mode).
+  verification_off_until?: string | null;
   domains: number;
   pending: number;
   max_domains: number;

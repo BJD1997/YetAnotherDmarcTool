@@ -130,7 +130,7 @@ describe("AdminOrganizations", () => {
 
     renderWithAppProviders(<AdminOrganizations />);
 
-    expect(await screen.findByText("No organizations match your search.")).toBeInTheDocument();
+    expect(await screen.findByText("No organizations yet. Create the first one above.")).toBeInTheDocument();
   });
 
   it("shows a loading state before data arrives", () => {
@@ -205,10 +205,33 @@ describe("AdminOrganizations", () => {
 
     renderWithAppProviders(<AdminOrganizations />);
     fireEvent.click(await screen.findByText("Alpha"));
-    fireEvent.click(await screen.findByRole("button", { name: "Make platform admin organization" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Make this the operator organization" }));
 
     expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("see and manage every organization"));
     await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/admin/organizations/Alpha", { is_operator: true }));
+    confirmSpy.mockRestore();
+  });
+
+  it("switches Protection on and off for an organization", async () => {
+    const page = (overrides = {}) => ({
+      organizations: [org("Alpha", overrides)],
+      has_more: false,
+      summary: { total: 1, active: 1, suspended: 0, orgs_with_job_errors_7d: 0 },
+    });
+    getMock.mockResolvedValue(page());
+    vi.mocked(api.patch).mockResolvedValue({});
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderWithAppProviders(<AdminOrganizations />);
+    fireEvent.click(await screen.findByText("Alpha"));
+    expect(await screen.findByText(/Lets YADT publish and take back DMARC records/)).toHaveTextContent("Off by default");
+    getMock.mockResolvedValue(page({ dns_changes_enabled: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch Protection on" }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/admin/organizations/Alpha", { dns_changes_enabled: true }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Switch Protection off" }));
+    expect(confirmSpy).toHaveBeenLastCalledWith(expect.stringContaining("go back to Shadow"));
+    await waitFor(() => expect(api.patch).toHaveBeenLastCalledWith("/admin/organizations/Alpha", { dns_changes_enabled: false }));
     confirmSpy.mockRestore();
   });
 

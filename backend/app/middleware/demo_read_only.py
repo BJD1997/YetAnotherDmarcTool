@@ -13,7 +13,7 @@ from .csrf import UNSAFE_METHODS
 # /api/auth/ is exempt so visitors can sign in — except these, which change
 # the shared demo account's own credentials and would lock every other
 # visitor out.
-_DEMO_BLOCKED_AUTH_PATHS = ("/api/auth/change-password", "/api/auth/mfa/")
+_DEMO_BLOCKED_AUTH_PATHS = ("/api/auth/change-password", "/api/auth/mfa/", "/api/auth/passkeys")
 
 
 def _blocked_for_demo(path: str) -> bool:

@@ -501,6 +501,25 @@ async def latest_published_policy_for_domain(db: AsyncSession, domain_id: UUID) 
     return clean_policy(value)
 
 
+async def latest_published_tags_for_domain(db: AsyncSession, domain_id: UUID) -> dict[str, str | None] | None:
+    """p, sp, adkim and aspf as the newest report about the domain's own record gives them."""
+    row = (
+        await db.execute(
+            select(
+                DmarcAggregateReport.policy_p, DmarcAggregateReport.policy_sp,
+                DmarcAggregateReport.policy_adkim, DmarcAggregateReport.policy_aspf,
+            )
+            .join(Domain, Domain.id == DmarcAggregateReport.domain_id)
+            .where(DmarcAggregateReport.domain_id == domain_id, _about_the_domain_itself())
+            .order_by(DmarcAggregateReport.received_at.desc())
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        return None
+    return {"p": row.policy_p, "sp": row.policy_sp, "adkim": row.policy_adkim, "aspf": row.policy_aspf}
+
+
 async def policy_p_by_day_since(db: AsyncSession, domain_id: UUID, since: datetime) -> Sequence:
     """(day, policy_p) for every distinct day+policy combination reported
     in the window — the raw material for policy_stability_days' streak

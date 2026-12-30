@@ -4,6 +4,7 @@ import { api, ApiError } from "../../api/client";
 import type { EnrollOtpResponse } from "../../api/localAuth";
 import type { Organization } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
+import PasskeysSection from "../../components/auth/PasskeysSection";
 import RecoveryCodesStep from "../../components/auth/RecoveryCodesStep";
 
 function errorText(err: unknown, fallback: string) {
@@ -274,6 +275,14 @@ export default function AccountTab() {
       <h3 className="section-title">Password</h3>
       <p className="section-hint">Changing it signs you out on every other device.</p>
       <ChangePasswordSection />
+
+      <hr className="divider" />
+      <h3 className="section-title">Passkeys</h3>
+      <p className="section-hint">
+        Sign in with your fingerprint, face or PIN instead of a password and code. A passkey only works on this site, so a
+        fake sign-in page can't steal it.
+      </p>
+      <PasskeysSection realm="/auth" />
 
       <hr className="divider" />
       <h3 className="section-title">Two-factor authentication</h3>

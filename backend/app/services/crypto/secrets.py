@@ -16,9 +16,14 @@ class SecretKeyNotConfigured(RuntimeError):
     whoever is setting the server up sees what to fix instead of a 500."""
 
 
+def fernet_keys() -> list[str]:
+    """Comma-separated in FERNET_KEY, newest first."""
+    return [key.strip() for key in (settings.fernet_key or "").split(",") if key.strip()]
+
+
 def fernet_key_problem() -> str | None:
     """Why FERNET_KEY can't be used, or None when it's fine."""
-    keys = [key.strip() for key in (settings.fernet_key or "").split(",") if key.strip()]
+    keys = fernet_keys()
     if not keys:
         return "FERNET_KEY is not set. It encrypts two-factor secrets and mailbox passwords, so sign-in setup and IMAP mailboxes can't work. " + _HOW_TO_FIX
     for key in keys:
@@ -37,8 +42,7 @@ def _fernet() -> MultiFernet:
     problem = fernet_key_problem()
     if problem:
         raise SecretKeyNotConfigured(problem)
-    keys = [key.strip() for key in (settings.fernet_key or "").split(",") if key.strip()]
-    return MultiFernet([Fernet(key) for key in keys])
+    return MultiFernet([Fernet(key) for key in fernet_keys()])
 
 
 def fernet() -> MultiFernet:

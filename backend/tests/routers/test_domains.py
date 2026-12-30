@@ -320,4 +320,6 @@ async def test_org_admins_see_how_many_domains_they_may_have(api):
 
     body = (await client.get("/api/domains/usage")).json()
 
-    assert body == {"domains": 1, "pending": 1, "max_domains": 40, "max_pending": 25}
+    assert body == {
+        "domains": 1, "pending": 1, "max_domains": 40, "max_pending": 25, "verification_off_until": None,
+    }

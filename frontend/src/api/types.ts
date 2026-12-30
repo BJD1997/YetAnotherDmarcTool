@@ -7,6 +7,12 @@ export interface CurrentUser {
   // The organization's one break-glass account (local, org admin).
   is_break_glass: boolean;
   organization_id: string;
+  // The organization requires a passkey and this account has none yet.
+  needs_passkey?: boolean;
+  // MSP staff working in a customer's organization: organization_id is the
+  // customer's then.
+  visiting?: { name: string; role: "admin" | "engineer" | "viewer" } | null;
+  msp_role?: "admin" | "engineer" | "viewer" | null;
 }
 
 export interface EntraConsentUrls {
@@ -29,12 +35,16 @@ export interface Organization {
   entra_tenant_id: string | null;
   sign_in_provider: "none" | "microsoft" | "google" | "oidc";
   is_operator: boolean;
+  msp_mode?: boolean;
   spf_all_qualifier_mode: SpfAllQualifierMode;
   report_sender_check: ReportSenderCheck;
   rating_window_days: RatingWindowDays;
   min_messages_to_enforce: MinMessagesToEnforce;
   // null = not answered yet (org admins get asked once).
   ask_ai_enabled: boolean | null;
+  // Local accounts need a passkey.
+  require_passkey?: boolean;
+  passkeys_available?: boolean;
   is_demo_read_only: boolean;
   entra_consent_urls: EntraConsentUrls | null;
   // A Microsoft 365 report mailbox can be connected (with a test sign-in
@@ -55,6 +65,8 @@ export interface Domain {
   is_active: boolean;
   created_at: string;
   verification_status: "pending" | "verified";
+  // Verified, but nobody proved who controls it (MSP mode).
+  added_without_verification?: boolean;
   verified_at: string | null;
   ownership_recheck_deadline: string | null;
   verification_token: string;
@@ -62,6 +74,7 @@ export interface Domain {
   mail_profile: DomainMailProfile;
   min_messages_to_enforce: MinMessagesToEnforce | null;
   hosted_report_address: string | null;
+  protection_mode?: "off" | "shadow" | "live";
 }
 
 export interface VerifyDomainResponse {
@@ -85,6 +98,7 @@ export interface AdminMe {
   organization_name: string | null;
   // The browser also holds the other kind of admin sign-in.
   can_switch: boolean;
+  needs_passkey?: boolean;
 }
 
 export interface AdminSessionOptions {
@@ -105,4 +119,5 @@ export interface TeamMember {
   // Nobody can sign in with it any more (an account of a provider the
   // organization no longer uses, or a disabled local account).
   removable: boolean;
+  msp_role?: "admin" | "engineer" | "viewer" | null;
 }

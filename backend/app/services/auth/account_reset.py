@@ -18,7 +18,7 @@ from app.models.password_setup_token import PasswordSetupToken
 from app.models.user import DISABLED_BY_SWITCH, User
 from app.models.user_recovery_code import UserRecoveryCode
 from app.repositories.users import list_users_for_org
-from app.services.auth import session_manager, totp
+from app.services.auth import passkeys, session_manager, totp
 from app.services.auth.sign_in_log import client_network_info, record_sign_in_event
 from app.services.auth.tokens import new_opaque_token
 
@@ -95,11 +95,12 @@ async def replace_recovery_codes(db: AsyncSession, user: User) -> list[str]:
 
 
 async def clear_mfa(db: AsyncSession, user: User) -> None:
-    """Removes the user's authenticator and recovery codes — their next
+    """Removes the user's authenticator, passkeys and recovery codes — their next
     sign-in goes through first-time enrollment again."""
     user.otp_secret = None
     user.otp_enrolled_at = None
     await db.execute(delete(UserRecoveryCode).where(UserRecoveryCode.user_id == user.id))
+    await passkeys.remove_all(db, user)
     await cancel_pending_logins(db, user)
 
 

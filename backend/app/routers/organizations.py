@@ -12,6 +12,8 @@ from app.repositories.dmarc_reports import apply_report_sender_check, trust_repo
 from app.repositories.mailbox_connections import get_org_mailbox_connection
 from app.repositories.organizations import get_organization
 from app.schemas.organizations import OrganizationUpdateRequest, TrustedReporterRequest
+from app.services import msp
+from app.services.auth import passkeys
 from app.services.auth.entra_links import entra_consent_urls
 from app.services.gmail.client import SCOPE as GMAIL_SCOPE
 from app.services.gmail.client import GmailError, load_service_account
@@ -27,11 +29,16 @@ def _org_out(org: Organization, mailbox_tenant_id=None) -> dict:
         "entra_tenant_id": str(org.entra_tenant_id) if org.entra_tenant_id else None,
         "sign_in_provider": org.sign_in_provider,
         "is_operator": org.is_operator,
+        # Set by the platform admin only.
+        "dns_changes_enabled": org.dns_changes_enabled,
+        "msp_mode": settings.msp_mode,
         "spf_all_qualifier_mode": org.spf_all_qualifier_mode.value,
         "report_sender_check": org.report_sender_check.value,
         "rating_window_days": org.rating_window_days,
         "min_messages_to_enforce": org.min_messages_to_enforce,
         "ask_ai_enabled": org.ask_ai_enabled,
+        "require_passkey": org.require_passkey,
+        "passkeys_available": passkeys.available(),
         "is_demo_read_only": org.is_demo_read_only,
         # Self-service reference: e.g. if the SSO consent link is needed
         # later, or the Mail Access consent needs redoing after a lapse.
@@ -73,12 +80,18 @@ async def update_current_organization(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_org_admin),
 ) -> dict:
+    if isinstance(user, msp.Visitor) and body.require_passkey is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only the organization's own admins can change this")
     org = await get_organization(db, user.organization_id)
     org.name = body.name
     if body.spf_all_qualifier_mode is not None:
         org.spf_all_qualifier_mode = body.spf_all_qualifier_mode
     if body.ask_ai_enabled is not None:
         org.ask_ai_enabled = body.ask_ai_enabled
+    if body.require_passkey is not None:
+        if body.require_passkey:
+            passkeys.require_available()
+        org.require_passkey = body.require_passkey
     if body.rating_window_days is not None:
         org.rating_window_days = body.rating_window_days
     if body.min_messages_to_enforce is not None:

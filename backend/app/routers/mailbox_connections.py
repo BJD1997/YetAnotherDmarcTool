@@ -156,7 +156,7 @@ async def set_mailbox_connection(
     org = await get_organization(db, user.organization_id)
     connection = await get_org_mailbox_connection(db, user.organization_id)
     if not email_on_domains(body.mailbox_address, await verified_domain_names(db, org.id)):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "the mailbox must be on one of your verified domains")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _not_verified(body.mailbox_address))
     await _refuse_hosted_mailbox(db, user.organization_id, body.mailbox_address)
     # The mailbox's tenant: the organization's Microsoft sign-in tenant; or
     # one proven by a test sign-in with Microsoft (organizations that sign
@@ -238,13 +238,21 @@ async def resync_mailbox_connection(
     return {"status": "resync started"}
 
 
+def _not_verified(address: str) -> str:
+    domain = address.rsplit("@", 1)[-1].strip().lower()
+    return (
+        f"The mailbox must be on one of your verified domains, and {domain} isn't one. "
+        "Add it under Domains and verify it first; choose Receive-only when it sends no mail of its own."
+    )
+
+
 async def _google_mailbox_checked(db: AsyncSession, organization_id, address: str) -> int:
     """The mailbox must be on one of the organization's verified domains:
     the service account can act as anyone in a Workspace that granted it
     access, so this is what stops one organization from reading another's
     mailbox. Then signs in as it; returns the inbox's message count."""
     if not email_on_domains(address, await verified_domain_names(db, organization_id)):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "the mailbox must be on one of your verified domains")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _not_verified(address))
     await _refuse_hosted_mailbox(db, organization_id, address)
     try:
         return await test_gmail_mailbox(address)

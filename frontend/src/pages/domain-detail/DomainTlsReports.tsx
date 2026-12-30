@@ -222,9 +222,9 @@ function FailureDetails({ details }: { details: TlsRptReportRow["failure_details
             <tr key={i}>
               <td>{d.result_type}</td>
               <td className="num">{d.failed_session_count.toLocaleString()}</td>
-              <td style={{ fontFamily: "monospace", fontSize: "0.8rem" }}>{d.receiving_mx_hostname ?? "—"}</td>
-              <td style={{ fontFamily: "monospace", fontSize: "0.8rem" }}>{d.receiving_ip ?? "—"}</td>
-              <td style={{ fontFamily: "monospace", fontSize: "0.8rem" }}>{d.sending_mta_ip ?? "—"}</td>
+              <td style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>{d.receiving_mx_hostname ?? "—"}</td>
+              <td style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>{d.receiving_ip ?? "—"}</td>
+              <td style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>{d.sending_mta_ip ?? "—"}</td>
             </tr>
           ))}
         </tbody>

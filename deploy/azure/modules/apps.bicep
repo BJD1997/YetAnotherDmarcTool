@@ -1,7 +1,7 @@
 // deploy/azure/modules/apps.bicep
 // The api and worker container apps. Each runs the DNSSEC-validating Unbound
 // resolver as a sidecar (ACA has no UDP ingress, so DNS_RESOLVER_HOST=127.0.0.1
-// over the shared localhost). Secrets come from Key Vault via the user-assigned
+// over the shared localhost, on DNS_RESOLVER_PORT=5335). Secrets come from Key Vault via the user-assigned
 // identity. main.bicep makes this module depend on the migrate deploymentScript,
 // so the schema + dmarc_app role exist before these start.
 
@@ -35,17 +35,19 @@ param apiConcurrentRequests string = '50'
 // Optional Entra (Azure AD). Client IDs are plain; secrets come from Key Vault
 // and are only wired when the corresponding secret was created (see main.bicep).
 param entraSsoClientId string = ''
+param deployEntraSso bool = false
 param deployEntraSsoSecret bool = false
 // Optional Google sign-in; the secret comes from Key Vault like Entra's.
 param googleSsoClientId string = ''
 param deployGoogleSsoSecret bool = false
 param oidcAllowPrivateIssuers bool = false
 param entraMailClientId string = ''
+param deployEntraMail bool = false
 param deployEntraMailSecret bool = false
 
 // Optional hosted reporting mailbox (api issues the addresses, worker polls
 // the mailbox) and Cloudflare (api creates/removes the DNS authorization
-// records — the token goes to the api only).
+// records; api and worker write hosted DMARC records).
 param hostedReportsTenantId string = ''
 param hostedReportsMailboxAddress string = ''
 param hostedReportsSource string = 'microsoft'
@@ -61,14 +63,39 @@ param deployHostedImapSecret bool = false
 param deployGoogleMailSecret bool = false
 param cloudflareZoneId string = ''
 param deployCloudflareSecret bool = false
+param hostedDmarcDomain string = ''
 
 // In-app updates: the updater job picks up requests on a schedule (see
 // updater.bicep); the job's resource id is fixed by naming.
 @description('Show "Run test update" in the admin console.')
 param enableTestUpdate bool = false
+@description('The NAT gateway\'s public IP address, empty without one.')
+param fixedOutboundIp string = ''
 param updateCheckMinutes int = 15
+@secure()
+@description('Shared with the updater job: lets it read the version and the request.')
+param updaterToken string
 @description('Where the STARTTLS result comes from: tls_rpt, probe (needs outbound port 25) or off.')
 param starttlsCheckMode string = 'tls_rpt'
+
+@description('Whether a FERNET_KEY was given (optional once Key Vault wraps the key).')
+param deployFernetSecret bool
+@description('Settings for using the managed identity itself.')
+param identityEnv array
+
+var fernetSecrets = deployFernetSecret ? [
+  {
+    name: 'fernet-key'
+    keyVaultUrl: '${vaultUri}secrets/fernet-key'
+    identity: identityId
+  }
+] : []
+var fernetEnv = deployFernetSecret ? [
+  {
+    name: 'FERNET_KEY'
+    secretRef: 'fernet-key'
+  }
+] : []
 
 // STARTTLS_CHECK_ENABLED is set to true explicitly so a v0.1.7 "false" left
 // on the app can't override the mode.
@@ -82,6 +109,30 @@ var starttlsEnv = [
     value: 'true'
   }
 ]
+
+var cloudflareSecrets = deployCloudflareSecret ? [
+  {
+    name: 'cloudflare-api-token'
+    keyVaultUrl: '${vaultUri}secrets/cloudflare-api-token'
+    identity: identityId
+  }
+] : []
+
+var cloudflareEnv = concat(deployCloudflareSecret ? [
+  {
+    name: 'CLOUDFLARE_API_TOKEN'
+    secretRef: 'cloudflare-api-token'
+  }
+  {
+    name: 'CLOUDFLARE_ZONE_ID'
+    value: cloudflareZoneId
+  }
+] : [], empty(hostedDmarcDomain) ? [] : [
+  {
+    name: 'HOSTED_DMARC_DOMAIN'
+    value: hostedDmarcDomain
+  }
+])
 
 var hostedReportsEnv = concat(empty(hostedReportsMailboxAddress) ? [] : [
   {
@@ -154,7 +205,8 @@ var mailSourceSecrets = concat(deployHostedImapSecret ? [
 var apiFqdn = '${namePrefix}-api.${envDefaultDomain}'
 var publicBaseUrl = empty(publicBaseUrlOverride) ? 'https://${apiFqdn}' : publicBaseUrlOverride
 
-// resolver sidecar shared by both apps.
+// resolver sidecar shared by both apps, on the image's own port 5335.
+var resolverPort = 5335
 var resolverContainer = {
   name: 'resolver'
   image: resolverImage
@@ -162,11 +214,31 @@ var resolverContainer = {
     cpu: json('0.25')
     memory: '0.5Gi'
   }
+  probes: [
+    {
+      type: 'Liveness'
+      tcpSocket: {
+        port: resolverPort
+      }
+      initialDelaySeconds: 10
+      periodSeconds: 30
+    }
+    {
+      type: 'Startup'
+      tcpSocket: {
+        port: resolverPort
+      }
+      initialDelaySeconds: 1
+      periodSeconds: 2
+      failureThreshold: 30
+    }
+  ]
 }
 
 // --- api ---
 
 var apiSecrets = concat(
+  fernetSecrets,
   [
     {
       name: 'app-database-url'
@@ -174,9 +246,8 @@ var apiSecrets = concat(
       identity: identityId
     }
     {
-      name: 'fernet-key'
-      keyVaultUrl: '${vaultUri}secrets/fernet-key'
-      identity: identityId
+      name: 'updater-token'
+      value: updaterToken
     }
   ],
   deployEntraSsoSecret ? [
@@ -194,24 +265,16 @@ var apiSecrets = concat(
     }
   ] : [],
   mailSourceSecrets,
-  deployCloudflareSecret ? [
-    {
-      name: 'cloudflare-api-token'
-      keyVaultUrl: '${vaultUri}secrets/cloudflare-api-token'
-      identity: identityId
-    }
-  ] : []
+  cloudflareSecrets
 )
 
 var apiEnv = concat(
+  fernetEnv,
+  identityEnv,
   [
     {
       name: 'DATABASE_URL'
       secretRef: 'app-database-url'
-    }
-    {
-      name: 'FERNET_KEY'
-      secretRef: 'fernet-key'
     }
     {
       name: 'PUBLIC_BASE_URL'
@@ -220,6 +283,10 @@ var apiEnv = concat(
     {
       name: 'DNS_RESOLVER_HOST'
       value: '127.0.0.1'
+    }
+    {
+      name: 'DNS_RESOLVER_PORT'
+      value: string(resolverPort)
     }
     {
       name: 'RATE_LIMIT_BACKEND'
@@ -249,19 +316,29 @@ var apiEnv = concat(
       value: resourceId('Microsoft.App/jobs', '${namePrefix}-updater')
     }
     {
+      name: 'UPDATER_SHARED_SECRET'
+      secretRef: 'updater-token'
+    }
+    {
       name: 'UPDATE_REHEARSAL_ENABLED'
       value: enableTestUpdate ? 'true' : 'false'
+    }
+    {
+      name: 'FIXED_OUTBOUND_IP'
+      value: fixedOutboundIp
     }
     {
       name: 'UPDATE_CHECK_MINUTES'
       value: string(updateCheckMinutes)
     }
   ],
-  deployEntraSsoSecret ? [
+  deployEntraSso ? [
     {
       name: 'ENTRA_SSO_CLIENT_ID'
       value: entraSsoClientId
     }
+  ] : [],
+  deployEntraSsoSecret ? [
     {
       name: 'ENTRA_SSO_CLIENT_SECRET'
       secretRef: 'entra-sso-client-secret'
@@ -286,7 +363,7 @@ var apiEnv = concat(
   // The api only needs the mail app's client ID (for the admin-consent
   // links in onboarding); the secret stays with the worker, which does the
   // mailbox syncs.
-  deployEntraMailSecret ? [
+  deployEntraMail ? [
     {
       name: 'ENTRA_MAIL_CLIENT_ID'
       value: entraMailClientId
@@ -294,16 +371,7 @@ var apiEnv = concat(
   ] : [],
   hostedReportsEnv,
   starttlsEnv,
-  deployCloudflareSecret ? [
-    {
-      name: 'CLOUDFLARE_API_TOKEN'
-      secretRef: 'cloudflare-api-token'
-    }
-    {
-      name: 'CLOUDFLARE_ZONE_ID'
-      value: cloudflareZoneId
-    }
-  ] : []
+  cloudflareEnv
 )
 
 resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
@@ -379,16 +447,13 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
 // --- worker ---
 
 var workerSecrets = concat(
+  fernetSecrets,
   mailSourceSecrets,
+  cloudflareSecrets,
   [
     {
       name: 'app-database-url'
       keyVaultUrl: '${vaultUri}secrets/app-database-url'
-      identity: identityId
-    }
-    {
-      name: 'fernet-key'
-      keyVaultUrl: '${vaultUri}secrets/fernet-key'
       identity: identityId
     }
     {
@@ -407,36 +472,41 @@ var workerSecrets = concat(
 )
 
 var workerEnv = concat(
+  fernetEnv,
+  identityEnv,
   [
     {
       name: 'DATABASE_URL'
       secretRef: 'app-database-url'
     }
     {
-      name: 'FERNET_KEY'
-      secretRef: 'fernet-key'
-    }
-    {
       name: 'DNS_RESOLVER_HOST'
       value: '127.0.0.1'
+    }
+    {
+      name: 'DNS_RESOLVER_PORT'
+      value: string(resolverPort)
     }
     {
       name: 'RATE_LIMIT_BACKEND'
       value: 'postgres'
     }
   ],
-  deployEntraMailSecret ? [
+  deployEntraMail ? [
     {
       name: 'ENTRA_MAIL_CLIENT_ID'
       value: entraMailClientId
     }
+  ] : [],
+  deployEntraMailSecret ? [
     {
       name: 'ENTRA_MAIL_CLIENT_SECRET'
       secretRef: 'entra-mail-client-secret'
     }
   ] : [],
   hostedReportsEnv,
-  starttlsEnv
+  starttlsEnv,
+  cloudflareEnv
 )
 
 resource workerApp 'Microsoft.App/containerApps@2024-03-01' = {

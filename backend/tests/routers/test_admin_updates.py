@@ -79,6 +79,11 @@ async def test_triggering_records_the_requested_version_for_the_updater(api, mon
     assert (first["version"], first["rehearsal"]) == ("v0.1.5-rc2", False)
     assert first["id"]
 
+    # Installed: nothing left to name.
+    monkeypatch.setattr(settings, "app_version", "v0.1.5-rc2")
+    assert (await client.get("/api/update-request")).json()["version"] is None
+    monkeypatch.setattr(settings, "app_version", "v0.1.5-rc1")
+
     # Each click is a new request for the updater job.
     await login_as_platform_admin(client, owner_factory)
     assert (await client.post("/api/admin/updates/trigger")).status_code == 202
@@ -114,4 +119,10 @@ async def test_test_update_rehearses_the_running_version_on_azure(api, monkeypat
     assert (await client.post("/api/admin/updates/rehearse")).status_code == 202
     assert triggered == ["v0.1.5-rc3"]
     request = (await client.get("/api/update-request")).json()
+    # Open without the secret (older template), so it doesn't name the running version.
+    assert (request["version"], request["rehearsal"]) == (None, True)
+    monkeypatch.setattr(settings, "updater_shared_secret", "s3cret")
+    client.cookies.clear()
+    assert (await client.get("/api/update-request")).status_code == 404
+    request = (await client.get("/api/update-request", headers={"X-Updater-Token": "s3cret"})).json()
     assert (request["version"], request["rehearsal"]) == ("v0.1.5-rc3", True)

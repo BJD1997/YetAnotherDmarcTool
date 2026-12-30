@@ -2,10 +2,12 @@ import { fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router-dom";
 import { api } from "../api/client";
+import { goTo } from "../api/goTo";
 import { renderWithAppProviders } from "../test/render";
 import LoginOrg from "./LoginOrg";
 
 vi.mock("../api/client", () => ({ api: { get: vi.fn() } }));
+vi.mock("../api/goTo", () => ({ goTo: vi.fn() }));
 const auth = { user: null as object | null, isLoading: false };
 vi.mock("../auth/AuthContext", () => ({ useAuth: () => auth }));
 const getMock = vi.mocked(api.get);
@@ -14,7 +16,6 @@ function renderAt(route: string) {
   renderWithAppProviders(
     <Routes>
       <Route path="/login/:slug" element={<LoginOrg />} />
-      <Route path="/" element={<p>dashboard</p>} />
     </Routes>,
     { route },
   );
@@ -41,6 +42,6 @@ describe("LoginOrg", () => {
   it("keeps a signed-in session instead of starting a new sign-in", async () => {
     auth.user = { email: "me@test.example" };
     renderAt("/login/acme");
-    expect(await screen.findByText("dashboard")).toBeInTheDocument();
+    await vi.waitFor(() => expect(goTo).toHaveBeenCalledWith("/"));
   });
 });

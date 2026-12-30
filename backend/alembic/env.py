@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.config import settings
 from app.db.base import Base
+from app.db.rls_keys import sync_context_keys
+from app.services.crypto.wrapped_key import use_wrapped_key
 import app.models  # noqa: F401  (registers all models on Base.metadata)
 
 config = context.config
@@ -34,9 +36,14 @@ def do_run_migrations(connection) -> None:
     # bypass it (Azure). Session-level, so it holds for every migration.
     connection.exec_driver_sql("SELECT set_config('app.is_platform_admin', 'true', false)")
     connection.commit()
+    with connection.begin():
+        use_wrapped_key(connection)
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
         context.run_migrations()
+    with connection.begin():
+        use_wrapped_key(connection, create=True)
+        sync_context_keys(connection)
 
 
 async def run_migrations_online() -> None:

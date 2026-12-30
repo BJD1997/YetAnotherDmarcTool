@@ -26,7 +26,7 @@ _PORT = 5335
 
 def _port(address: str) -> int:
     """5335, or 53 for a resolver that doesn't listen there: one from before
-    v0.3.3, or another resolver."""
+    v0.4.0-beta13, or another resolver."""
     try:
         socket.create_connection((address, _PORT), timeout=1).close()
     except OSError:
@@ -56,7 +56,7 @@ def _get_resolver() -> dns.asyncresolver.Resolver:
             raise DnsLookupError(f"DNS resolver {settings.dns_resolver_host!r} not reachable: {exc}") from exc
         r = dns.asyncresolver.Resolver(configure=False)
         r.nameservers = [resolver_ip]
-        r.port = _port(resolver_ip)
+        r.port = settings.dns_resolver_port or _port(resolver_ip)
         r.timeout = 5
         r.lifetime = 5
         # Confirmed against this exact unbound container (via `drill` inside

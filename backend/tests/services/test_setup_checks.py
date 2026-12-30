@@ -23,7 +23,7 @@ def clean_settings(monkeypatch):
         "entra_mail_client_id": None, "entra_mail_client_secret": None,
         "hosted_reports_mailbox_address": None, "hosted_reports_tenant_id": None, "hosted_reports_source": "microsoft",
         "google_mail_service_account_file": None, "google_mail_service_account_json": None,
-        "cloudflare_api_token": None, "cloudflare_zone_id": None,
+        "cloudflare_api_token": None, "cloudflare_zone_id": None, "hosted_dmarc_domain": None,
         "deployment_platform": None,
         "updater_url": None, "updater_shared_secret": None, "starttls_check_mode": "tls_rpt",
         "fernet_key": Fernet.generate_key().decode(),
@@ -70,6 +70,14 @@ def test_half_set_integrations(clean_settings):
     clean_settings.setattr(settings, "cloudflare_api_token", "tok")
     text_ = problems()
     assert "CLOUDFLARE_ZONE_ID" in text_ and "hosted reporting mailbox" in text_
+
+    # Hosted records use Cloudflare too, without the hosted mailbox.
+    clean_settings.setattr(settings, "cloudflare_zone_id", "zone")
+    clean_settings.setattr(settings, "hosted_dmarc_domain", "dmarc.operator.example")
+    assert "Cloudflare" not in problems()
+    clean_settings.setattr(settings, "cloudflare_api_token", None)
+    clean_settings.setattr(settings, "cloudflare_zone_id", None)
+    assert "HOSTED_DMARC_DOMAIN is set without Cloudflare" in problems()
 
 
 @pytest.mark.parametrize(
@@ -227,3 +235,13 @@ def test_public_base_url_and_rate_limit_backend_are_checked():
     for bad in ({"public_base_url": "dmarc.example.com"}, {"rate_limit_backend": "postgress"}):
         with pytest.raises(ValueError):
             Settings(**bad)
+
+
+async def test_a_failing_resolver_is_named_with_host_and_port(monkeypatch):
+    async def fail(_name):
+        raise setup_checks.DnsLookupError("timed out")
+
+    monkeypatch.setattr(setup_checks, "resolve_mx", fail)
+    monkeypatch.setattr(settings, "dns_resolver_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "dns_resolver_port", 5335)
+    assert "DNS_RESOLVER_HOST=127.0.0.1, DNS_RESOLVER_PORT=5335 fail (timed out)" in await setup_checks.dns_problem()

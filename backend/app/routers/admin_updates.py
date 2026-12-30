@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -9,21 +9,28 @@ from app.middleware.tenant_context import AdminPrincipal, get_current_platform_a
 from app.models.update_check_state import UpdateCheckState
 from app.schemas.admin_updates import UpdateSettingsPatch
 from app.services import update_check, updater_client
+from app.services.updater_token import from_updater
 
 router = APIRouter(prefix="/admin/updates", tags=["platform-admin"])
 public_router = APIRouter(tags=["updates"])
 
 
 @public_router.get("/update-request")
-async def update_request(db: AsyncSession = Depends(get_db)) -> dict:
+async def update_request(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     """The release an admin asked to install, for the Azure updater job (see
-    updater/azure_update.py). Public on purpose: the job has no app session,
-    and the version is no secret — the job still refuses anything that isn't
-    a real release newer than what's running. Only that job reads it, so
-    it's served only where the job exists."""
+    updater/azure_update.py), which sends UPDATER_SHARED_SECRET. Templates
+    from before v0.4.0 don't set that; there it's open, but only names a
+    release that still has to be installed, never the running one."""
     if not settings.azure_self_update_available:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    if settings.updater_shared_secret and not from_updater(request):
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     state = await update_check.get_or_create_state(db)
+    if not settings.updater_shared_secret:
+        if state.requested_rehearsal:
+            return {"id": state.request_id, "version": None, "rehearsal": True}
+        if not state.requested_version or not update_check.is_newer_version(state.requested_version, settings.app_version):
+            return {"id": None, "version": None, "rehearsal": False}
     return {"id": state.request_id, "version": state.requested_version, "rehearsal": state.requested_rehearsal}
 
 

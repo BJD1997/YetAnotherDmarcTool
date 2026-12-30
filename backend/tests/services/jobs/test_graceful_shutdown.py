@@ -72,6 +72,18 @@ async def test_consumer_loop_propagates_cancelled_error(monkeypatch):
     assert task.cancelled()
 
 
+async def _send_sigterm() -> None:
+    """Once main() handles it: before that, SIGTERM ends the test run."""
+    for _ in range(300):
+        if signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        pytest.fail("no SIGTERM handler was registered")
+    await asyncio.sleep(0.1)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 async def _idle_loop(*_args, **_kwargs) -> None:
     """Stand-in for _heartbeat_loop/_leadership_loop/_consumer_loop: runs
     forever until cancelled, without needing real DB/Graph/Entra config."""
@@ -86,6 +98,8 @@ def _patch_main_dependencies(monkeypatch) -> None:
     everything else in main() (signal handler registration, stop_event,
     LeaderLock construction/release wiring) stays real."""
     monkeypatch.setattr(scheduler_module, "assert_rls_enforced", AsyncMock())
+    monkeypatch.setattr(scheduler_module.server_settings, "load", AsyncMock())
+    monkeypatch.setattr(scheduler_module.server_settings, "refresh_loop", _idle_loop)
     monkeypatch.setattr(scheduler_module, "_heartbeat_loop", _idle_loop)
     monkeypatch.setattr(scheduler_module, "_leadership_loop", _idle_loop)
     monkeypatch.setattr(scheduler_module, "_consumer_loop", _idle_loop)
@@ -106,10 +120,25 @@ async def test_main_releases_leader_on_sigterm(monkeypatch):
         instance.is_leader = False
 
         run_task = asyncio.create_task(scheduler_module.main())
-        await asyncio.sleep(0.1)
-        os.kill(os.getpid(), signal.SIGTERM)
+        await _send_sigterm()
         await asyncio.wait_for(run_task, timeout=3)
 
+    release_mock.assert_awaited_once()
+
+
+async def test_a_stop_during_startup_is_clean(monkeypatch):
+    _patch_main_dependencies(monkeypatch)
+
+    async def _stopped_while_loading(_db):
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(scheduler_module.server_settings, "load", _stopped_while_loading)
+    release_mock = AsyncMock()
+    with patch.object(scheduler_module, "LeaderLock") as MockLeaderLock:
+        MockLeaderLock.return_value.release = release_mock
+        MockLeaderLock.return_value.is_leader = False
+        await asyncio.wait_for(scheduler_module.main(), timeout=3)
     release_mock.assert_awaited_once()
 
 
@@ -155,6 +184,8 @@ async def test_main_shuts_down_cleanly_when_a_loop_returns_alongside_stop_task(m
     traceback on every normal shutdown where timing lined up this way.
     """
     monkeypatch.setattr(scheduler_module, "assert_rls_enforced", AsyncMock())
+    monkeypatch.setattr(scheduler_module.server_settings, "load", AsyncMock())
+    monkeypatch.setattr(scheduler_module.server_settings, "refresh_loop", _idle_loop)
     monkeypatch.setattr(scheduler_module, "_heartbeat_loop", _idle_loop)
     monkeypatch.setattr(scheduler_module, "_leadership_loop", _idle_loop)
 
@@ -175,8 +206,7 @@ async def test_main_shuts_down_cleanly_when_a_loop_returns_alongside_stop_task(m
         instance.is_leader = False
 
         run_task = asyncio.create_task(scheduler_module.main())
-        await asyncio.sleep(0.1)
-        os.kill(os.getpid(), signal.SIGTERM)
+        await _send_sigterm()
         # Before the fix, this raised RuntimeError instead of returning.
         await asyncio.wait_for(run_task, timeout=3)
 
@@ -211,8 +241,7 @@ async def test_sigterm_triggers_clean_shutdown_log_line(migrated_db, monkeypatch
                 await instance.release()
 
         run_task = asyncio.create_task(_quick_main())
-        await asyncio.sleep(0.1)
-        os.kill(os.getpid(), signal.SIGTERM)
+        await _send_sigterm()
         await asyncio.wait_for(run_task, timeout=3)
 
     release_mock.assert_awaited_once()

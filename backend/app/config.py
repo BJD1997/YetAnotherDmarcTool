@@ -1,12 +1,12 @@
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     environment: str = "development"
 
@@ -62,6 +62,8 @@ class Settings(BaseSettings):
 
     # Sessions (Phase 1)
     session_cookie_name: str = "dmarc_session"
+    # Lets staff of operator organizations work in customer organizations.
+    msp_mode: bool = False
     platform_admin_session_cookie_name: str = "dmarc_admin_session"
     session_idle_timeout_hours: int = 12
     session_absolute_timeout_days: int = 7
@@ -126,6 +128,10 @@ class Settings(BaseSettings):
     # hosted address. See app/services/cloudflare/dns_provisioner.py.
     cloudflare_api_token: str | None = None
     cloudflare_zone_id: str | None = None
+    # Hosted DMARC records (protection): a customer's _dmarc name is a CNAME
+    # to <customer-domain>._dmarc.<this domain>, in the same Cloudflare zone.
+    # Unset: hosted_reports_domain. See app/services/protection/hosted_record.py.
+    hosted_dmarc_domain: str | None = None
 
     # Forensic (ruf=) reports hold a copy of the message they're about, and
     # the app shows nothing from inside them. Skipped unless this is on.
@@ -184,8 +190,17 @@ class Settings(BaseSettings):
     # IPs, which it needs for security auditing (see the sign-in-events page).
     mask_sign_in_ips: bool = False
 
+    # The platform's own admin accounts need a passkey.
+    require_admin_passkey: bool = False
+
+    # Makes the Server settings page read-only, for installs that keep
+    # everything in the environment.
+    server_settings_locked: bool = False
+
     # DNS resolver to send checker queries through (the `resolver` container) (Phase 3)
     dns_resolver_host: str = "resolver"
+    # Not set: 5335, where our resolver image listens, else 53.
+    dns_resolver_port: int | None = Field(None, ge=1, le=65535)
 
     # RFC 9116 security.txt contact — deliberately per-deployment, not
     # hardcoded, since anyone self-hosting this project needs their own
@@ -207,7 +222,7 @@ class Settings(BaseSettings):
     mta_sts_policy_body: str | None = None
 
     # Baked in by backend/Dockerfile's ARG APP_VERSION at build time —
-    # "dev" for any locally-built image. Exposed via GET /api/health and
+    # "dev" for any locally-built image. Shown to signed-in people and
     # compared against update_check_state.latest_version (see
     # app/services/update_check.py) to compute "an update is available".
     app_version: str = "dev"
@@ -228,12 +243,23 @@ class Settings(BaseSettings):
     # when there's no updater sidecar (Azure Container Apps has no Docker
     # socket to give one). Set by the Azure template; unset = Docker Compose.
     deployment_platform: str | None = None  # "azure-container-apps"
+    # Set by the Azure template when it deploys a NAT gateway.
+    fixed_outbound_ip: str | None = None
     azure_resource_group: str | None = None
     # In-app updates on Azure: the updater job (full resource id), which
     # picks up requests on a schedule. azure_update_client_id is only set by
     # templates from before v0.3.0-beta29, where the api started the job.
     azure_updater_job_id: str | None = None
     azure_update_client_id: str | None = None
+    # The managed identity the api, worker and migrate job run as.
+    azure_client_id: str | None = None
+    # A Key Vault key that wraps the key for stored secrets, e.g.
+    # https://my-vault.vault.azure.net/keys/yadt-secrets (see
+    # app/services/crypto/wrapped_key.py). Can't be turned off again.
+    azure_key_vault_key_url: str | None = None
+    # The Microsoft apps trust that identity (a federated credential on the
+    # app registration), so they need no client secret.
+    entra_federated_credential: bool = False
     # How often that job looks for a request (the Azure wizard's choice).
     update_check_minutes: int = 15
 
@@ -310,7 +336,7 @@ class Settings(BaseSettings):
             return bool(self.google_mail_service_account_file or self.google_mail_service_account_json)
         # On Azure the api never gets the mail app's secret: only the worker
         # does, and it reads the mailbox (see deploy/azure/modules/apps.bicep).
-        has_secret = bool(self.entra_mail_client_secret) or self.deployment_platform == "azure-container-apps"
+        has_secret = bool(self.entra_mail_client_secret) or self.entra_federated_credential or self.deployment_platform == "azure-container-apps"
         return bool(self.hosted_reports_tenant_id and self.entra_mail_client_id and has_secret)
 
     @property

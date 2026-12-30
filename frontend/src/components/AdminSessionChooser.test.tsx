@@ -23,7 +23,7 @@ describe("AdminSessionChooser", () => {
     renderWithAppProviders(<AdminSessionChooser />);
 
     expect(await screen.findByText("same@example.com · Davids Hosting")).toBeInTheDocument();
-    expect(screen.getByText("Break-glass admin login")).toBeInTheDocument();
+    expect(screen.getByText("Platform admin account")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Your organization's sign-in/ }));
 
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/session-choice", { choice: "operator_org" }));

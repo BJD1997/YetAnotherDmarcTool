@@ -4,6 +4,7 @@ import { ApiError } from "../api/client";
 import type { TeamMember } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { useCurrentOrganization } from "../hooks/useOrganization";
+import { useSetStaffRole } from "../hooks/useMsp";
 import { useCreateUser, useRemoveUser, useResetUserMfa, useResetUserPassword, useUpdateUser, useUsers } from "../hooks/useUsers";
 import { useClipboardFeedback } from "../hooks/useClipboardFeedback";
 import { useSignInSettings } from "../hooks/useSignInSettings";
@@ -151,7 +152,8 @@ export default function Team() {
   const { data: members, isLoading } = useUsers();
   const [error, setError] = useState<string | null>(null);
 
-  const canManage = user?.role === "org_admin";
+  const canManage = user?.role === "org_admin" && !user.visiting;
+  const msp = !!(org?.msp_mode && org.is_operator);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [resetLink, setResetLink] = useState<{ email: string; link: string } | null>(null);
@@ -160,6 +162,7 @@ export default function Team() {
   const updateMember = useUpdateUser(() => setError(null), onError("failed to update user"));
   const resetPassword = useResetUserPassword(undefined, onError("failed to reset password"));
   const resetMfa = useResetUserMfa(undefined, onError("failed to reset two-factor authentication"));
+  const setStaffRole = useSetStaffRole(onError("failed to change the MSP role"));
   const removeMember = useRemoveUser(undefined, onError("failed to remove the account"));
 
   function handleRemove(member: TeamMember) {
@@ -217,6 +220,7 @@ export default function Team() {
                 <th>Role</th>
                 <th>Status</th>
                 <th>Last login</th>
+                {msp && <th title="What they may do in customer organizations">MSP role</th>}
                 {canManage && <th></th>}
               </tr>
             </thead>
@@ -262,6 +266,25 @@ export default function Team() {
                       <span className={`badge ${member.status === "active" ? "badge--good" : "badge--neutral"}`}>{member.status}</span>
                     </td>
                     <td className="muted">{member.last_login_at ? new Date(member.last_login_at).toLocaleString() : "never"}</td>
+                    {msp && (
+                      <td>
+                        {canManage && member.role !== "org_admin" ? (
+                          <select
+                            className="input"
+                            aria-label={`MSP role of ${member.email}`}
+                            value={member.msp_role ?? ""}
+                            disabled={setStaffRole.isPending}
+                            onChange={(e) => setStaffRole.mutate({ member, role: e.target.value || null })}
+                          >
+                            <option value="">none</option>
+                            <option value="viewer">viewer (read-only)</option>
+                            <option value="engineer">engineer</option>
+                          </select>
+                        ) : (
+                          <span className="muted">{member.msp_role ?? "none"}</span>
+                        )}
+                      </td>
+                    )}
                     {canManage && (
                       <td>
                         {!isSelf && (

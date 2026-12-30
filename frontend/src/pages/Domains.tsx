@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import {
@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { ApiError } from "../api/client";
 import type { Domain } from "../api/types";
-import type { RankedDomain } from "../api/overview";
+import type { ActionItem, RankedDomain } from "../api/overview";
 import { noDataRecommendation } from "../api/overview";
 import { useAuth } from "../auth/AuthContext";
 import CopyValue from "../components/CopyValue";
@@ -24,12 +24,14 @@ import DomainUsageNote from "../components/settings/DomainUsageNote";
 import { ReportFreshnessValue } from "../components/overview/widgets";
 import { MAIL_PROFILE_LABELS, VerificationBadge } from "../components/domain/shared";
 import { useDeleteDomain, useDomains, useRankedDomains, useUpdateDomain, useVerifyDomain } from "../hooks/useDomains";
+import { useOverviewActionQueue } from "../hooks/useOverviewResources";
 
-export default function Domains() {
+const NEEDS_YOU = new Set(["warning", "serious", "critical"]);
+
+// `children` sit between the heading and the list: the figures over all domains.
+export default function Domains({ children }: { children?: ReactNode }) {
   const { user } = useAuth();
   const { data: domains, isLoading } = useDomains();
-  // Same query key DomainsNeedingAttention already uses on Overview — React
-  // Query dedupes the fetch if that page was visited this session.
   const { data: ranked } = useRankedDomains();
   const rankedById = new Map((ranked ?? []).map((r) => [r.domain_id, r]));
 
@@ -45,11 +47,22 @@ export default function Domains() {
 
   const canManage = user?.role === "org_admin";
 
+  // The queue comes most urgent first, so the first item of a domain is its top one.
+  const { data: queue } = useOverviewActionQueue(null);
+  const todoById = new Map<string, ActionItem>();
+  for (const item of queue ?? []) {
+    if (item.domain_id && NEEDS_YOU.has(item.severity) && !todoById.has(item.domain_id)) todoById.set(item.domain_id, item);
+  }
+  const needsYou = (d: Domain) => todoById.has(d.id) || (subdomainsByParent.get(d.id) ?? []).some((sub) => todoById.has(sub.id));
+  const needing = apexDomains.filter(needsYou);
+  const [onlyNeeding, setOnlyNeeding] = useState(false);
+  const shown = onlyNeeding ? needing : apexDomains;
+
   return (
     <section>
       <div className="page-header">
         <div>
-          <h1>Domains</h1>
+          <h1>{needing.length > 0 ? `${needing.length} of ${apexDomains.length} domains need you` : "Domains"}</h1>
           <p className="page-subtitle">
             A domain must be verified (proof you control its DNS) before any best-practice checks run against it.
           </p>
@@ -63,6 +76,8 @@ export default function Domains() {
         )}
       </div>
 
+      {children}
+
       {isLoading && <p className="muted">Loading…</p>}
       {!isLoading && apexDomains.length === 0 && (
         <p className="empty-state">
@@ -70,8 +85,19 @@ export default function Domains() {
         </p>
       )}
 
+      {!isLoading && apexDomains.length > 0 && needing.length > 0 && (
+        <div className="detail-tabs" style={{ marginBottom: "0.75rem", borderBottom: 0 }}>
+          <button type="button" className={`detail-tab${onlyNeeding ? "" : " active"}`} aria-pressed={!onlyNeeding} onClick={() => setOnlyNeeding(false)}>
+            All {apexDomains.length}
+          </button>
+          <button type="button" className={`detail-tab${onlyNeeding ? " active" : ""}`} aria-pressed={onlyNeeding} onClick={() => setOnlyNeeding(true)}>
+            Needs you {needing.length}
+          </button>
+        </div>
+      )}
+
       {!isLoading && apexDomains.length > 0 && (
-        <div className="table-wrap">
+        <div className="table-wrap" style={{ marginBottom: "2rem" }}>
           <table className="table">
             <thead>
               <tr>
@@ -87,12 +113,12 @@ export default function Domains() {
                   Failed (90d)
                 </th>
                 <th>Last report</th>
-                <th>Checks</th>
+                <th>What to do</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {apexDomains.map((domain) => {
+              {shown.map((domain) => {
                 const subs = subdomainsByParent.get(domain.id) ?? [];
                 return (
                   <DomainTreeRows
@@ -102,6 +128,7 @@ export default function Domains() {
                     canManage={canManage}
                     ranked={rankedById.get(domain.id)}
                     rankedById={rankedById}
+                    todoById={todoById}
                   />
                 );
               })}
@@ -119,21 +146,30 @@ function DomainTreeRows({
   canManage,
   ranked,
   rankedById,
+  todoById,
 }: {
   domain: Domain;
   subdomains: Domain[];
   canManage: boolean;
   ranked: RankedDomain | undefined;
   rankedById: Map<string, RankedDomain>;
+  todoById: Map<string, ActionItem>;
 }) {
   return (
     <>
-      <DomainRow domain={domain} canManage={canManage} ranked={ranked} indent={false} />
+      <DomainRow domain={domain} canManage={canManage} ranked={ranked} todo={todoById.get(domain.id)} indent={false} />
       {subdomains.map((sub) => (
-        <DomainRow key={sub.id} domain={sub} canManage={canManage} ranked={rankedById.get(sub.id)} indent />
+        <DomainRow key={sub.id} domain={sub} canManage={canManage} ranked={rankedById.get(sub.id)} todo={todoById.get(sub.id)} indent />
       ))}
     </>
   );
+}
+
+// The row already names the domain.
+function withoutDomain(title: string, name: string): string {
+  if (title.startsWith(`${name}: `)) return title.slice(name.length + 2);
+  if (title.startsWith(`${name} `)) return title.slice(name.length + 1);
+  return title;
 }
 
 function gradeRole(grade: string): "good" | "warning" | "critical" {
@@ -146,11 +182,13 @@ function DomainRow({
   domain,
   canManage,
   ranked,
+  todo,
   indent,
 }: {
   domain: Domain;
   canManage: boolean;
   ranked: RankedDomain | undefined;
+  todo: ActionItem | undefined;
   indent: boolean;
 }) {
   const [showInstructions, setShowInstructions] = useState(false);
@@ -230,9 +268,8 @@ function DomainRow({
     }
   }
 
-  const isPending = domain.verification_status === "pending";
+  const isPending = domain.verification_status === "pending" || !!domain.added_without_verification;
   const hasReports = !!ranked && !ranked.not_verified && !ranked.insufficient_data;
-  const counts = ranked?.check_status_counts;
   const reportHours = ranked?.last_report_at ? (Date.now() - new Date(ranked.last_report_at).getTime()) / 3_600_000 : null;
   const colSpan = 8;
 
@@ -242,11 +279,11 @@ function DomainRow({
         <td>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", paddingLeft: indent ? "1.4rem" : 0 }}>
             {indent && <span style={{ color: "var(--ink-muted)" }}>└</span>}
-            <Link to={`/domains/${domain.id}`}>
+            <Link to={`/domains/${domain.id}`} style={{ whiteSpace: "nowrap" }}>
               <strong>{domain.name}</strong>
             </Link>
             {!domain.is_active && <span className="badge badge--neutral">archived</span>}
-            <VerificationBadge status={domain.verification_status} />
+            {(domain.verification_status !== "verified" || domain.added_without_verification) && <VerificationBadge domain={domain} />}
             {domain.mail_profile !== "sends_mail" && (
               <span className="badge badge--neutral">{MAIL_PROFILE_LABELS[domain.mail_profile]}</span>
             )}
@@ -315,13 +352,11 @@ function DomainRow({
           )}
         </td>
         <td>
-          {counts ? (
-            <span className="muted" style={{ fontSize: "0.8rem" }}>
-              {counts.pass} pass
-              {counts.warn > 0 && `, ${counts.warn} warn`}
-              {counts.fail > 0 && `, ${counts.fail} fail`}
-              {counts.error > 0 && `, ${counts.error} error`}
-            </span>
+          {todo ? (
+            <Link to={todo.link_path ?? `/domains/${domain.id}/fixes`} style={{ color: "inherit", display: "flex", gap: "0.5rem", alignItems: "baseline", minWidth: "14rem" }}>
+              <span className={`dot dot--${todo.severity}`} />
+              <span>{withoutDomain(todo.title, domain.name)}</span>
+            </Link>
           ) : (
             <span className="muted">—</span>
           )}
@@ -463,7 +498,7 @@ function DomainRow({
                   background: "var(--plane)",
                   border: "1px solid var(--border)",
                   borderRadius: "var(--radius-sm)",
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "0.83rem",
                 }}
               >

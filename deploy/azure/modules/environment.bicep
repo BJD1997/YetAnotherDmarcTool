@@ -21,6 +21,25 @@ param deployBootstrapSecret bool = false
 @description('Tier-resolved by the caller (main.bicep) from deploymentSize.')
 param logRetentionDays int
 
+@description('Whether a FERNET_KEY was given (optional once Key Vault wraps the key).')
+param deployFernetSecret bool
+@description('Settings for using the managed identity itself.')
+param identityEnv array
+
+var fernetSecrets = deployFernetSecret ? [
+  {
+    name: 'fernet-key'
+    keyVaultUrl: '${vaultUri}secrets/fernet-key'
+    identity: identityId
+  }
+] : []
+var fernetEnv = deployFernetSecret ? [
+  {
+    name: 'FERNET_KEY'
+    secretRef: 'fernet-key'
+  }
+] : []
+
 resource law 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: '${namePrefix}-logs'
   location: location
@@ -59,6 +78,7 @@ resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
 }
 
 var migrateSecrets = concat(
+  fernetSecrets,
   [
     {
       name: 'migrate-database-url'
@@ -68,11 +88,6 @@ var migrateSecrets = concat(
     {
       name: 'dmarc-app-db-password'
       keyVaultUrl: '${vaultUri}secrets/dmarc-app-db-password'
-      identity: identityId
-    }
-    {
-      name: 'fernet-key'
-      keyVaultUrl: '${vaultUri}secrets/fernet-key'
       identity: identityId
     }
   ],
@@ -86,6 +101,8 @@ var migrateSecrets = concat(
 )
 
 var migrateEnv = concat(
+  fernetEnv,
+  identityEnv,
   [
     {
       name: 'DATABASE_URL'
@@ -94,10 +111,6 @@ var migrateEnv = concat(
     {
       name: 'DMARC_APP_DB_PASSWORD'
       secretRef: 'dmarc-app-db-password'
-    }
-    {
-      name: 'FERNET_KEY'
-      secretRef: 'fernet-key'
     }
     {
       name: 'UPDATE_CHECK_ENABLED'

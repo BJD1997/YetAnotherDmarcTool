@@ -46,7 +46,11 @@ param administratorPassword string
 param dmarcAppDbPassword string
 @secure()
 @description('Fernet key for encrypting TOTP secrets/credentials at rest. Generate: openssl rand -base64 32 | tr "+/" "-_"')
-param fernetKey string
+param fernetKey string = ''
+@description('Encrypt stored secrets with a key that only this deployment\'s Key Vault can unwrap. The database alone, or a copy of the settings, then isn\'t enough to read them. Can\'t be turned off again, and a database backup needs this Key Vault to be readable.')
+param wrapSecretsWithKeyVault bool = false
+@description('The Microsoft apps trust this deployment\'s managed identity (federated credential) instead of a client secret. Add the credential to the app registrations first, see the README.')
+param entraFederatedCredential bool = false
 
 // --- platform admin bootstrap (optional but recommended for first login) ---
 param platformAdminBootstrapEmail string = ''
@@ -109,10 +113,20 @@ param googleMailServiceAccountJson string = ''
 @secure()
 param cloudflareApiToken string = ''
 param cloudflareZoneId string = ''
+// Hosted DMARC records (protection): a customer's _dmarc name is a CNAME to
+// <customer-domain>._dmarc.<this domain>, which must be in the zone above.
+// Empty: the hosted mailbox's domain.
+param hostedDmarcDomain string = ''
 
 // --- "Run test update" in the admin console (rehearses an in-app update on the running version) ---
 @description('Show "Run test update" under admin console → Updates. Off by default; turn on to check the updater after a redeploy or a permission change.')
 param enableTestUpdate bool = false
+@secure()
+@description('Lets the updater job read the running version from the app. Leave as is: every deployment makes a new one.')
+param updaterToken string = newGuid()
+@description('One fixed public IP address for everything the apps send out, through a NAT gateway. For services that only accept known addresses, like a Cloudflare API token limited to IP addresses. A NAT gateway and a public IP address are billed per hour. On an existing deployment, turning this on changes the outgoing address.')
+param fixedOutboundIp bool = false
+
 @description('How often, in minutes, the updater job looks for an update request from the admin console.')
 @allowed([5, 15, 30, 60])
 param updateCheckMinutes int = 15
@@ -222,15 +236,18 @@ var updaterImage = 'ghcr.io/bjd1997/yetanotherdmarctool-updater:${imageTag}'
 var imageRepos = 'ghcr.io/bjd1997/yetanotherdmarctool,ghcr.io/bjd1997/yetanotherdmarctool-resolver,ghcr.io/bjd1997/yetanotherdmarctool-updater'
 
 var deployBootstrapSecret = !empty(platformAdminBootstrapPassword)
-var deployEntraSsoSecret = !empty(entraSsoClientId) && !empty(entraSsoClientSecret)
+var deployFernetSecret = !empty(fernetKey)
+var deployEntraSso = !empty(entraSsoClientId) && (entraFederatedCredential || !empty(entraSsoClientSecret))
+var deployEntraMail = !empty(entraMailClientId) && (entraFederatedCredential || !empty(entraMailClientSecret))
+var deployEntraSsoSecret = deployEntraSso && !entraFederatedCredential
 var deployGoogleSsoSecret = !empty(googleSsoClientId) && !empty(googleSsoClientSecret)
-var deployEntraMailSecret = !empty(entraMailClientId) && !empty(entraMailClientSecret)
+var deployEntraMailSecret = deployEntraMail && !entraFederatedCredential
 var deployGoogleMailSecret = !empty(googleMailServiceAccountJson)
 var deployHostedReports = !empty(hostedReportsMailboxAddress) && (hostedReportsSource == 'imap'
   ? (!empty(hostedReportsImapHost) && !empty(hostedReportsImapUsername) && !empty(hostedReportsImapPassword))
   : hostedReportsSource == 'google' ? deployGoogleMailSecret : !empty(hostedReportsTenantId))
 var deployHostedImapSecret = deployHostedReports && hostedReportsSource == 'imap'
-var deployCloudflareSecret = deployHostedReports && !empty(cloudflareApiToken) && !empty(cloudflareZoneId)
+var deployCloudflareSecret = (deployHostedReports || !empty(hostedDmarcDomain)) && !empty(cloudflareApiToken) && !empty(cloudflareZoneId)
 
 var contributorRoleId = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 
@@ -243,6 +260,7 @@ module network 'modules/network.bicep' = {
     acaSubnetPrefix: tier.acaSubnetPrefix
     pgSubnetPrefix: tier.pgSubnetPrefix
     keyVaultSubnetPrefix: tier.keyVaultSubnetPrefix
+    fixedOutboundIp: fixedOutboundIp
   }
 }
 
@@ -276,15 +294,29 @@ module keyvault 'modules/keyvault.bicep' = {
     administratorPassword: administratorPassword
     dmarcAppDbPassword: dmarcAppDbPassword
     fernetKey: fernetKey
+    wrapSecrets: wrapSecretsWithKeyVault
     platformAdminBootstrapPassword: platformAdminBootstrapPassword
-    entraMailClientSecret: entraMailClientSecret
+    entraMailClientSecret: deployEntraMailSecret ? entraMailClientSecret : ''
     cloudflareApiToken: deployCloudflareSecret ? cloudflareApiToken : ''
-    entraSsoClientSecret: entraSsoClientSecret
+    entraSsoClientSecret: deployEntraSsoSecret ? entraSsoClientSecret : ''
     googleSsoClientSecret: deployGoogleSsoSecret ? googleSsoClientSecret : ''
     googleMailServiceAccountJson: googleMailServiceAccountJson
     hostedReportsImapPassword: deployHostedImapSecret ? hostedReportsImapPassword : ''
   }
 }
+
+// What api, worker and migrate need to use the managed identity themselves.
+var identityEnv = concat(
+  wrapSecretsWithKeyVault || entraFederatedCredential ? [
+    { name: 'AZURE_CLIENT_ID', value: keyvault.outputs.identityClientId }
+  ] : [],
+  wrapSecretsWithKeyVault ? [
+    { name: 'AZURE_KEY_VAULT_KEY_URL', value: keyvault.outputs.wrappingKeyUrl }
+  ] : [],
+  entraFederatedCredential ? [
+    { name: 'ENTRA_FEDERATED_CREDENTIAL', value: 'true' }
+  ] : []
+)
 
 module environment 'modules/environment.bicep' = {
   name: 'environment'
@@ -297,6 +329,8 @@ module environment 'modules/environment.bicep' = {
     appImage: appImage
     platformAdminBootstrapEmail: platformAdminBootstrapEmail
     deployBootstrapSecret: deployBootstrapSecret
+    deployFernetSecret: deployFernetSecret
+    identityEnv: identityEnv
     logRetentionDays: tier.logRetentionDays
   }
 }
@@ -397,11 +431,15 @@ module apps 'modules/apps.bicep' = {
     workerMinReplicas: 1
     workerMaxReplicas: resolvedWorkerMaxReplicas
     entraSsoClientId: entraSsoClientId
+    deployFernetSecret: deployFernetSecret
+    identityEnv: identityEnv
+    deployEntraSso: deployEntraSso
     deployEntraSsoSecret: deployEntraSsoSecret
     googleSsoClientId: googleSsoClientId
     deployGoogleSsoSecret: deployGoogleSsoSecret
     oidcAllowPrivateIssuers: oidcAllowPrivateIssuers
     entraMailClientId: entraMailClientId
+    deployEntraMail: deployEntraMail
     deployEntraMailSecret: deployEntraMailSecret
     hostedReportsTenantId: deployHostedReports ? hostedReportsTenantId : ''
     hostedReportsMailboxAddress: deployHostedReports ? hostedReportsMailboxAddress : ''
@@ -417,8 +455,11 @@ module apps 'modules/apps.bicep' = {
     deployGoogleMailSecret: deployGoogleMailSecret
     cloudflareZoneId: deployCloudflareSecret ? cloudflareZoneId : ''
     deployCloudflareSecret: deployCloudflareSecret
+    hostedDmarcDomain: hostedDmarcDomain
     enableTestUpdate: enableTestUpdate
+    fixedOutboundIp: network.outputs.outboundIp
     updateCheckMinutes: updateCheckMinutes
+    updaterToken: updaterToken
     starttlsCheckMode: enableStarttlsCheck ? 'probe' : starttlsCheckMode
   }
   // Apps must not start until the schema + dmarc_app role exist.
@@ -430,6 +471,7 @@ module apps 'modules/apps.bicep' = {
 module updater 'modules/updater.bicep' = {
   name: 'updater'
   params: {
+    updaterToken: updaterToken
     location: location
     namePrefix: namePrefixLower
     environmentId: environment.outputs.environmentId
@@ -443,5 +485,9 @@ module updater 'modules/updater.bicep' = {
 
 output apiUrl string = apps.outputs.apiUrl
 output apiFqdn string = apps.outputs.apiFqdn
+@description('The fixed outgoing IP address, empty without fixedOutboundIp.')
+output outboundIp string = network.outputs.outboundIp
+@description('Subject for a federated credential on the Microsoft app registrations.')
+output identityPrincipalId string = keyvault.outputs.identityPrincipalId
 output keyVaultName string = keyVaultName
 output postgresServerName string = postgres.outputs.serverName

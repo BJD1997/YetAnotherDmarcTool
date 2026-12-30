@@ -2,12 +2,12 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.models.enums import DomainMailProfile, DomainVerificationStatus
+from app.models.enums import DomainMailProfile, DomainVerificationStatus, ProtectionMode
 from app.models.mixins import TimestampMixin, UUIDPkMixin
 from app.models.pg_enum import pg_enum
 
@@ -52,6 +52,11 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
         String(64), unique=True, nullable=False, default=_generate_verification_token
     )
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Verified, but nobody proved who controls it (MSP mode): never counts for
+    # signing in or a Google mailbox, see repositories.domains.verified_domain_names.
+    added_without_verification: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     # Ownership is checked again when the MX records change (see
     # domain_verification.recheck_ownership): the MX hosts seen while
     # verified, and since when the verification record has been missing.
@@ -72,6 +77,22 @@ class Domain(UUIDPkMixin, TimestampMixin, Base):
     )
     # Overrides the organization's min_messages_to_enforce; None = use it.
     min_messages_to_enforce: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # live needs the organization's dns_changes_enabled and hosted_dmarc_status "ok".
+    protection_mode: Mapped[ProtectionMode] = mapped_column(
+        pg_enum(ProtectionMode, "protection_mode"), nullable=False, default=ProtectionMode.off, server_default="off"
+    )
+    # Whether _dmarc.<domain> is a CNAME to the hosted record, as last
+    # checked (hosted_record.Delegation.status). None: never checked.
+    hosted_dmarc_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hosted_dmarc_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The record last read back at the hosted target. None: empty or never read.
+    hosted_dmarc_record: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The DMARC record last seen for the domain, at _dmarc.<domain> or at
+    # the hosted target, by a DNS check or by Protection. Kept when the
+    # record disappears: it is what an empty hosted record gets back.
+    last_dmarc_record: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_dmarc_record_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # <random>+reports@<hosted domain> — an operator-hosted rua= address for
     # customers with no mailbox of their own to dedicate. Generated on

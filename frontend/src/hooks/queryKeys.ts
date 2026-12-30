@@ -24,12 +24,20 @@ export const queryKeys = {
   users: {
     all: ["users"] as const,
   },
+  msp: {
+    all: ["msp"] as const,
+    log: (filters: string) => ["msp", "log", filters] as const,
+    customers: ["msp", "customers"] as const,
+    access: ["msp", "access"] as const,
+  },
   admin: {
     currentUser: ["admin-me"] as const,
     organizationsAll: ["admin-organizations"] as const,
     organizations: (search: string) => ["admin-organizations", search] as const,
     organizationNames: ["admin-organization-names"] as const,
     organizationUsers: (orgId: string) => ["admin-organization-users", orgId] as const,
+    serverSettings: ["admin", "server-settings"] as const,
+    accounts: ["admin", "accounts"] as const,
     updates: ["admin-updates"] as const,
     jobRunsSummary: ["admin-job-runs-summary"] as const,
     sweeps: ["admin-sweeps"] as const,
@@ -70,6 +78,10 @@ export const queryKeys = {
   policyBuilder: (domainId: string) => ["policy-builder", domainId] as const,
   tlsRptBuilder: (domainId: string) => ["tls-rpt-builder", domainId] as const,
   mtaStsBuilder: (domainId: string) => ["mta-sts-builder", domainId] as const,
+  protection: {
+    analysis: (domainId: string) => ["protection", domainId] as const,
+    changes: (domainId: string) => ["protection", domainId, "changes"] as const,
+  },
   spfBuilder: (domainId: string) => ["spf-builder", domainId] as const,
   spfEvaluation: (domainId: string, record: string) => ["spf-evaluation", domainId, record] as const,
 } as const;

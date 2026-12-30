@@ -32,7 +32,7 @@ export default function InboundTable({ hosts }: { hosts: InboundHostRow[] }) {
           {hosts.map((h) => (
             <tr key={h.host}>
               <td className="num">{h.priority ?? "—"}</td>
-              <td style={{ fontFamily: "monospace", fontSize: "0.82rem" }}>{h.host}</td>
+              <td style={{ fontFamily: "var(--font-mono)", fontSize: "0.82rem" }}>{h.host}</td>
               <td>
                 <ServiceBadge label={h.provider_label} />
                 {h.provider_label}

@@ -1,15 +1,18 @@
-import { useState, type ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useEffect, useState, type ReactNode } from "react";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { LayoutDashboard, Globe, Users, Building2, LogOut, Menu, X, Settings } from "lucide-react";
+import { LayoutDashboard, Globe, Users, Building2, Handshake, LogOut, Menu, X, Settings } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { useCurrentOrganization } from "../hooks/useOrganization";
 import { useHealth } from "../hooks/useOverviewResources";
+import { useOnboardingStatus } from "../hooks/useOnboarding";
 import AskAiInvite from "./AskAiInvite";
 import NotificationsBell from "./NotificationsBell";
 import ThemeToggle from "./ThemeToggle";
+import Tour, { tourSeen } from "./Tour";
 import UpdatedBanner from "./UpdatedBanner";
+import VisitBanner from "./VisitBanner";
 
 export default function Shell({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -22,6 +25,18 @@ export default function Shell({ children }: { children: ReactNode }) {
   // a 401 from admin-only routes, so links into that area are gated on the
   // same condition rather than being shown and failing.
   const canSeeAdmin = !!(org?.is_operator && user?.role === "org_admin");
+
+  // The first org admin finishes setup before the other pages open.
+  const { data: onboarding } = useOnboardingStatus();
+  const setupFirst = user?.role === "org_admin" && !user.visiting && !!onboarding && !onboarding.wizard_completed;
+
+  // Once per user, after setup and not on top of the wizard's last step.
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourDue =
+    !!user && !user.visiting && !!onboarding && !setupFirst && location.pathname !== "/onboarding" && !tourSeen(user.id);
+  useEffect(() => {
+    if (tourDue) setTourOpen(true);
+  }, [tourDue]);
 
   // Shown to every user, not just admins — /api/health needs no auth.
   const { data: health } = useHealth();
@@ -40,6 +55,8 @@ export default function Shell({ children }: { children: ReactNode }) {
 
   const isActive = (path: string) => (path === "/" ? location.pathname === "/" : location.pathname.startsWith(path));
   const closeMobile = () => setMobileOpen(false);
+
+  if (setupFirst && location.pathname !== "/onboarding") return <Navigate to="/onboarding" replace />;
 
   return (
     <div className="app-shell">
@@ -68,22 +85,36 @@ export default function Shell({ children }: { children: ReactNode }) {
         {org && <div className="sidebar-org">{org.name}</div>}
 
         <nav className="sidebar-nav">
-          <Link to="/" onClick={closeMobile} className={`nav-link ${isActive("/") ? "active" : ""}`}>
-            <LayoutDashboard />
-            Overview
-          </Link>
-          <Link to="/domains" onClick={closeMobile} className={`nav-link ${isActive("/domains") ? "active" : ""}`}>
-            <Globe />
-            Domains
-          </Link>
-          <Link to="/team" onClick={closeMobile} className={`nav-link ${isActive("/team") ? "active" : ""}`}>
-            <Users />
-            Team
-          </Link>
-          <Link to="/settings" onClick={closeMobile} className={`nav-link ${isActive("/settings") ? "active" : ""}`}>
-            <Settings />
-            Settings
-          </Link>
+          {setupFirst ? (
+            <>
+              <Link to="/onboarding" onClick={closeMobile} className="nav-link active">
+                <LayoutDashboard />
+                Setup
+              </Link>
+              <div id="setup-steps" />
+            </>
+          ) : (
+            <>
+              <Link to="/domains" data-tour="domains" onClick={closeMobile} className={`nav-link ${isActive("/domains") ? "active" : ""}`}>
+                <Globe />
+                Domains
+              </Link>
+              <Link to="/team" data-tour="team" onClick={closeMobile} className={`nav-link ${isActive("/team") ? "active" : ""}`}>
+                <Users />
+                Team
+              </Link>
+              <Link to="/settings" data-tour="settings" onClick={closeMobile} className={`nav-link ${isActive("/settings") ? "active" : ""}`}>
+                <Settings />
+                Settings
+              </Link>
+              {user?.msp_role && !user.visiting && (
+                <Link to="/customers" onClick={closeMobile} className={`nav-link ${isActive("/customers") ? "active" : ""}`}>
+                  <Handshake />
+                  Customers
+                </Link>
+              )}
+            </>
+          )}
           {canSeeAdmin && (
             <Link to="/admin" onClick={closeMobile} className={`nav-link ${isActive("/admin") ? "active" : ""}`}>
               <Building2 />
@@ -106,6 +137,15 @@ export default function Shell({ children }: { children: ReactNode }) {
           </div>
           <div className="sidebar-legal" style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem" }}>
             <span title="Running version">{health?.version ?? "…"}</span>
+            {!setupFirst && (
+              <button
+                type="button"
+                onClick={() => { closeMobile(); setTourOpen(true); }}
+                style={{ background: "none", border: "none", padding: 0, color: "inherit", font: "inherit", cursor: "pointer" }}
+              >
+                Tour
+              </button>
+            )}
             <a href="https://github.com/BJD1997/YetAnotherDmarcTool" target="_blank" rel="noopener noreferrer">
               GitHub
             </a>
@@ -114,11 +154,13 @@ export default function Shell({ children }: { children: ReactNode }) {
       </aside>
       <main className="app-main">
         <div className="app-main-inner">
+          <VisitBanner />
           <UpdatedBanner />
           {children}
         </div>
       </main>
       <AskAiInvite />
+      {tourOpen && user && <Tour userId={user.id} onClose={() => setTourOpen(false)} />}
     </div>
   );
 }

@@ -11,15 +11,18 @@ export default function SettingsLayout() {
   // same bar the flat Settings page used to apply per-section — hidden
   // from the tab nav entirely for a plain member, not just the content.
   const tabs: { to: string; label: string; end?: boolean }[] = [
-    { to: "", label: "General", end: true },
-    { to: "account", label: "Account" },
+    { to: "", label: "Reports", end: true },
     ...(canManage
       ? [
+          { to: "advice", label: "Rating & advice" },
           { to: "domains", label: "Domains" },
-          { to: "sign-in", label: "Sign-in" },
+          ...(user?.visiting ? [] : [{ to: "sign-in", label: "Sign-in" }]),
           { to: "sign-in-activity", label: "Sign-in activity" },
+          ...(org?.msp_mode && !org.is_operator ? [{ to: "provider-access", label: "Provider access" }] : []),
         ]
       : []),
+    // MSP staff: their own account and the customer's sign-in are closed during a visit.
+    ...(user?.visiting ? [] : [{ to: "account", label: "Your account" }]),
   ];
 
   return (
