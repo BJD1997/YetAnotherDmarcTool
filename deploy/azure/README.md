@@ -131,6 +131,12 @@ the identity off the api. Then delete that identity and the custom role
 "YetAnotherDmarcTool update trigger (<resource group>)": Azure keeps them
 after a redeploy.
 
+Resolver sidecar stops as soon as it starts (exit code 1), on v0.3.1 or
+v0.3.2? It could not listen on port 53 without being root, so the api and
+worker don't run. From v0.3.3 it listens on port 5335. The admin console
+can't be reached in that state: set the image tag of every container of the
+api and the worker to v0.3.3 or later, or redeploy with that `imageTag`.
+
 A failed update is reported in the updater job's run history (Azure Portal →
 `<namePrefix>-updater` → Execution history → logs). Migrations run first, so
 the app itself is only changed after they succeed.
