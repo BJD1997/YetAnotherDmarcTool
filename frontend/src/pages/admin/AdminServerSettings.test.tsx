@@ -95,6 +95,17 @@ describe("AdminServerSettings", () => {
     expect(await cf.findByText(/bad token/)).toBeInTheDocument();
   });
 
+  it("shows the server's outgoing addresses for the Cloudflare token", async () => {
+    api.get.mockResolvedValue(settings());
+    api.post.mockResolvedValue({ addresses: ["203.0.113.7"], may_change: true });
+    renderWithAppProviders(<AdminServerSettings />);
+    const cf = await card("Cloudflare");
+    fireEvent.click(cf.getByRole("button", { name: "Show" }));
+    expect(await cf.findByText("203.0.113.7")).toBeInTheDocument();
+    expect(cf.getByText(/Azure can change them/)).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith("/admin/server-settings/outbound-addresses");
+  });
+
   it("says when the old FERNET_KEY can go", async () => {
     api.get.mockResolvedValue(settings({ key_rotation: { remaining: 1, unreadable: 0 } }));
     const { unmount } = renderWithAppProviders(<AdminServerSettings />);

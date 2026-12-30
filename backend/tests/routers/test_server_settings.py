@@ -269,3 +269,8 @@ async def test_an_imap_password_from_the_environment_stays_with_its_server(api, 
     assert "environment" in response.json()["detail"]
     assert settings.hosted_reports_imap_host is None
 
+
+
+async def test_outgoing_addresses_need_an_admin(api, monkeypatch):
+    client, _factory = api
+    assert (await client.post(f"{BASE}/outbound-addresses")).status_code == 401

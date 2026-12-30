@@ -160,6 +160,14 @@ async def save_section(
     return await _out(request, db, admin)
 
 
+@router.post("/outbound-addresses")
+async def outbound_addresses(_admin: AdminPrincipal = Depends(get_current_platform_admin)) -> dict:
+    return {
+        "addresses": await server_settings_checks.outbound_addresses(),
+        "may_change": settings.deployment_platform == "azure-container-apps",
+    }
+
+
 @router.post("/{section}/test")
 async def test_section(
     section: str, db: AsyncSession = Depends(get_db), _admin: AdminPrincipal = Depends(get_current_platform_admin)

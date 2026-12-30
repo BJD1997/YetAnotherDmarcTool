@@ -57,6 +57,9 @@ export function useServerSettingsActions() {
     test: useMutation({
       mutationFn: (section: SectionId) => api.post<{ results: TestResult[] }>(`${PATH}/${section}/test`),
     }),
+    outboundAddresses: useMutation({
+      mutationFn: () => api.post<{ addresses: string[]; may_change: boolean }>(`${PATH}/outbound-addresses`),
+    }),
     finishWizard: useMutation({ mutationFn: () => api.post(`${PATH}/wizard-done`), onSuccess: refresh }),
   };
 }

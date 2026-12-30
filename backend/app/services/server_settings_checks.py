@@ -2,6 +2,7 @@
 values in use and changes nothing."""
 
 import asyncio
+import ipaddress
 from collections.abc import Awaitable, Callable
 from urllib.parse import quote
 
@@ -187,6 +188,30 @@ async def _cloudflare(_db: AsyncSession) -> str:
         detail = errors[0].get("message") if isinstance(errors[0], dict) else None
         raise CheckFailed(f"Cloudflare refused: {detail or f'HTTP {response.status_code}'}.")
     return "Cloudflare lets the token read this zone's DNS records."
+
+
+async def _seen_from(local_address: str) -> str | None:
+    """The address Cloudflare sees a request from this server come from."""
+    transport = httpx.AsyncHTTPTransport(local_address=local_address)
+    try:
+        async with httpx.AsyncClient(timeout=8, transport=transport) as client:
+            response = await client.get("https://www.cloudflare.com/cdn-cgi/trace")
+    except (httpx.HTTPError, OSError):
+        return None
+    for line in response.text.splitlines():
+        if line.startswith("ip="):
+            try:
+                return str(ipaddress.ip_address(line[3:].strip()))
+            except ValueError:
+                return None
+    return None
+
+
+async def outbound_addresses() -> list[str]:
+    """This server's outgoing IPv4 and IPv6 address, for a token that only
+    works from certain addresses."""
+    found = await asyncio.gather(_seen_from("0.0.0.0"), _seen_from("::"))
+    return [address for address in dict.fromkeys(found) if address]
 
 
 CHECKS: dict[str, tuple[tuple[str, Callable[[AsyncSession], Awaitable[str]]], ...]] = {

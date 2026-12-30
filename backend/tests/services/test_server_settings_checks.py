@@ -15,3 +15,13 @@ async def test_microsoft_without_a_tenant_is_not_a_failure(monkeypatch):
 
     assert mail["ok"] and mail["message"].startswith("Saved, not tested yet")
     assert not sso["ok"] and sso["message"] == "Fill in both the ID and the secret."
+
+
+async def test_outgoing_addresses_are_what_cloudflare_sees(monkeypatch):
+    seen = {"0.0.0.0": "203.0.113.7", "::": None}
+
+    async def seen_from(local_address):
+        return seen[local_address]
+
+    monkeypatch.setattr(checks, "_seen_from", seen_from)
+    assert await checks.outbound_addresses() == ["203.0.113.7"]

@@ -44,6 +44,8 @@ export default function ServerSettingsSection({ settings, section }: { settings:
         />
       ))}
 
+      {section.id === "cloudflare" && <OutboundAddresses />}
+
       <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.5rem" }}>
         <button className="btn btn--primary btn--sm" disabled={!editable || !dirty || save.isPending}>
           {save.isPending ? "Saving…" : "Save"}
@@ -77,6 +79,34 @@ function Problem({ error, fallback }: { error: Error; fallback: string }) {
   return (
     <div className="alert alert--critical" style={{ margin: "0.75rem 0 0" }}>
       {error instanceof ApiError ? error.message : fallback}
+    </div>
+  );
+}
+
+// For a token that only works from certain IP addresses.
+function OutboundAddresses() {
+  const { outboundAddresses: lookup } = useServerSettingsActions();
+  return (
+    <div style={{ marginBottom: "0.9rem" }}>
+      <div className="field-label">This server's outgoing IP addresses</div>
+      {lookup.data ? (
+        lookup.data.addresses.length ? (
+          <>
+            {lookup.data.addresses.map((address) => <CopyValue key={address} value={address} />)}
+            <div className="section-hint" style={{ margin: "0.25rem 0 0" }}>
+              Allow these on the token if you limit it to IP addresses. Asked from Cloudflare just now.
+              {lookup.data.may_change && " Azure can change them; a NAT gateway on the subnet gives a fixed one."}
+            </div>
+          </>
+        ) : (
+          <div className="section-hint" style={{ margin: "0.25rem 0 0" }}>Couldn't find them: Cloudflare didn't answer.</div>
+        )
+      ) : (
+        <button type="button" className="btn btn--secondary btn--sm" disabled={lookup.isPending} onClick={() => lookup.mutate()}>
+          {lookup.isPending ? "Asking…" : "Show"}
+        </button>
+      )}
+      {lookup.isError && <Problem error={lookup.error} fallback="couldn't ask" />}
     </div>
   );
 }
