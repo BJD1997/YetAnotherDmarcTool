@@ -80,9 +80,10 @@ async def _microsoft(db: AsyncSession, client_id: str | None, secret: str | None
         raise CheckFailed("Fill in both the ID and the secret.")
     tenant = await _operator_tenant(db)
     if not tenant:
-        raise CheckFailed(
-            "There's no Microsoft tenant to test against yet. Set the report mailbox's tenant, or your own "
-            "organization's tenant under Organizations."
+        # Not a failure: Microsoft can only be asked with a tenant.
+        return (
+            "Saved, not tested yet: Microsoft can only be asked once a tenant is known. Set the report "
+            "mailbox's tenant, or your own organization's tenant under Organizations, and test again."
         )
     return await _microsoft_app(tenant, client_id, secret)
 
