@@ -164,6 +164,7 @@ async def save_section(
 async def outbound_addresses(_admin: AdminPrincipal = Depends(get_current_platform_admin)) -> dict:
     return {
         "addresses": await server_settings_checks.outbound_addresses(),
+        "tries": server_settings_checks.OUTBOUND_TRIES,
         "may_change": settings.deployment_platform == "azure-container-apps" and not settings.fixed_outbound_ip,
     }
 

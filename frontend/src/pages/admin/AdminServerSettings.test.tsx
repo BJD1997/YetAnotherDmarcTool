@@ -97,12 +97,13 @@ describe("AdminServerSettings", () => {
 
   it("shows the server's outgoing addresses for the Cloudflare token", async () => {
     api.get.mockResolvedValue(settings());
-    api.post.mockResolvedValue({ addresses: ["203.0.113.7"], may_change: true });
+    api.post.mockResolvedValue({ addresses: ["203.0.113.7", "203.0.113.9"], tries: 16, may_change: true });
     renderWithAppProviders(<AdminServerSettings />);
     const cf = await card("Cloudflare");
     fireEvent.click(cf.getByRole("button", { name: "Show" }));
     expect(await cf.findByText("203.0.113.7")).toBeInTheDocument();
-    expect(cf.getByText(/Azure can change them/)).toBeInTheDocument();
+    expect(cf.getByText("203.0.113.9")).toBeInTheDocument();
+    expect(cf.getByText(/in 16 connections.*Azure can use others too/)).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith("/admin/server-settings/outbound-addresses");
   });
 

@@ -18,10 +18,10 @@ async def test_microsoft_without_a_tenant_is_not_a_failure(monkeypatch):
 
 
 async def test_outgoing_addresses_are_what_cloudflare_sees(monkeypatch):
-    seen = {"0.0.0.0": "203.0.113.7", "::": None}
+    answers = iter(["203.0.113.9", "203.0.113.7", None] * 20)
 
     async def seen_from(local_address):
-        return seen[local_address]
+        return next(answers) if local_address == "0.0.0.0" else None
 
     monkeypatch.setattr(checks, "_seen_from", seen_from)
-    assert await checks.outbound_addresses() == ["203.0.113.7"]
+    assert await checks.outbound_addresses() == ["203.0.113.7", "203.0.113.9"]

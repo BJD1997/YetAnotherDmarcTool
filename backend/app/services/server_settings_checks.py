@@ -207,11 +207,15 @@ async def _seen_from(local_address: str) -> str | None:
     return None
 
 
+# A platform may send each connection out from another address of a small set.
+OUTBOUND_TRIES = 16
+
+
 async def outbound_addresses() -> list[str]:
-    """This server's outgoing IPv4 and IPv6 address, for a token that only
-    works from certain addresses."""
-    found = await asyncio.gather(_seen_from("0.0.0.0"), _seen_from("::"))
-    return [address for address in dict.fromkeys(found) if address]
+    """This server's outgoing IPv4 and IPv6 addresses, for a token that only
+    works from certain addresses: each one seen in a burst of connections."""
+    found = await asyncio.gather(*(_seen_from(local) for local in ("0.0.0.0", "::") for _ in range(OUTBOUND_TRIES)))
+    return sorted({address for address in found if address}, key=lambda a: (":" in a, ipaddress.ip_address(a)))
 
 
 CHECKS: dict[str, tuple[tuple[str, Callable[[AsyncSession], Awaitable[str]]], ...]] = {

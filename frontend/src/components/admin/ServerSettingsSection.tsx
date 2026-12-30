@@ -94,9 +94,12 @@ function OutboundAddresses() {
           <>
             {lookup.data.addresses.map((address) => <CopyValue key={address} value={address} />)}
             <div className="section-hint" style={{ margin: "0.25rem 0 0" }}>
-              Allow these on the token if you limit it to IP addresses. Asked from Cloudflare just now.
-              {lookup.data.may_change && " Azure can change them; redeploy the template with fixedOutboundIp for a fixed one."}
+              Allow these on the token if you limit it to IP addresses. Seen by Cloudflare in {lookup.data.tries} connections just now.
+              {lookup.data.may_change && " Azure can use others too and change them; redeploy the template with fixedOutboundIp for one fixed address."}
             </div>
+            <button type="button" className="btn btn--secondary btn--sm" style={{ marginTop: "0.4rem" }} disabled={lookup.isPending} onClick={() => lookup.mutate()}>
+              {lookup.isPending ? "Asking…" : "Ask again"}
+            </button>
           </>
         ) : (
           <div className="section-hint" style={{ margin: "0.25rem 0 0" }}>Couldn't find them: Cloudflare didn't answer.</div>
